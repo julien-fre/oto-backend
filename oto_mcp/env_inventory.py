@@ -886,7 +886,11 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/boucles_de_fond.py:157",)),
     Variable("OTO_FILES_EXPIRY_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : retrait des fichiers de projet échus.",
-             ("oto_mcp/boucles_de_fond.py:197",)),
+             ("oto_mcp/boucles_de_fond.py:202",)),
+    Variable("OTO_IMAGES_CONNUES_ENABLED", Classe.REGLAGE, "0",
+             "Boucle de fond : copie des images connues des apps dans le stockage média "
+             "(éteinte tant que l'instance ne pose pas `1`).",
+             ("oto_mcp/boucles_de_fond.py:220",)),
     Variable("OTO_RANK_BACKFILL_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : backfill de classement.",
              ("oto_mcp/boucles_de_fond.py:161",)),

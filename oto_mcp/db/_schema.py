@@ -117,6 +117,7 @@ ASSEMBLAGE: tuple[str, ...] = (
     schema.lectures_sensibles.LECTURES_SENSIBLES,  # journal des lectures sensibles et sa conservation (#2029)
     schema.credits.CAUSE_DES_BLOCAGES,  # la cause d'un blocage de dépense : limite du jour ou crédits épuisés
     schema.projects.GROS_DEPOTS_OUVERTS,  # dépôts de gros fichiers ouverts, comptés par org
+    schema.apps.IMAGES_CONNUES,      # images apprises avant lecture d'une app, et leur copie média
 )
 
 _SCHEMA = "".join(ASSEMBLAGE)
