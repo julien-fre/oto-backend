@@ -228,6 +228,7 @@ _KNOWN: dict[str, str] = {
     # `GET /api/me` — la première requête de tout front qui se branche — est enfin
     # décrite dans `/api/openapi.json`.
     "/api/me/avatar": NATURE,                            # POST multipart
+    "/api/me/runner/triggers/{trigger_id:int}/avatar": NATURE,  # POST multipart (agent picture, same rules as /api/me/avatar)
     # ⚠️ Les cinq chemins de forme JSON de cette famille sont partis en capacités le
     # 2026-08-27 (`capabilities/media_and_files.py`) : `DELETE /api/me/avatar`,
     # `DELETE /api/orgs/{id}/logo`, la LISTE des fichiers d'un projet, la SUPPRESSION

@@ -14,6 +14,8 @@ GET,HEAD /api/invitations/{token} -> invite_preview
 OPTIONS /api/invitations/{token} -> options_handler
 POST /api/me/avatar -> avatar_save
 OPTIONS /api/me/avatar -> options_handler
+POST /api/me/runner/triggers/{trigger_id:int}/avatar -> agent_avatar_save
+OPTIONS /api/me/runner/triggers/{trigger_id:int}/avatar -> options_handler
 POST /api/me/projects/{project_id:int}/files -> project_files_upload
 POST /api/me/apps/{app_id:int}/files -> app_files_upload
 OPTIONS /api/me/apps/{app_id:int}/files -> options_handler
@@ -984,6 +986,10 @@ POST /api/me/runner/triggers -> _handler
 OPTIONS /api/me/runner/triggers -> options_handler
 PUT /api/me/runner/triggers/{trigger_id}/hook-auth -> _handler
 OPTIONS /api/me/runner/triggers/{trigger_id}/hook-auth -> options_handler
+DELETE /api/me/runner/triggers/{trigger_id}/avatar -> _handler
+OPTIONS /api/me/runner/triggers/{trigger_id}/avatar -> options_handler
+POST /api/me/runner/triggers/{trigger_id}/avatar/generate -> _handler
+OPTIONS /api/me/runner/triggers/{trigger_id}/avatar/generate -> options_handler
 POST /api/me/runner/fleets -> _handler
 OPTIONS /api/me/runner/fleets -> options_handler
 POST /api/admin/runner/workers -> _handler
