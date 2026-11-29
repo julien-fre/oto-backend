@@ -29,7 +29,7 @@ avec la même empreinte ET les mêmes en-têtes est sauté : un import interromp
 **Les en-têtes** (ACL, `Content-Type`, `Cache-Control`, `Content-Disposition`) : l'import
 repose sur chaque objet ceux de l'écriture native, d'après son préfixe
 (`media_store.entetes_d_objet`, la source unique) — une image publique (`avatars/`,
-`org-logos/`, `images/`) redevient lisible de tous et en cache immuable, un blob durable
+`org-logos/`, `images/`, `agent-avatars/`) redevient lisible de tous et en cache immuable, un blob durable
 (`project-files/`, `transcription-jobs/`) reste privé, sauf un document partagé. Ce que
 la règle ne lit pas sur les octets, l'export le relève à la source et le manifeste le
 porte, par objet : le type de l'objet (`content_type`) et s'il était public (`public`).
@@ -54,7 +54,8 @@ from ..crypto import seal, unseal
 
 COLONNES_DE_CLES = frozenset({"project_files.s3_key", "transcription_jobs.audio_key",
                               "app_files.s3_key"})
-COLONNES_D_URL = frozenset({"users.avatar_url", "orgs.logo_url", "project_files.public_url"})
+COLONNES_D_URL = frozenset({"users.avatar_url", "orgs.logo_url", "project_files.public_url",
+                            "runner_triggers.avatar_url"})
 
 # Ce qui peut suivre `<base>/` dans une clé : tout sauf ce qui termine une URL dans un
 # texte (blanc, guillemet, chevron, parenthèse, crochet, `?`, `#`, antislash).

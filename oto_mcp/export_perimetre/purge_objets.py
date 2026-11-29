@@ -3,7 +3,8 @@
 Une clé du stockage est `<famille>/<propriétaire>/…` (`media_store`) ; les objets d'un
 tenant sont donc ceux des PRÉFIXES de ses propriétaires (`purge.objets`) :
 `avatars/<sub>/`, `images/<sub>/`, `copilot-attachments/<sub>/`, `org-logos/<org>/`,
-`project-files/<projet>/`, `transcription-jobs/<projet>/`, `app-files/<app>/`. Le `/`
+`project-files/<projet>/`, `transcription-jobs/<projet>/`, `app-files/<app>/`,
+`agent-avatars/<agent>/`. Le `/`
 final est exigé : `project-files/12/` ne touche pas `project-files/123/`. Les préfixes se
 relèvent AVANT la purge de la base et se gardent : après, plus rien ne les désigne.
 

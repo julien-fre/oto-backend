@@ -357,6 +357,18 @@ def _procedures_rangees_nulle_part_sans_base(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(db, "projets_des_procedures", lambda org_id, slugs: {})
 
 
+@pytest.fixture(autouse=True)
+def _porteurs_sans_avatar_sans_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sans base, aucun propriétaire d'agent n'a d'avatar. Chaque agent servi par
+    `oto_trigger` porte `owner_avatar_url` (`_portrait_agent.avec_avatars_des_porteurs`,
+    une lecture de `users`) ; un banc qui double les agents sans base n'a rien à y lire.
+    Un banc sur base réelle lit la vraie colonne."""
+    if os.environ.get("DATABASE_URL"):
+        return
+    from oto_mcp import db
+    monkeypatch.setattr(db, "avatars_des_porteurs", lambda subs: {})
+
+
 @pytest.fixture
 def sans_droit_declare(monkeypatch: pytest.MonkeyPatch) -> None:
     """Sans base : aucune ligne de droit déclaré posée — `value_for` rend le défaut

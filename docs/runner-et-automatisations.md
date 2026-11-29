@@ -3620,6 +3620,62 @@ Reçu léger : `{total, succeeded, failed: [{index, id, error}]}`, jamais N agen
 La validation du libellé (borne, refus, `""`) est UNE fonction partagée avec les projets
 (`capabilities/_dossier.py`).
 
+## Portrait d'un agent — `avatar_url`, `tagline`, `card_color` (2026-11-29)
+
+**Le besoin.** Dans une liste d'agents, un nom ne suffit pas à reconnaître qui fait quoi.
+Chaque agent reçoit une **image**, une **phrase d'accroche** et une **couleur de
+carte** ; son **nom reste
+`label`** (aucune colonne de nom d'affichage).
+
+**La forme.** Trois colonnes `runner_triggers.avatar_url`, `runner_triggers.tagline` et
+`runner_triggers.card_color` (TEXT, NULL = aucun / automatique), posées par la révision `20261129_1040_agent_persona` et par le
+démarrage. Servies par `op=get`/`list` (et toute réponse qui porte l'agent), avec
+`owner_avatar_url` : l'avatar du compte propriétaire (`users.avatar_url` de `sub`), lu en
+UNE requête pour toute la réponse. Les règles vivent dans `capabilities/_portrait_agent.py`.
+
+- `oto_trigger op=update tagline="…"` : rognée, 140 caractères au plus
+  (`tagline_too_long`, rien d'écrit) ;
+- `oto_trigger op=update avatar_url="…"` : **une adresse du stockage média de CETTE
+  instance seulement** (`invalid_avatar_url` sinon ; base non déclarée = aucune image) —
+  la même règle que la vignette d'une app : la liste affiche l'image hors de tout cadre
+  isolé, une adresse libre ferait appeler un hôte tiers par chaque lecteur ;
+- `oto_trigger op=update card_color="…"` : une clé de la liste fermée `indigo, teal, pink,
+  violet, blue, plum, coral, sun, mint, slate` (`invalid_card_color` sinon) ; NULL =
+  automatique, l'écran la dérive de l'image ;
+- **retirer** : `""` sur les deux faces ; sur la face REST, une clé PRÉSENTE à `null`
+  retire aussi (absente = inchangé). ⚠️ Sur la face MCP, fastmcp remplit les défauts :
+  `null` et absent y sont identiques, `""` est la seule façon de retirer ;
+- même droit que toute retouche (propriétaire, admin, éditeur) ; libres sur l'agent Slack
+  comme le nom (`_RETOUCHES_LIBRES_SLACK`). Hors d'`update` : `persona_update_only`.
+
+**Les fichiers.** Une image se range sous `agent-avatars/<trigger_id>/<hash>.<ext>`
+(public, comme les avatars). ⚠️ **Seul un fichier rangé sous le préfixe de CET agent est
+jamais supprimé** — remplacé, retiré, ou à la suppression de l'agent : une adresse posée à
+la main peut désigner l'avatar d'une personne, le logo d'une org ou le portrait d'un autre
+agent. La colonne est classée pour l'export (`hors_base`, `COLONNES_D_URL`) et le préfixe
+part avec la purge d'un tenant.
+
+**Les routes.**
+
+- `POST /api/me/runner/triggers/{trigger_id}/avatar` (multipart, partie `file`, 2 Mo,
+  type jugé sur les octets) → `{ok, avatar_url}` : le droit jugé AVANT de stocker, puis la
+  pose par la retouche ordinaire ; refusée, le fichier neuf est retiré ;
+- `DELETE` même chemin → `{ok, avatar_url: null}` (capacité `runner.trigger.avatar.clear`) ;
+- `POST …/avatar/generate` `{prompt?}` → `{ok, avatar_url}` (capacité
+  `runner.trigger.avatar.generate`), et `oto_trigger op=generate_avatar prompt?` côté MCP.
+
+**Dessiner.** L'image est faite par `gemini_image_act` (`create_image`, 1:1, 1K), appelé
+**comme la cible d'`oto_call`** (`tools/meta.executer_cible`) : mêmes gardes (activation
+du connecteur dans l'org, liste d'outils d'un travail hébergé, niveau d'accès), même ligne
+`tool_calls` sous le nom de l'outil, même règlement des crédits — aucun chemin de
+facturation propre. Le droit de modifier se juge AVANT l'appel payant. Le prompt par
+défaut se compose du nom, de l'accroche et de la procédure (mascotte simple, plate,
+centrée, fond uni, sans texte). L'image déposée en transit est relue côté serveur
+(`fetch_object`, bornée à 2 Mo), rangée sous le préfixe de l'agent, puis posée ; le
+dépôt de transit est supprimé. ⚠️ Une image de plus de 2 Mo est refusée
+(`image_too_large`) **après** l'appel facturé : aucune bibliothèque de redimensionnement
+n'est embarquée — une icône plate à 1K tient d'ordinaire bien en deçà.
+
 ## Résumé de la page Agents — `runner.jobs op=summary` (2026-10-17)
 
 **Le besoin.** La page Agents chargeait l'historique de chaque agent séparément

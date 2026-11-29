@@ -178,6 +178,37 @@ def membres_en_preset_partage(org_id: int) -> list[dict]:
         ).fetchall()]
 
 
+# Le PORTRAIT d'un agent (docs/runner-et-automatisations.md §Portrait d'un agent) : son
+# image (une adresse du stockage média de l'instance), sa phrase d'accroche et la couleur
+# de sa carte. Son NOM
+# reste `label`. Posées par la révision `20261129_1040_agent_persona` ET par le
+# démarrage, sous garde de catalogue — même DDL. Nullables, sans défaut : catalogue seul.
+COLONNE_AVATAR_D_AGENT = "avatar_url"
+COLONNE_ACCROCHE = "tagline"
+DDL_COLONNE_AVATAR_D_AGENT = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
+                              f"{COLONNE_AVATAR_D_AGENT} TEXT")
+DDL_COLONNE_ACCROCHE = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
+                        f"{COLONNE_ACCROCHE} TEXT")
+# La couleur de sa carte : une clé d'une liste fermée (`_portrait_agent.COULEURS`), NULL =
+# automatique (l'écran la dérive de l'image).
+COLONNE_COULEUR_DE_CARTE = "card_color"
+DDL_COLONNE_COULEUR_DE_CARTE = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
+                                f"{COLONNE_COULEUR_DE_CARTE} TEXT")
+
+
+def avatars_des_porteurs(subs: list[str]) -> dict[str, Optional[str]]:
+    """`{sub: users.avatar_url}` des propriétaires d'agents — UNE lecture pour une liste.
+    Un compte sans ligne `users` est absent du dict (son avatar se sert `null`)."""
+    uniques = sorted({s for s in subs if s})
+    if not uniques:
+        return {}
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT sub, avatar_url FROM users WHERE sub = ANY(%s)", (uniques,)
+        ).fetchall()
+    return {r["sub"]: r["avatar_url"] for r in rows}
+
+
 _COLS = ("id, org_id, sub, label, folder, procedure, project_id, tools, "
          "outils_plateforme AS platform_tools, "
          "input, max_steps, "
@@ -192,7 +223,9 @@ _COLS = ("id, org_id, sub, label, folder, procedure, project_id, tools, "
          # La dernière réparation faite par le médecin des agents, dite au client
          # (`noter_reparation_pour_le_client`) — servie sept jours, puis tue.
          "CASE WHEN repair_note IS NOT NULL AND (repair_note->>'at')::timestamptz "
-         "  > NOW() - INTERVAL '7 days' THEN repair_note END AS repair")
+         "  > NOW() - INTERVAL '7 days' THEN repair_note END AS repair, "
+         # Le portrait de l'agent (`COLONNE_AVATAR_D_AGENT`, `COLONNE_ACCROCHE`).
+         "avatar_url, tagline, card_color")
 
 #: ⚠️ `hook_secret_hash` n'est PAS dans `_COLS`, et c'est la garde : un haché servi
 #: à une lecture partirait dans la réponse de `op=list`, donc dans un transcript
@@ -692,7 +725,10 @@ def update_trigger(trigger_id: int, org_id: int, champs: dict[str, Any], *,
                  # Le PLAFOND journalier (NULL = aucun). L'adresse privée
                  # (`hook_slug`) n'y est PAS : elle se pose par son verbe,
                  # `poser_adresse_de_hook`, jamais par une retouche générique.
-                 "max_per_day"}
+                 "max_per_day",
+                 # Le portrait (`COLONNE_AVATAR_D_AGENT`, `COLONNE_ACCROCHE`) : jugé par la
+                 # capacité (`capabilities/_portrait_agent`), jamais par cette écriture.
+                 COLONNE_AVATAR_D_AGENT, COLONNE_ACCROCHE, COLONNE_COULEUR_DE_CARTE}
     inconnu = set(champs) - autorises
     if inconnu:
         raise ValueError(f"colonnes hors contrat : {sorted(inconnu)}")

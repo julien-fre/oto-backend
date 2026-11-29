@@ -418,7 +418,8 @@ def objets(conn, lu: Lecture, base_publique: str) -> tuple[set[str], set[str]]:
                 | {f"org-logos/{q(o)}/" for o in lu.perimetre.orgs}
                 | {f"{fam}/{q(i)}/" for i in ids("projects")
                    for fam in ("project-files", "transcription-jobs")}
-                | {f"app-files/{q(i)}/" for i in ids("apps")})
+                | {f"app-files/{q(i)}/" for i in ids("apps")}
+                | {f"agent-avatars/{q(i)}/" for i in ids("runner_triggers")})
     cles: set[str] = set()
     for nom in sorted(COLONNES_DE_CLES | {"copilot_attachments.s3_key"}):
         t, col = nom.split(".")

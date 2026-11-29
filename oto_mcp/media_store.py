@@ -36,7 +36,9 @@ _DEFAULT_MAX_BYTES = 2 * 1024 * 1024  # 2 Mo
 # La règle d'écriture de chaque préfixe, source UNIQUE : l'écriture native la pose
 # (`upload_image`, `upload_object`), l'import d'un périmètre la repose sur chaque objet
 # versé (`entetes_d_objet`). Un préfixe absent de ces deux ensembles n'a pas de règle.
-PREFIXES_PUBLICS = frozenset({"avatars", "org-logos", "images"})
+# `agent-avatars` : le portrait d'un agent hébergé (`capabilities/_portrait_agent.py`),
+# rangé sous l'identifiant de l'agent — `agent-avatars/<trigger_id>/<hash>.<ext>`.
+PREFIXES_PUBLICS = frozenset({"avatars", "org-logos", "images", "agent-avatars"})
 # `copilot-attachments` : les fichiers joints aux messages de l'agent intégré
 # (`capabilities/copilot/pieces.py`), purgés avec ses conversations ; `app-files` : les
 # fichiers déposés dans une app ou rendus par ses agents.
@@ -285,7 +287,8 @@ def upload_image(prefix: str, owner_id: str, data: bytes, content_type: str) -> 
     """Valide une image et l'uploade en public-read. Retourne son URL publique.
 
     `prefix` = "avatars" | "org-logos" | "images" (image publique déposée par un agent,
-    ex. la tête d'un `email_send`) ; `owner_id` = sub | org_id (str).
+    ex. la tête d'un `email_send`) | "agent-avatars" (le portrait d'un agent hébergé) ;
+    `owner_id` = sub | org_id | trigger_id (str).
     Clé par hash de contenu → ré-upload identique idempotent + cache-busting
     naturel (un nouveau contenu = une nouvelle URL) — et **non devinable** : 128 bits
     de SHA-256, qu'on ne retrouve qu'en possédant l'image.

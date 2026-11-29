@@ -897,6 +897,10 @@ def make_routes(verifier: JWTVerifier, mcp_instance=None) -> Iterable:
         Route("/api/invitations/{token}", options_handler, methods=["OPTIONS"]),
         Route("/api/me/avatar", bind(media.avatar_save, verifier=verifier), methods=["POST"]),
         Route("/api/me/avatar", options_handler, methods=["OPTIONS"]),
+        # L'image d'un agent hébergé (multipart) — son `DELETE` et `…/avatar/generate`
+        # sont des capacités (`capabilities/runner_trigger_avatar.py`).
+        Route("/api/me/runner/triggers/{trigger_id:int}/avatar", bind(media.agent_avatar_save, verifier=verifier), methods=["POST"]),
+        Route("/api/me/runner/triggers/{trigger_id:int}/avatar", options_handler, methods=["OPTIONS"]),
         Route("/api/me/projects/{project_id:int}/files", bind(projects.project_files_upload, verifier=verifier), methods=["POST"]),
         Route("/api/me/apps/{app_id:int}/files", bind(apps_files.app_files_upload, verifier=verifier), methods=["POST"]),
         Route("/api/me/apps/{app_id:int}/files", options_handler, methods=["OPTIONS"]),

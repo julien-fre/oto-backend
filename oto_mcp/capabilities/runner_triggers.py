@@ -32,7 +32,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import preset_agents
+from . import _portrait_agent, preset_agents
 from .orgs import partage_par_defaut
 from . import (_abonnement, _acces_agent, _cle_exigee, _instruction, _limites_du_run,
                _modele, _portee, _procedure_du_travail, _projet_de_l_agent,
@@ -151,7 +151,11 @@ class TriggerInput(BaseModel):
                 "lend", "unlend",
                 # Comment naissent MES agents dans cette org (`preset_agents`) : une
                 # personne seulement, jamais un agent hébergé.
-                "default_sharing"]
+                "default_sharing",
+                # DESSINER le portrait de l'agent (`_portrait_agent.generer`) : une image
+                # carrée par l'outil d'images, facturée comme cet outil, posée comme
+                # `update avatar_url=…` (29/11/2026).
+                "generate_avatar"]
     trigger_id: Optional[int] = None
     trigger_ids: Optional[list[int]] = Field(None, description=(
         f"update, IN BULK (≤ {_LOT_MAX}): file these agents under `folder` in one call — "
@@ -203,6 +207,25 @@ class TriggerInput(BaseModel):
         f"instruction (≤ {CONDITION_MAX} characters)."))
     link_id: Optional[int] = Field(default=None, description="unlink only: the link removed.")
     label: Optional[str] = None
+    # Le PORTRAIT de l'agent (`_portrait_agent`) : son nom reste `label`.
+    tagline: Optional[str] = Field(default=None, description=(
+        "op=update: the agent's one-line tagline, shown under its name (at most 140 "
+        "characters). `\"\"` clears it (over REST, an explicit `null` clears it too; "
+        "omitted = unchanged)."))
+    avatar_url: Optional[str] = Field(default=None, description=(
+        "op=update: the agent's picture — ONLY a file published on this instance's "
+        "media store (any other address is refused, `invalid_avatar_url`). To upload "
+        "one: POST /api/me/runner/triggers/{trigger_id}/avatar; to draw one: "
+        "op=generate_avatar. `\"\"` clears it (over REST, an explicit `null` too)."))
+    card_color: Optional[str] = Field(default=None, description=(
+        "op=update: the agent's card colour, one of indigo, teal, pink, violet, blue, "
+        "plum, coral, sun, mint, slate (anything else is refused, `invalid_card_color`). "
+        "`\"\"` = automatic (derived from the picture); over REST an explicit `null` "
+        "too; omitted = unchanged."))
+    prompt: Optional[str] = Field(default=None, description=(
+        "op=generate_avatar only: what to draw (at most 2000 characters). Omitted = a "
+        "simple mascot-style icon from the agent's name, tagline and procedure. The "
+        "image is drawn by `gemini_image_act` and billed exactly like that tool."))
     folder: Optional[str] = Field(default=None, description=(
         "update: the folder the agent is shown under in lists — a free label "
         f"(≤ {FOLDER_MAX} characters), shared by every agent that carries the "
@@ -428,6 +451,14 @@ class Trigger(BaseModel):
     # Dossier d'affichage : les agents au même libellé se regroupent dans les
     # listes. `null` = hors dossier. Aucune hiérarchie ni règle d'accès.
     folder: Optional[str] = None
+    #: Le PORTRAIT (`_portrait_agent`) : l'image de l'agent (stockage média de
+    #: l'instance), sa phrase d'accroche, et l'avatar du compte qui le possède
+    #: (`users.avatar_url` de `sub`). `null` = aucun.
+    avatar_url: Optional[str] = None
+    tagline: Optional[str] = None
+    #: La couleur de la carte, une clé de `_portrait_agent.COULEURS` ; `null` = automatique.
+    card_color: Optional[str] = None
+    owner_avatar_url: Optional[str] = None
     procedure: Optional[str] = None
     project_id: Optional[int] = None
     tools: Optional[list[str]] = None
@@ -682,6 +713,8 @@ class BulkFailure(BaseModel):
 
 class TriggerOut(BaseModel):
     trigger: Optional[Trigger] = None
+    #: `generate_avatar` seulement : l'adresse du portrait dessiné et posé.
+    avatar_url: Optional[str] = None
     #: `create` / `update` par une personne : les outils que ceux de l'agent appelleront
     #: pour lui (une recette que sa procédure lance, les étapes d'une cascade dont elle
     #: écrit les fournisseurs) et qu'il n'a pas. Rien n'est ajouté d'office : la liste
@@ -1664,6 +1697,14 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     if inp.job_id is not None and inp.op != "rerun":
         raise AuthzDenied(400, "job_id_rerun_only",
                           "`job_id` ne se passe qu'à `op=rerun`.")
+    if inp.op != "update" and any(getattr(inp, c) is not None
+                                  for c in _portrait_agent.CHAMPS):
+        raise AuthzDenied(400, "persona_update_only",
+                          "`tagline` et `avatar_url` ne se posent que par `op=update`, sur "
+                          "un agent existant.")
+    if inp.prompt is not None and inp.op != "generate_avatar":
+        raise AuthzDenied(400, "prompt_generate_avatar_only",
+                          "`prompt` ne se passe qu'à `op=generate_avatar`.")
     if inp.platform_tools is not None and inp.op != "update":
         raise AuthzDenied(400, "platform_tools_update_only",
                           "`platform_tools` ne se pose que par `op=update`, sur un agent "
@@ -2119,6 +2160,8 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                    if t and t.get("hook_sources") else None)
         if not db.delete_trigger(inp.trigger_id, ctx.org_id):
             raise AuthzDenied(404, "trigger_not_found", "automatisation inconnue")
+        # Son portrait part avec lui — s'il est rangé sous SON préfixe seulement.
+        _portrait_agent.retirer_si_a_l_agent((t or {}).get("avatar_url"), inp.trigger_id)
         # Le reçu d'avant (`{"ok": true}`) ne change pas pour un agent jamais branché.
         return {"ok": True, **({"remote_cleanup_failed": restees}
                                if restees is not None else {})}
@@ -2135,6 +2178,8 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     if folder is not None:
         # chaîne vide = sortir du dossier (NULL) — on ne stocke pas de libellé vide
         champs["folder"] = folder or None
+    # Le portrait : absent = inchangé, `""` (ou `null` présent, en REST) = retiré.
+    champs.update(_portrait_agent.champs_du_portrait(ctx, inp))
     _exiger_projet_de_l_org(ctx, champs.get("project_id"))
     for c in ("max_tokens", "max_run_seconds"):
         v = getattr(inp, c)
@@ -2410,6 +2455,12 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         raise AuthzDenied(404, "trigger_not_found", "automatisation inconnue")
     if a_ranger:
         _ranger_la_procedure(ctx, *a_ranger)
+    if "avatar_url" in champs:
+        # L'image remplacée ou retirée quitte le stockage — si elle est À cet agent : une
+        # adresse posée à la main peut désigner le fichier d'un autre.
+        ancien = (_actuel() or {}).get("avatar_url")
+        if ancien and ancien != t.get("avatar_url"):
+            _portrait_agent.retirer_si_a_l_agent(ancien, inp.trigger_id)
     # L'adresse privée s'écrit APRÈS la retouche acceptée (un refus qui suivrait
     # la laisserait posée par un appel échoué), puis on relit. SENS UNIQUE : on
     # passe en privée, on n'en revient pas (`false` est refusé à la validation).
@@ -2821,7 +2872,8 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
 #: Ce qu'un éditeur NON admin retouche encore sur l'agent Slack : le ranger, le
 #: renommer, le mettre en pause ou le rallumer. Tout le reste change ce qui tourne
 #: sous l'identité des membres (`_exiger_l_admin_du_slack`).
-_RETOUCHES_LIBRES_SLACK = frozenset({"enabled", "label", "folder"})
+_RETOUCHES_LIBRES_SLACK = frozenset({"enabled", "label", "folder", "avatar_url", "tagline",
+                                     "card_color"})
 
 
 def _exiger_l_admin_du_slack(ctx: ResolvedCtx) -> None:
@@ -3050,13 +3102,26 @@ def _avec_le_projet_de_la_procedure(ctx: ResolvedCtx, rep: dict) -> dict:
 
 
 def _triggers_et_acces(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
-    return _avec_le_projet_de_la_procedure(ctx, _avec_mon_acces(ctx, _triggers_sync(ctx, inp)))
+    return _portrait_agent.avec_avatars_des_porteurs(
+        _avec_le_projet_de_la_procedure(ctx, _avec_mon_acces(ctx, _triggers_sync(ctx, inp))))
 
 
 async def _triggers(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     # `async` seulement pour les avertissements d'outils ; le SQL — une dizaine de lectures et
     # d'écritures, dont la résolution des noms — est ICI hors de la
     # boucle (le serveur est mono-loop : `docs/event-loop-perf.md`).
+    if inp.op == "generate_avatar":
+        # Asynchrone de bout en bout : l'outil d'images se joue dans la boucle, comme la
+        # cible d'`oto_call` ; ses lectures et écritures partent au threadpool.
+        if not ctx.org_id:
+            raise AuthzDenied(400, "org_required", "les automatisations sont org-scopées")
+        if inp.trigger_id is None:
+            raise AuthzDenied(400, "missing_fields", "generate_avatar exige `trigger_id`")
+        if any(getattr(inp, c) is not None for c in _portrait_agent.CHAMPS):
+            raise AuthzDenied(400, "persona_update_only",
+                              "`tagline` et `avatar_url` ne se posent que par `op=update`.")
+        return {"ok": True,
+                "avatar_url": await _portrait_agent.generer(ctx, inp.trigger_id, inp.prompt)}
     rep = await run_in_threadpool(_triggers_et_acces, ctx, inp)
     return _sans_adresse_brute(await _ajouter_tool_warnings(ctx, rep))
 
@@ -3119,6 +3184,11 @@ CAPABILITIES += [
                           "`platform_tools` nomme un outil qui n'est pas un `oto_admin_*`"),
             DeclaredError(400, "platform_tools_not_in_tools",
                           "`platform_tools` nomme un outil absent des `tools` de l'agent"),
+            *_portrait_agent.REFUS,
+            DeclaredError(400, "persona_update_only",
+                          "`tagline`/`avatar_url` hors d'`op=update`"),
+            DeclaredError(400, "prompt_generate_avatar_only",
+                          "`prompt` hors d'`op=generate_avatar`"),
             DeclaredError(400, "folder_too_long",
                           f"`folder` de plus de {FOLDER_MAX} caractères — un libellé, pas une phrase"),
             DeclaredError(400, "kind_immutable",

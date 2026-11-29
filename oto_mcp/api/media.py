@@ -2,6 +2,8 @@
 
 - `POST|DELETE /api/me/avatar`      → avatar de l'utilisateur courant
 - `POST|DELETE /api/orgs/{id}/logo` → logo UPLOADÉ de l'org (org_admin)
+- `POST /api/me/runner/triggers/{trigger_id}/avatar` → l'image d'un agent hébergé
+  (son `DELETE` et `…/avatar/generate` sont des capacités : `runner_trigger_avatar`)
 
 Upload multipart → ne passe PAS par la couche capacité (ADR 0009 = corps JSON
 pydantic), d'où des routes écrites à la main. L'URL publique est persistée en clair
@@ -90,6 +92,67 @@ async def org_logo_save(request: Request, *, verifier: JWTVerifier) -> JSONRespo
     return _json(request, {"ok": True, "logo_url": url})
 
 
+def _agent_a_modifier(sub: str, trigger_id: int):
+    """(ctx, agent) si `sub` peut MODIFIER l'agent dans son org courante — sinon le refus
+    nommé (`AuthzDenied`), avant que le corps ne soit lu."""
+    from .. import access
+    from ..capabilities import _acces_agent
+    from ..capabilities._types import AuthzDenied, ResolvedCtx
+    ctx = ResolvedCtx(sub=sub, org_id=access.current_org(sub),
+                      role=access.get_user_role(sub), channel="rest")
+    if ctx.org_id is None:
+        raise AuthzDenied(400, "no_active_org", "Aucune org active.")
+    t = db.get_trigger(trigger_id, ctx.org_id)
+    if not t:
+        raise AuthzDenied(404, "trigger_not_found", "automatisation inconnue")
+    if _acces_agent.niveau(sub, ctx.org_id, t) not in _acces_agent.ECRIRE:
+        _acces_agent.exiger(ctx, t, _acces_agent.ECRIRE)   # 404 invisible, 403 lecteur
+        raise AuthzDenied(403, "trigger_edit_forbidden", "lecture seule")
+    return ctx, t
+
+
+async def agent_avatar_save(request: Request, *, verifier: JWTVerifier) -> JSONResponse:
+    """L'image d'un agent : rangée sous `agent-avatars/<trigger_id>/`, puis posée par la
+    retouche ordinaire (`_portrait_agent.poser`, le droit de `oto_trigger op=update`).
+    Le droit est jugé AVANT de stocker quoi que ce soit ; une pose refusée retire le
+    fichier neuf."""
+    from starlette.concurrency import run_in_threadpool
+
+    from .. import geste
+    from ..capabilities import _portrait_agent
+    from ..capabilities._types import AuthzDenied
+
+    sub, err = await _authenticate(request, verifier)
+    if err:
+        return err
+    try:
+        trigger_id = int(request.path_params["trigger_id"])
+    except (KeyError, ValueError):
+        return _json_error(request, 404, "trigger_not_found")
+
+    try:
+        ctx, t = await run_in_threadpool(_agent_a_modifier, sub, trigger_id)
+    except AuthzDenied as e:
+        return _json_error(request, e.status, e.code, e.message)
+    data, err = await _read_upload(request)
+    if err:
+        return err
+
+    def _poser() -> str:
+        url = media_store.upload_image(_portrait_agent.PREFIXE, str(trigger_id), data, "")
+        with geste.portee(geste.CONSOLE, sub):
+            _portrait_agent.poser(ctx, trigger_id, url, t.get("avatar_url"))
+        return url
+
+    try:
+        url = await run_in_threadpool(_poser)
+    except media_store.MediaError as e:
+        return _json_error(request, e.status, e.code)
+    except AuthzDenied as e:
+        return _json_error(request, e.status, e.code, e.message)
+    return _json(request, {"ok": True, "avatar_url": url})
+
+
 # ── Le contrat publié (#655) ─────────────────────────────────────────────────────
 # Routes de NATURE (corps multipart, hors du moule capacité) : elles portent leur
 # contrat comme la réception d'un upload signé (`ContratDeRoute`, oto#106). Les refus
@@ -145,6 +208,32 @@ org_logo_save.contrat = ContratDeRoute(
         DeclaredError(400, "invalid_id", "l'identifiant d'org du chemin n'est pas un entier"),
         DeclaredError(404, "unknown_org", "aucune org sous cet identifiant"),
         DeclaredError(403, "forbidden", "l'appelant n'est pas org_admin de cette org"),
+        *_REFUS_IMAGE,
+    ),
+    corps={"POST": {"multipart/form-data": _IMAGE}},
+)
+
+
+class AgentAvatarSaved(BaseModel):
+    ok: bool
+    avatar_url: str
+
+
+agent_avatar_save.contrat = ContratDeRoute(
+    description=(
+        "Pose l'image d'un agent hébergé. Corps multipart, une seule partie `file` : "
+        "l'image (png, jpeg, gif ou webp, reconnue à ses octets, 2 Mo au plus). L'ancienne "
+        "image de l'agent est supprimée. Même droit que `oto_trigger op=update` "
+        "(propriétaire, admin de l'org, éditeur). Rend l'adresse publique de la nouvelle. "
+        "Pour l'effacer : `DELETE` sur le même chemin ; pour la dessiner : "
+        "`POST …/avatar/generate`."),
+    Output=AgentAvatarSaved,
+    errors=(
+        DeclaredError(400, "no_active_org", "aucune org active pour l'appelant"),
+        DeclaredError(404, "trigger_not_found",
+                      "agent inconnu dans l'org, ou invisible pour l'appelant"),
+        DeclaredError(403, "trigger_edit_forbidden",
+                      "l'appelant voit l'agent mais ne peut pas le modifier"),
         *_REFUS_IMAGE,
     ),
     corps={"POST": {"multipart/form-data": _IMAGE}},
