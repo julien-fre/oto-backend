@@ -49,7 +49,7 @@ _FORMAT = {"aspect_ratio": "1:1", "image_size": "1K"}
 
 #: La couleur de la carte : une clé de cette liste fermée, jamais une couleur libre. NULL =
 #: automatique (l'écran la dérive de l'image).
-COULEURS = ("indigo", "teal", "pink", "violet", "blue", "plum", "coral", "sun", "mint",
+COULEURS = ("indigo", "teal", "pink", "violet", "blue", "plum", "sun", "mint",
             "slate")
 
 #: La mascotte : une courte graine que l'écran hache en un visage, jamais un texte libre.

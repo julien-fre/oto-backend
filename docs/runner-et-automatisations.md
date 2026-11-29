@@ -3640,7 +3640,7 @@ UNE requête pour toute la réponse. Les règles vivent dans `capabilities/_port
   la même règle que la vignette d'une app : la liste affiche l'image hors de tout cadre
   isolé, une adresse libre ferait appeler un hôte tiers par chaque lecteur ;
 - `oto_trigger op=update card_color="…"` : une clé de la liste fermée `indigo, teal, pink,
-  violet, blue, plum, coral, sun, mint, slate` (`invalid_card_color` sinon) ; NULL =
+  violet, blue, plum, sun, mint, slate` (`invalid_card_color` sinon) ; NULL =
   automatique, l'écran la dérive de l'image ;
 - `oto_trigger op=update mascot="…"` : une courte graine (1 à 40 caractères parmi
   `a-z 0-9 : ~ _ -`, mise en minuscules) que l'écran hache en un visage

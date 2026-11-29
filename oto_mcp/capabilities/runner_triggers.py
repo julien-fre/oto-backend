@@ -219,7 +219,7 @@ class TriggerInput(BaseModel):
         "op=generate_avatar. `\"\"` clears it (over REST, an explicit `null` too)."))
     card_color: Optional[str] = Field(default=None, description=(
         "op=update: the agent's card colour, one of indigo, teal, pink, violet, blue, "
-        "plum, coral, sun, mint, slate (anything else is refused, `invalid_card_color`). "
+        "plum, sun, mint, slate (anything else is refused, `invalid_card_color`). "
         "`\"\"` = automatic (derived from the picture); over REST an explicit `null` "
         "too; omitted = unchanged."))
     mascot: Optional[str] = Field(default=None, description=(

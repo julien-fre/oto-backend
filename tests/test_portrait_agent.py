@@ -133,7 +133,7 @@ def test_l_accroche_ne_se_pose_qu_a_update(agent):
 
 # ── la couleur de la carte ────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("sent, stored", [("teal", "teal"), (" Coral ", "coral"),
+@pytest.mark.parametrize("sent, stored", [("teal", "teal"), (" Mint ", "mint"),
                                           ("slate", "slate")])
 def test_une_couleur_de_la_liste_se_pose(agent, sent, stored):
     rep = _appel(_ctx("rest"), op="update", trigger_id=3, card_color=sent)
@@ -141,7 +141,7 @@ def test_une_couleur_de_la_liste_se_pose(agent, sent, stored):
     assert rep["trigger"]["card_color"] == stored
 
 
-@pytest.mark.parametrize("sent", ["red", "#ff0000", "indigo; drop", "Teal!"])
+@pytest.mark.parametrize("sent", ["red", "coral", "#ff0000", "indigo; drop", "Teal!"])
 def test_une_couleur_hors_liste_est_refusee_et_rien_n_est_ecrit(agent, sent):
     with pytest.raises(AuthzDenied) as e:
         _appel(_ctx(), op="update", trigger_id=3, card_color=sent)
@@ -193,7 +193,7 @@ def test_la_mascotte_se_retire_par_null_present_ou_vide_et_reste_si_absente(agen
 
 
 def test_la_liste_fermee_est_celle_du_contrat():
-    assert P.COULEURS == ("indigo", "teal", "pink", "violet", "blue", "plum", "coral", "sun",
+    assert P.COULEURS == ("indigo", "teal", "pink", "violet", "blue", "plum", "sun",
                           "mint", "slate")
 
 
