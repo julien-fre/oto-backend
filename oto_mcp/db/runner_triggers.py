@@ -194,6 +194,11 @@ DDL_COLONNE_ACCROCHE = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
 COLONNE_COULEUR_DE_CARTE = "card_color"
 DDL_COLONNE_COULEUR_DE_CARTE = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
                                 f"{COLONNE_COULEUR_DE_CARTE} TEXT")
+# Sa mascotte : une courte graine (`_portrait_agent.MASCOTTE_MOTIF`) que l'écran hache en
+# un visage. NULL = par défaut (graine = l'id de l'agent).
+COLONNE_MASCOTTE = "mascot"
+DDL_COLONNE_MASCOTTE = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS "
+                        f"{COLONNE_MASCOTTE} TEXT")
 
 
 def avatars_des_porteurs(subs: list[str]) -> dict[str, Optional[str]]:
@@ -225,7 +230,7 @@ _COLS = ("id, org_id, sub, label, folder, procedure, project_id, tools, "
          "CASE WHEN repair_note IS NOT NULL AND (repair_note->>'at')::timestamptz "
          "  > NOW() - INTERVAL '7 days' THEN repair_note END AS repair, "
          # Le portrait de l'agent (`COLONNE_AVATAR_D_AGENT`, `COLONNE_ACCROCHE`).
-         "avatar_url, tagline, card_color")
+         "avatar_url, tagline, card_color, mascot")
 
 #: ⚠️ `hook_secret_hash` n'est PAS dans `_COLS`, et c'est la garde : un haché servi
 #: à une lecture partirait dans la réponse de `op=list`, donc dans un transcript
@@ -728,7 +733,8 @@ def update_trigger(trigger_id: int, org_id: int, champs: dict[str, Any], *,
                  "max_per_day",
                  # Le portrait (`COLONNE_AVATAR_D_AGENT`, `COLONNE_ACCROCHE`) : jugé par la
                  # capacité (`capabilities/_portrait_agent`), jamais par cette écriture.
-                 COLONNE_AVATAR_D_AGENT, COLONNE_ACCROCHE, COLONNE_COULEUR_DE_CARTE}
+                 COLONNE_AVATAR_D_AGENT, COLONNE_ACCROCHE, COLONNE_COULEUR_DE_CARTE,
+                 COLONNE_MASCOTTE}
     inconnu = set(champs) - autorises
     if inconnu:
         raise ValueError(f"colonnes hors contrat : {sorted(inconnu)}")

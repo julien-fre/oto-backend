@@ -1,5 +1,6 @@
 """Le PORTRAIT d'un agent hébergé : son image (`avatar_url`), sa phrase d'accroche
-(`tagline`) et la couleur de sa carte (`card_color`, une clé d'une liste fermée). Son NOM reste `label` (docs/runner-et-automatisations.md §Portrait d'un
+(`tagline`), la couleur de sa carte (`card_color`, une clé d'une liste fermée) et sa
+mascotte (`mascot`, une courte graine que l'écran hache en un visage). Son NOM reste `label` (docs/runner-et-automatisations.md §Portrait d'un
 agent).
 
 Ce module porte les règles, une fois, pour toutes les faces :
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urlsplit
 
@@ -50,7 +52,12 @@ _FORMAT = {"aspect_ratio": "1:1", "image_size": "1K"}
 COULEURS = ("indigo", "teal", "pink", "violet", "blue", "plum", "coral", "sun", "mint",
             "slate")
 
-CHAMPS = ("tagline", "avatar_url", "card_color")
+#: La mascotte : une courte graine que l'écran hache en un visage, jamais un texte libre.
+#: NULL = par défaut (graine = l'id de l'agent).
+MASCOTTE_MAX = 40
+MASCOTTE_MOTIF = re.compile(r"^[a-z0-9:~_-]+$")
+
+CHAMPS = ("tagline", "avatar_url", "card_color", "mascot")
 
 #: Les refus d'une RETOUCHE du portrait (`oto_trigger op=update`).
 REFUS_RETOUCHE = (
@@ -59,6 +66,9 @@ REFUS_RETOUCHE = (
                   "`avatar_url` hors du stockage média de l'instance"),
     DeclaredError(400, "invalid_card_color",
                   f"`card_color` hors de la liste : {', '.join(COULEURS)}"),
+    DeclaredError(400, "invalid_mascot",
+                  f"`mascot` hors de la forme : 1 à {MASCOTTE_MAX} caractères parmi "
+                  "a-z 0-9 : ~ _ -"),
 )
 #: Les refus d'un DESSIN (`op=generate_avatar`, `POST …/avatar/generate`).
 REFUS_DESSIN = (
@@ -144,7 +154,22 @@ def couleur(v: str) -> Optional[str]:
     return v
 
 
-_JUGES = {"tagline": accroche, "avatar_url": image, "card_color": couleur}
+def mascotte(v: str) -> Optional[str]:
+    """La graine à écrire : `None` si vide (par défaut) ; sinon 1 à `MASCOTTE_MAX`
+    caractères de `MASCOTTE_MOTIF`, en minuscules."""
+    v = str(v).strip().lower()
+    if not v:
+        return None
+    if len(v) > MASCOTTE_MAX or not MASCOTTE_MOTIF.match(v):
+        raise AuthzDenied(400, "invalid_mascot",
+                          f"`mascot` {v[:60]!r} n'est pas une graine de mascotte : 1 à "
+                          f"{MASCOTTE_MAX} caractères parmi a-z 0-9 : ~ _ -, ou null "
+                          "(par défaut).")
+    return v
+
+
+_JUGES = {"tagline": accroche, "avatar_url": image, "card_color": couleur,
+          "mascot": mascotte}
 
 
 def champs_du_portrait(ctx: ResolvedCtx, inp: Any) -> dict:
@@ -160,7 +185,7 @@ def champs_du_portrait(ctx: ResolvedCtx, inp: Any) -> dict:
             if champ in explicites:
                 out[champ] = None
             continue
-        # Les juges ne lèvent que ces trois refus ; levés ICI, à la profondeur que le
+        # Les juges ne lèvent que ces quatre refus ; levés ICI, à la profondeur que le
         # banc des refus déclarés suit depuis `oto_trigger`.
         try:
             out[champ] = _JUGES[champ](v)
@@ -169,7 +194,9 @@ def champs_du_portrait(ctx: ResolvedCtx, inp: Any) -> dict:
                 raise AuthzDenied(400, "tagline_too_long", e.message)
             if e.code == "invalid_avatar_url":
                 raise AuthzDenied(400, "invalid_avatar_url", e.message)
-            raise AuthzDenied(400, "invalid_card_color", e.message)
+            if e.code == "invalid_card_color":
+                raise AuthzDenied(400, "invalid_card_color", e.message)
+            raise AuthzDenied(400, "invalid_mascot", e.message)
     return out
 
 

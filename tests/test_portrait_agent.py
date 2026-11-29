@@ -162,6 +162,36 @@ def test_la_couleur_se_retire_par_null_present_ou_vide_et_reste_si_absente(agent
     assert agent["ecrits"][-1] == {"label": "x"} and agent["t"]["card_color"] == "pink"
 
 
+# ── la mascotte ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("sent, stored", [("fox", "fox"), (" Owl:3~b_c-d ", "owl:3~b_c-d"),
+                                          ("a" * 40, "a" * 40)])
+def test_une_mascotte_bien_formee_se_pose(agent, sent, stored):
+    rep = _appel(_ctx("rest"), op="update", trigger_id=3, mascot=sent)
+    assert agent["ecrits"] == [{"mascot": stored}]
+    assert rep["trigger"]["mascot"] == stored
+
+
+@pytest.mark.parametrize("sent", ["a" * 41, "fox face", "fox!", "<svg>", "é"])
+def test_une_mascotte_mal_formee_est_refusee_et_rien_n_est_ecrit(agent, sent):
+    with pytest.raises(AuthzDenied) as e:
+        _appel(_ctx(), op="update", trigger_id=3, mascot=sent)
+    assert (e.value.status, e.value.code) == (400, "invalid_mascot")
+    assert agent["ecrits"] == []
+
+
+def test_la_mascotte_se_retire_par_null_present_ou_vide_et_reste_si_absente(agent):
+    agent["t"]["mascot"] = "fox"
+    _appel(_ctx("rest"), op="update", trigger_id=3, mascot=None)
+    assert agent["ecrits"] == [{"mascot": None}]
+    agent["t"]["mascot"] = "fox"
+    _appel(_ctx("mcp"), op="update", trigger_id=3, mascot="")
+    assert agent["ecrits"][-1] == {"mascot": None}
+    agent["t"]["mascot"] = "fox"
+    _appel(_ctx("rest"), op="update", trigger_id=3, label="x")
+    assert agent["ecrits"][-1] == {"label": "x"} and agent["t"]["mascot"] == "fox"
+
+
 def test_la_liste_fermee_est_celle_du_contrat():
     assert P.COULEURS == ("indigo", "teal", "pink", "violet", "blue", "plum", "coral", "sun",
                           "mint", "slate")

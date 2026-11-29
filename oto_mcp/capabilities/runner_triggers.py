@@ -222,6 +222,11 @@ class TriggerInput(BaseModel):
         "plum, coral, sun, mint, slate (anything else is refused, `invalid_card_color`). "
         "`\"\"` = automatic (derived from the picture); over REST an explicit `null` "
         "too; omitted = unchanged."))
+    mascot: Optional[str] = Field(default=None, description=(
+        "op=update: the agent's mascot — a short seed (1–40 characters among a-z 0-9 "
+        ": ~ _ -, lowercased) the screen hashes into a face; anything else is refused, "
+        "`invalid_mascot`. `\"\"` = default (seeded by the agent's id); over REST an "
+        "explicit `null` too; omitted = unchanged."))
     prompt: Optional[str] = Field(default=None, description=(
         "op=generate_avatar only: what to draw (at most 2000 characters). Omitted = a "
         "simple mascot-style icon from the agent's name, tagline and procedure. The "
@@ -458,6 +463,8 @@ class Trigger(BaseModel):
     tagline: Optional[str] = None
     #: La couleur de la carte, une clé de `_portrait_agent.COULEURS` ; `null` = automatique.
     card_color: Optional[str] = None
+    #: La graine de la mascotte (`_portrait_agent.MASCOTTE_MOTIF`) ; `null` = par défaut.
+    mascot: Optional[str] = None
     owner_avatar_url: Optional[str] = None
     procedure: Optional[str] = None
     project_id: Optional[int] = None
@@ -2873,7 +2880,7 @@ def _valide_l_authentification(inp: HookAuthInput, actuel: Optional[dict]) -> No
 #: renommer, le mettre en pause ou le rallumer. Tout le reste change ce qui tourne
 #: sous l'identité des membres (`_exiger_l_admin_du_slack`).
 _RETOUCHES_LIBRES_SLACK = frozenset({"enabled", "label", "folder", "avatar_url", "tagline",
-                                     "card_color"})
+                                     "card_color", "mascot"})
 
 
 def _exiger_l_admin_du_slack(ctx: ResolvedCtx) -> None:

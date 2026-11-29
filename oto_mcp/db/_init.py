@@ -741,7 +741,8 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # ordre indifférent.
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_OUTILS_ANNULES):
         conn.execute(runner_triggers.DDL_COLONNE_OUTILS_ANNULES)
-    # Le portrait d'un agent, son image, son accroche et sa couleur — les mêmes que pose la
+    # Le portrait d'un agent, son image, son accroche, sa couleur et sa
+    # mascotte — les mêmes que pose la
     # révision `20261129_1040_agent_persona` : ordre indifférent.
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_AVATAR_D_AGENT):
         conn.execute(runner_triggers.DDL_COLONNE_AVATAR_D_AGENT)
@@ -749,6 +750,8 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
         conn.execute(runner_triggers.DDL_COLONNE_ACCROCHE)
     if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_COULEUR_DE_CARTE):
         conn.execute(runner_triggers.DDL_COLONNE_COULEUR_DE_CARTE)
+    if _colonne_absente(conn, "runner_triggers", runner_triggers.COLONNE_MASCOTTE):
+        conn.execute(runner_triggers.DDL_COLONNE_MASCOTTE)
     # Le message au client et les messages Slack partis, sur l'épisode (`alertes_slack`) —
     # les mêmes que pose la révision `20261109_2120_alertes_slack` : ordre indifférent.
     from . import alertes_slack

@@ -1,7 +1,7 @@
 """La révision `20261129_1040_agent_persona` pose `runner_triggers.avatar_url` et
-`runner_triggers.tagline` et `runner_triggers.card_color`.
+`runner_triggers.tagline`, `runner_triggers.card_color` et `runner_triggers.mascot`.
 
-Le portrait d'un agent hébergé. Trois colonnes NEUVES, nullables sans défaut, que le
+Le portrait d'un agent hébergé. Quatre colonnes NEUVES, nullables sans défaut, que le
 démarrage pose aussi (même DDL) : la révision doit les poser sur une base d'AVANT (qui ne
 les a pas), ne rien faire sur une base que le démarrage a déjà servie, et les retirer au
 retour arrière. Joué sur une vraie base.
@@ -30,12 +30,12 @@ def _colonnes(dsn):
         return sorted(c.execute(
             "SELECT column_name, data_type, is_nullable, column_default "
             "FROM information_schema.columns "
-            "WHERE table_name = 'runner_triggers' AND column_name IN ('avatar_url', 'tagline', 'card_color')"
+            "WHERE table_name = 'runner_triggers' AND column_name IN ('avatar_url', 'tagline', 'card_color', 'mascot')"
         ).fetchall())
 
 
 _POSEES = [("avatar_url", "text", "YES", None), ("card_color", "text", "YES", None),
-           ("tagline", "text", "YES", None)]
+           ("mascot", "text", "YES", None), ("tagline", "text", "YES", None)]
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +49,7 @@ def base_d_avant(live, pg_module_dsn):
         c.execute("ALTER TABLE runner_triggers DROP COLUMN avatar_url")
         c.execute("ALTER TABLE runner_triggers DROP COLUMN tagline")
         c.execute("ALTER TABLE runner_triggers DROP COLUMN card_color")
+        c.execute("ALTER TABLE runner_triggers DROP COLUMN mascot")
     command.stamp(_alembic(), _PRECEDENTE)
     return pg_module_dsn
 

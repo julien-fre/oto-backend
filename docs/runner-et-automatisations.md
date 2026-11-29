@@ -3620,15 +3620,15 @@ Reçu léger : `{total, succeeded, failed: [{index, id, error}]}`, jamais N agen
 La validation du libellé (borne, refus, `""`) est UNE fonction partagée avec les projets
 (`capabilities/_dossier.py`).
 
-## Portrait d'un agent — `avatar_url`, `tagline`, `card_color` (2026-11-29)
+## Portrait d'un agent — `avatar_url`, `tagline`, `card_color`, `mascot` (2026-11-29)
 
 **Le besoin.** Dans une liste d'agents, un nom ne suffit pas à reconnaître qui fait quoi.
-Chaque agent reçoit une **image**, une **phrase d'accroche** et une **couleur de
-carte** ; son **nom reste
+Chaque agent reçoit une **image**, une **phrase d'accroche**, une **couleur de
+carte** et une **mascotte** ; son **nom reste
 `label`** (aucune colonne de nom d'affichage).
 
-**La forme.** Trois colonnes `runner_triggers.avatar_url`, `runner_triggers.tagline` et
-`runner_triggers.card_color` (TEXT, NULL = aucun / automatique), posées par la révision `20261129_1040_agent_persona` et par le
+**La forme.** Quatre colonnes `runner_triggers.avatar_url`, `runner_triggers.tagline`,
+`runner_triggers.card_color` et `runner_triggers.mascot` (TEXT, NULL = aucun / automatique), posées par la révision `20261129_1040_agent_persona` et par le
 démarrage. Servies par `op=get`/`list` (et toute réponse qui porte l'agent), avec
 `owner_avatar_url` : l'avatar du compte propriétaire (`users.avatar_url` de `sub`), lu en
 UNE requête pour toute la réponse. Les règles vivent dans `capabilities/_portrait_agent.py`.
@@ -3642,6 +3642,9 @@ UNE requête pour toute la réponse. Les règles vivent dans `capabilities/_port
 - `oto_trigger op=update card_color="…"` : une clé de la liste fermée `indigo, teal, pink,
   violet, blue, plum, coral, sun, mint, slate` (`invalid_card_color` sinon) ; NULL =
   automatique, l'écran la dérive de l'image ;
+- `oto_trigger op=update mascot="…"` : une courte graine (1 à 40 caractères parmi
+  `a-z 0-9 : ~ _ -`, mise en minuscules) que l'écran hache en un visage
+  (`invalid_mascot` sinon) ; NULL = par défaut, graine = l'id de l'agent ;
 - **retirer** : `""` sur les deux faces ; sur la face REST, une clé PRÉSENTE à `null`
   retire aussi (absente = inchangé). ⚠️ Sur la face MCP, fastmcp remplit les défauts :
   `null` et absent y sont identiques, `""` est la seule façon de retirer ;
