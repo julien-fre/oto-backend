@@ -1,28 +1,24 @@
-"""Where an org lets its agents' models run — columns `orgs.allow_cn_models` and
-`orgs.openrouter_region`.
+"""Where OpenRouter routes an org's open models — column `orgs.openrouter_region`.
 
-**Models that run in China** (`oto_org_settings domain=model_regions`): a model whose
-hosts include one in China (`runner_models.hebergement`, region `cn`) — the open models
-served through OpenRouter. Allowed by default: the state of every org before the switch
-existed, so nothing changes until an org admin turns it off. Off, those models are
-marked `allowed: false` in the catalogue (the picker hides them), an agent cannot be
-set on one (`_modele.exige_region_permise`), and a job already queued on one is stopped
-at the claim with the reason written (`runner_jobs._avec_cle`).
-
-The column is born in `CREATE TABLE orgs` (`db/schema/orgs.py`); an existing base gets
-it from the revision `20261112_1900_allow_cn_models` or from the boot, same DDL
-(`DDL_COLONNE`), in either order.
-
-**Where OpenRouter routes the open models** (`orgs.openrouter_region`, 30/11/2026):
 `global` (default, every org before the setting) = the classic OpenRouter account,
 `openrouter.ai`, hosts pinned by the catalogue; `eu` / `us` = OpenRouter's IN-REGION
 routing (`eu.openrouter.ai` / `us.openrouter.ai`, Business plan): the prompt and the
 completion are processed only by providers in that region, and a model OpenRouter has not
-onboarded there fails rather than leave it. Applied at the claim
-(`runner_jobs._avec_cle`): the job carries `openrouter_region`, its pinned hosts are
-dropped, and it runs on the `openrouter_business` key unless the org deposited its own
-`openrouter` key. Born the same way as the column above: `CREATE TABLE orgs`, the
-revision `20261130_1200_openrouter_region`, or the boot (`DDL_ROUTE`).
+onboarded there fails rather than leave it. Set by an org admin
+(`oto_org_settings domain=model_regions`). Applied at the claim
+(`runner_jobs._route_openrouter`): the job carries `openrouter_region`, its pinned hosts
+are dropped, and it runs on the `openrouter_business` key unless the org deposited its own
+`openrouter` key.
+
+**It replaces the China switch** (`orgs.allow_cn_models`, 12/11 → 30/11/2026): an org
+that wants no host in China routes to `eu` or `us`. The revision
+`20261130_1200_openrouter_region` moved every org that had turned China off to `us`; the
+old column is no longer read nor written, and is dropped by a later revision once no
+served code reads it (prod and preprod share the base). `COLONNE_CN` / `DDL_COLONNE_CN`
+stay for that revision, the one that created it, and the boot.
+
+The column is born in `CREATE TABLE orgs` (`db/schema/orgs.py`); an existing base gets
+it from the revision or from the boot, same DDL (`DDL_ROUTE`), in either order.
 
 Not flattened into `db.*` — callers write `db.regions_de_modeles.<fn>`.
 """
@@ -32,10 +28,10 @@ from typing import Optional
 
 from ._conn import _connect
 
-COLONNE = "allow_cn_models"
-DDL_COLONNE = (f"ALTER TABLE orgs ADD COLUMN IF NOT EXISTS {COLONNE} "
-               "BOOLEAN NOT NULL DEFAULT TRUE")
-
+#: The retired China switch — no longer read nor written (see above).
+COLONNE_CN = "allow_cn_models"
+DDL_COLONNE_CN = (f"ALTER TABLE orgs ADD COLUMN IF NOT EXISTS {COLONNE_CN} "
+                  "BOOLEAN NOT NULL DEFAULT TRUE")
 
 COLONNE_ROUTE = "openrouter_region"
 #: The routes, in the order a screen offers them. `global` first: the default.
@@ -45,43 +41,15 @@ DDL_ROUTE = (f"ALTER TABLE orgs ADD COLUMN IF NOT EXISTS {COLONNE_ROUTE} "
              f"CHECK ({COLONNE_ROUTE} IN ('global', 'eu', 'us'))")
 
 
-def chine_permise(org_id: int) -> Optional[bool]:
-    """May the org's agents run on a model that runs in China? None when the org does
-    not exist."""
-    with _connect() as conn:
-        row = conn.execute(f"SELECT {COLONNE} AS v FROM orgs WHERE id = %s",
-                           (int(org_id),)).fetchone()
-    return None if row is None else bool(row["v"])
-
-
-def poser_chine_permise(org_id: int, valeur: bool) -> bool:
-    """Sets it. False if the org does not exist."""
-    with _connect() as conn:
-        row = conn.execute(f"UPDATE orgs SET {COLONNE} = %s WHERE id = %s RETURNING id",
-                           (bool(valeur), int(org_id))).fetchone()
-    return row is not None
-
-
-def lire(org_id: int) -> Optional[dict]:
-    """Both settings in ONE read: `{allow_cn, openrouter_region}`, None when the org does
-    not exist."""
-    with _connect() as conn:
-        row = conn.execute(f"SELECT {COLONNE} AS cn, {COLONNE_ROUTE} AS route FROM orgs "
-                           "WHERE id = %s", (int(org_id),)).fetchone()
-    if row is None:
-        return None
-    return {"allow_cn": bool(row["cn"]), "openrouter_region": row["route"] or "global"}
-
-
-def route_openrouter(org_id: Optional[int]) -> str:
+def route_openrouter(org_id: Optional[int]) -> Optional[str]:
     """Where OpenRouter routes the org's open models: `global`, `eu` or `us`. `global`
-    for no org or an unknown one — the state before the setting."""
+    for no org; None for an org that does not exist."""
     if not org_id:
         return "global"
     with _connect() as conn:
         row = conn.execute(f"SELECT {COLONNE_ROUTE} AS v FROM orgs WHERE id = %s",
                            (int(org_id),)).fetchone()
-    return (row["v"] if row else None) or "global"
+    return None if row is None else (row["v"] or "global")
 
 
 def poser_route_openrouter(org_id: int, route: str) -> bool:

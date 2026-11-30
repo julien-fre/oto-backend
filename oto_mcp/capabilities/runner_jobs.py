@@ -687,11 +687,10 @@ def _avec_cle(job: dict, depot: Optional[str], appelant: str, *,
         return _refuser_sans_cle(job, appelant, _SANS_MODELE)
     if (raison := _modele.refus_de_region(job["org_id"],
                                           (job.get("payload") or {}).get("model"))):
-        # L'org a ÉCARTÉ la région où tourne ce modèle (`orgs.allow_cn_models`), ou route
-        # ses modèles ouverts dans une région où OpenRouter ne le sert pas
-        # (`orgs.openrouter_region`), depuis que le travail a été posé : il n'est servi sur
-        # AUCUNE clé, la sienne comme la nôtre — ses données ne partent pas là où l'org l'a
-        # refusé. Arrêté, raison écrite.
+        # L'org route ses modèles ouverts dans une région où OpenRouter ne sert pas ce
+        # modèle (`orgs.openrouter_region`) depuis que le travail a été posé : il n'est
+        # servi sur AUCUNE clé, la sienne comme la nôtre — ses données ne sortent pas de
+        # la région que l'org a choisie. Arrêté, raison écrite.
         return _refuser_sans_cle(job, appelant, raison)
     if _modele.modele_eteint(job["org_id"], (job.get("payload") or {}).get("model")):
         # Un admin a ÉTEINT ce modèle (`orgs.disabled_models`) depuis que le travail a été
