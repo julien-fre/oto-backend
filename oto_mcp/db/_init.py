@@ -1571,6 +1571,10 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # même que pose la révision `20261112_1900_allow_cn_models` : ordre indifférent.
     if _colonne_absente(conn, "orgs", regions_de_modeles.COLONNE):
         conn.execute(regions_de_modeles.DDL_COLONNE)
+    # Où OpenRouter route les modèles ouverts (`db/regions_de_modeles.py`) — la même que
+    # pose la révision `20261130_1200_openrouter_region` : ordre indifférent.
+    if _colonne_absente(conn, "orgs", regions_de_modeles.COLONNE_ROUTE):
+        conn.execute(regions_de_modeles.DDL_ROUTE)
     # Les modèles éteints par un admin de l'org (`db/modeles_eteints.py`) — la même que
     # pose la révision `20261115_2100_disabled_models` : ordre indifférent.
     if _colonne_absente(conn, "orgs", modeles_eteints.COLONNE):

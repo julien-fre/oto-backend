@@ -26,8 +26,10 @@ def _reglage(op, org_id, **champs):
 def test_permise_par_defaut_puis_ecartee(org, monkeypatch):
     from oto_mcp.capabilities import _cle_exigee, _modele
     monkeypatch.setattr(_cle_exigee, "manquantes", lambda *a, **k: [])
-    assert _reglage("get", org) == {"org_id": org, "allow_cn": True}
-    assert _reglage("set", org, allow_cn=False) == {"org_id": org, "allow_cn": False}
+    assert _reglage("get", org) == {"org_id": org, "allow_cn": True,
+                                    "openrouter_region": "global"}
+    assert _reglage("set", org, allow_cn=False) == {"org_id": org, "allow_cn": False,
+                                                    "openrouter_region": "global"}
     etat = _modele.etat_servi({"families": ["openrouter"]}, org)
     flash = next(m for m in etat["models"] if m["id"] == "deepseek/deepseek-v4.1-flash-1017")
     assert flash["allowed"] is False
@@ -40,5 +42,24 @@ def test_la_route_rest_lit_et_pose(org):
     from oto_mcp.capabilities._types import ResolvedCtx
     from oto_mcp.capabilities.orgs import model_regions as mr
     ctx = ResolvedCtx(sub="admin", org_id=org, role="org_admin")
-    assert mr._get(ctx, mr.GetRegionsInput(org_id=org)) == {"org_id": org, "allow_cn": True}
+    assert mr._get(ctx, mr.GetRegionsInput(org_id=org)) == {
+        "org_id": org, "allow_cn": True, "openrouter_region": "global"}
     assert mr._set(ctx, mr.SetRegionsInput(org_id=org, allow_cn=False))["allow_cn"] is False
+
+
+def test_la_route_openrouter_se_pose_et_ecarte_hors_region(org, monkeypatch):
+    from oto_mcp import db
+    from oto_mcp.capabilities import _cle_exigee, _modele
+    from oto_mcp.capabilities._types import AuthzDenied
+    monkeypatch.setattr(_cle_exigee, "manquantes", lambda *a, **k: [])
+    assert db.regions_de_modeles.route_openrouter(org) == "global"
+    r = _reglage("set", org, openrouter_region="eu")
+    assert r == {"org_id": org, "allow_cn": True, "openrouter_region": "eu"}
+    assert db.regions_de_modeles.route_openrouter(org) == "eu"
+    assert _modele.region_bloquee(org, "minimax/minimax-m3")
+    assert not _modele.region_bloquee(org, "deepseek/deepseek-v4.1-flash-1017")
+    with pytest.raises(AuthzDenied) as e:
+        _reglage("set", org)
+    assert e.value.code == "missing_setting"
+    with pytest.raises(ValueError):
+        db.regions_de_modeles.poser_route_openrouter(org, "cn")
