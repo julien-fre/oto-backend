@@ -126,9 +126,7 @@ class OrgSettingsInput(BaseModel):
     usd: Optional[float] = None
     # slack (set) : hors d'un DM, l'app Slack ne répond qu'à qui la tague.
     mention_only: Optional[bool] = None
-    # model_regions (set) : les agents de l'org peuvent-ils tourner sur un modèle qui
-    # tourne en Chine ; où OpenRouter route les modèles ouverts (global|eu|us).
-    allow_cn: Optional[bool] = None
+    # model_regions (set) : où OpenRouter route les modèles ouverts (global|eu|us).
     openrouter_region: Optional[Literal["global", "eu", "us"]] = None
     # models (set) : allumer ou éteindre UN modèle pour les agents de l'org.
     model: Optional[str] = None
@@ -207,15 +205,17 @@ def _slack(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
 
 
 def _regions_de_modeles(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
-    """Où l'org laisse tourner les modèles de ses agents (`db/regions_de_modeles.py`) :
-    `allow_cn` — les modèles dont un hôte est en Chine, défaut TRUE — et
-    `openrouter_region` — où OpenRouter route les modèles ouverts, défaut `global`. Même
-    handler que `/api/orgs/{id}/model-regions` — pas une copie."""
+    """Où OpenRouter route les modèles ouverts de l'org (`db/regions_de_modeles.py`) :
+    `openrouter_region`, défaut `global`. Même handler que `/api/orgs/{id}/model-regions`
+    — pas une copie."""
     from .orgs import model_regions as mr
     if inp.op not in ("get", "set"):
         raise AuthzDenied(400, "unsupported_op", "preview n'existe que pour field_filters.")
     if inp.op == "set":
-        return mr.poser(inp.org_id, inp.allow_cn, inp.openrouter_region)
+        if inp.openrouter_region is None:
+            raise AuthzDenied(400, "missing_openrouter_region",
+                              "`openrouter_region` (global|eu|us) requis pour set.")
+        return mr.poser(inp.org_id, inp.openrouter_region)
     return mr.lire(inp.org_id)
 
 
@@ -490,14 +490,12 @@ CAPABILITIES += [
             "the thread of a message an agent posted as the app restarts that agent, and "
             "a reply in a conversation with the in-app agent continues it, without "
             "tagging the app; direct messages are never affected) | model_regions "
-            "(where the org's agents' models may run: set takes `allow_cn` true|false; "
-            "default true; false = models with any host in China — `runner.models[].hosting"
-            ".region` = cn — are no longer offered (`allowed: false`), an agent cannot be "
-            "set on one (`model_region_blocked`), and a job already queued on one is "
-            "stopped at the claim with the reason written; and/or `openrouter_region` "
-            "global|eu|us, default global: eu/us = OpenRouter in-region routing, open "
-            "models not served in that region are blocked the same way) | models (the "
-            "models the org "
+            "(where OpenRouter routes the org's open models: set takes `openrouter_region` "
+            "global|eu|us, default global; eu/us = OpenRouter in-region routing, processed "
+            "only by providers in that region; a model not served there is no longer "
+            "offered (`allowed: false`), cannot be set on an agent "
+            "(`model_region_blocked`), and a job already queued on one is stopped at the "
+            "claim with the reason written) | models (the models the org "
             "turned off for its agents: get returns `disabled` = their ids; set takes "
             "`model` + `enabled` true|false; off = no longer offered (`allowed: false, "
             "disabled: true`), an agent cannot be set on it (`model_disabled`), an agent "

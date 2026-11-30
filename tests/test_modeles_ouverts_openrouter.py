@@ -312,49 +312,36 @@ def test_un_hote_inconnu_leve(monkeypatch):
         runner_models.hebergement(FLASH)
 
 
-# ── 5. l'org qui écarte les modèles qui tournent en Chine ────────────────────
+# ── 5. la route de l'org, lue par les gardes ────────────────────────────────
 
 @pytest.fixture
 def chine(monkeypatch):
     from oto_mcp import db
-    vu = {"permise": True, "route": "global"}
+    vu = {"route": "global"}
     from oto_mcp.capabilities import _cle_exigee
-    monkeypatch.setattr(db.regions_de_modeles, "lire", lambda org: {
-        "allow_cn": vu["permise"], "openrouter_region": vu["route"]})
     monkeypatch.setattr(db.regions_de_modeles, "route_openrouter", lambda org: vu["route"])
     monkeypatch.setattr(_cle_exigee, "manquantes", lambda *a, **k: [])
     return vu
 
 
-def test_ecartee_la_chine_n_est_plus_proposee_ni_posable(chine):
-    from oto_mcp.capabilities import _modele
-    chine["permise"] = False
-    etat = _modele.etat_servi({"families": ["openrouter", "anthropic"]}, 42)
-    par_id = {m["id"]: m for m in etat["models"]}
-    assert par_id[FLASH]["allowed"] is False and par_id[FLASH]["default"] is False
-    assert "allowed" not in par_id["claude-sonnet-5"]  # rien d'écarté hors de Chine
-    with pytest.raises(AuthzDenied) as e:
-        _modele.exige_region_permise(42, FLASH)
-    assert (e.value.status, e.value.code) == (403, "model_region_blocked")
-    _modele.exige_region_permise(42, "claude-sonnet-5")
-    _modele.exige_region_permise(42, "mistral-large-2512")
-
-
-def test_permise_par_defaut_rien_ne_change(chine):
+def test_route_globale_rien_n_est_ecarte(chine):
+    """Plus d'interrupteur Chine (30/11/2026) : en route globale, tout modèle ouvert reste
+    proposé, ses hôtes chinois compris — l'org qui n'en veut pas route en `eu`/`us`."""
     from oto_mcp.capabilities import _modele
     etat = _modele.etat_servi({"families": ["openrouter"]}, 42)
     assert all(m.get("allowed", True) for m in etat["models"])
     _modele.exige_region_permise(42, FLASH)
 
 
-def test_un_travail_deja_en_file_est_arrete_a_la_reservation(chine, monkeypatch):
-    chine["permise"] = False
+def test_un_travail_hors_region_deja_en_file_est_arrete_a_la_reservation(chine, monkeypatch):
+    chine["route"] = "eu"
     arrete = {}
     monkeypatch.setattr(runner_jobs.db, "arreter_definitivement",
                         lambda jid, qui, raison: arrete.update(jid=jid, raison=raison))
-    job = {"id": 5, "org_id": 42, "payload": {"model": FLASH, "model_family": "openrouter"}}
+    job = {"id": 5, "org_id": 42, "payload": {"model": "minimax/minimax-m3",
+                                              "model_family": "openrouter"}}
     out = runner_jobs._avec_cle(job, "openrouter", "worker:x", worker=True, metre=True)
-    assert arrete["jid"] == 5 and "Chine" in arrete["raison"]
+    assert arrete["jid"] == 5 and "EU" in arrete["raison"]
     assert out["delegation_refusee"] == arrete["raison"]
 
 
@@ -392,13 +379,12 @@ def test_hors_de_la_region_un_modele_n_est_plus_propose_ni_posable(chine):
     _modele.exige_region_permise(42, FLASH)
 
 
-def test_routee_hors_de_chine_l_interdit_chinois_ne_mord_plus(chine):
+def test_routee_us_aucun_modele_ouvert_ne_tourne_en_chine(chine):
     from oto_mcp.capabilities import _modele
-    chine.update(permise=False, route="us")
+    chine["route"] = "us"
     etat = _modele.etat_servi({"families": ["openrouter"]}, 42)
-    assert all(m.get("allowed", True) for m in etat["models"] if m["family"] == "openrouter")
-    for m in ("deepseek/deepseek-v4-pro", "minimax/minimax-m3", FLASH):
-        _modele.exige_region_permise(42, m)
+    ouverts = [m for m in etat["models"] if m["family"] == "openrouter"]
+    assert all(m.get("allowed", True) and m["hosting"]["region"] == "us" for m in ouverts)
 
 
 def test_un_travail_route_part_sur_la_cle_business_sans_hotes_epingles(lancement):
