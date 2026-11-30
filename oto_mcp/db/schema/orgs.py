@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS orgs (
     -- (`db/regions_de_modeles.py`). TRUE = toutes les orgs d'avant. Base existante :
     -- révision `20261112_1900_allow_cn_models`.
     allow_cn_models BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Où OpenRouter route les modèles ouverts de l'org (`db/regions_de_modeles.py`) :
+    -- `global` = toutes les orgs d'avant, `eu` / `us` = routage dans la région (offre
+    -- Business). Base existante : révision `20261130_1200_openrouter_region`.
+    openrouter_region TEXT NOT NULL DEFAULT 'global'
+        CHECK (openrouter_region IN ('global', 'eu', 'us')),
     -- Les modèles qu'un admin a éteints pour les agents de l'org (`db/modeles_eteints.py`).
     -- Vide = toutes les orgs d'avant. Base existante : révision
     -- `20261115_2100_disabled_models`.

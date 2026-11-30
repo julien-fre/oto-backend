@@ -78,7 +78,8 @@ def org(live):
 def test_un_membre_lit_permis_par_defaut(client, org):
     r = client.get(org["route"], headers=_h(org["membre"]))
     assert r.status_code == 200, r.text
-    assert r.json() == {"org_id": org["id"], "allow_cn": True}
+    assert r.json() == {"org_id": org["id"], "allow_cn": True,
+                        "openrouter_region": "global"}
 
 
 def test_un_membre_ne_regle_pas_et_un_etranger_ne_lit_pas(client, org):
@@ -94,3 +95,13 @@ def test_un_admin_ecarte_puis_rouvre(client, org):
     assert client.get(org["route"], headers=_h(org["membre"])).json()["allow_cn"] is False
     r = client.put(org["route"], json={"allow_cn": True}, headers=_h(org["admin"]))
     assert r.json()["allow_cn"] is True
+
+
+def test_un_admin_route_openrouter_dans_une_region(client, org):
+    r = client.put(org["route"], json={"openrouter_region": "eu"}, headers=_h(org["admin"]))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"org_id": org["id"], "allow_cn": True, "openrouter_region": "eu"}
+    assert client.put(org["route"], json={"openrouter_region": "cn"},
+                      headers=_h(org["admin"])).status_code in (400, 422)
+    r = client.put(org["route"], json={}, headers=_h(org["admin"]))
+    assert r.status_code == 400 and "missing_setting" in r.text
