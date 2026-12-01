@@ -15,9 +15,10 @@ from ._model import _c
 # turn's journal line name the key that paid (`tours_au_cout`), and the commerce prices
 # them apart.
 #
-# Never named by a worker: a worker claims `openrouter` jobs; the claim moves an org whose
-# `openrouter_region` is `eu` or `us` and that deposited no `openrouter` key of its own
-# onto this carrier (`runner_jobs._avec_cle`). An org may deposit its own Business key
+# Never named by a worker: a worker claims `openrouter` jobs; the claim moves a JOB whose
+# model resolves to `eu` or `us` (the first region its org allows that serves it,
+# `orgs.openrouter_regions`), for an org that deposited no `openrouter` key of its own,
+# onto this carrier (`runner_jobs._route_openrouter`). An org may deposit its own Business key
 # here too — it is then preferred to ours, as for any carrier.
 CONNECTOR = _c(
     "openrouter_business", [], kind="credential", auth_modes={"byo_org", "platform"},

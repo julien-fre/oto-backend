@@ -64,7 +64,7 @@ def test_la_lentille_ne_rend_QUE_ce_qu_un_metrage_somme(monkeypatch):
                              "created_at": "2026-09-01T09:00:00.000000Z",
                              "quantity": 47, "provider_credits": 47,
                              "key_mode": "platform", "job_id": None,
-                             "found": None, "run_id": None, **SANS_TOUR}]
+                             "found": None, "key_carrier": None, "run_id": None, **SANS_TOUR}]
     assert not {"sub", "email", "error"} & set(out["calls"][0])
 
 
@@ -83,7 +83,7 @@ def test_la_lentille_rend_le_job_d_un_releve_et_rien_d_autre_des_args(monkeypatc
                              "created_at": "2026-09-01T09:05:00.000000Z",
                              "quantity": 14, "provider_credits": None,
                              "key_mode": "platform", "job_id": "enr-0001",
-                             "found": trouve, "run_id": None, **SANS_TOUR}]
+                             "found": trouve, "key_carrier": None, "run_id": None, **SANS_TOUR}]
     assert not {"args", "contacts", "found_phones"} & set(out["calls"][0])
 
 

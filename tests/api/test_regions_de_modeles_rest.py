@@ -78,22 +78,27 @@ def org(live):
 def test_un_membre_lit_globale_par_defaut(client, org):
     r = client.get(org["route"], headers=_h(org["membre"]))
     assert r.status_code == 200, r.text
-    assert r.json() == {"org_id": org["id"], "openrouter_region": "global"}
+    assert r.json() == {"org_id": org["id"], "openrouter_regions": ["global"]}
 
 
 def test_un_membre_ne_regle_pas_et_un_etranger_ne_lit_pas(client, org):
-    r = client.put(org["route"], json={"openrouter_region": "eu"},
+    r = client.put(org["route"], json={"openrouter_regions": ["eu"]},
                    headers=_h(org["membre"]))
     assert r.status_code == 403, r.text
     assert client.get(org["route"], headers=_h(org["dehors"])).status_code in (403, 404)
 
 
-def test_un_admin_route_openrouter_dans_une_region(client, org):
-    r = client.put(org["route"], json={"openrouter_region": "eu"}, headers=_h(org["admin"]))
+def test_un_admin_autorise_des_regions(client, org):
+    r = client.put(org["route"], json={"openrouter_regions": ["us", "eu", "eu"]},
+                   headers=_h(org["admin"]))
     assert r.status_code == 200, r.text
-    assert r.json() == {"org_id": org["id"], "openrouter_region": "eu"}
+    # Dédoublonné, rendu dans l'ordre de préférence.
+    assert r.json() == {"org_id": org["id"], "openrouter_regions": ["eu", "us"]}
     assert client.get(org["route"], headers=_h(org["membre"])).json()[
-        "openrouter_region"] == "eu"
-    for corps in ({"openrouter_region": "cn"}, {}, {"allow_cn": False}):
+        "openrouter_regions"] == ["eu", "us"]
+    r = client.put(org["route"], json={"openrouter_regions": []}, headers=_h(org["admin"]))
+    assert r.status_code == 200 and r.json()["openrouter_regions"] == []
+    for corps in ({"openrouter_regions": ["cn"]}, {}, {"openrouter_region": "eu"},
+                  {"openrouter_regions": "eu"}, {"allow_cn": False}):
         assert client.put(org["route"], json=corps,
                           headers=_h(org["admin"])).status_code in (400, 422), corps

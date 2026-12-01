@@ -46,8 +46,8 @@ class Modele(NamedTuple):
     #: le fournisseur route où il veut (toute autre famille).
     providers: tuple[str, ...] = ()
     #: Les régions où OpenRouter SERT ce modèle par son routage dans la région
-    #: (`eu.openrouter.ai`, `us.openrouter.ai`, offre Business ; 30/11/2026) — l'org qui
-    #: route ses modèles ouverts là (`orgs.openrouter_region`) ne peut poser que ceux-là :
+    #: (`eu.openrouter.ai`, `us.openrouter.ai`, offre Business ; 30/11/2026) — une org qui
+    #: n'autorise que des régions (`orgs.openrouter_regions`) ne peut poser que ceux-là :
     #: OpenRouter fait ÉCHOUER une requête vers un modèle qu'il n'a pas embarqué dans la
     #: région, sans jamais la laisser sortir. Lu sur `GET https://<région>.openrouter.ai/
     #: api/v1/models` le 30/11/2026. Vide = aucun routage dans une région (toute autre
@@ -199,31 +199,53 @@ _HOTE_DE_LA_FAMILLE = {"anthropic": "anthropic", "claude_subscription": "anthrop
 _ORDRE_DES_REGIONS = ("cn", "us", "eu")
 
 
-#: Les routes d'OpenRouter qu'une org peut choisir (`orgs.openrouter_region`) : `global`
-#: = le compte classique et les hôtes épinglés ; `eu` / `us` = le routage dans la région.
+#: Les routes d'OpenRouter qu'une org AUTORISE (`orgs.openrouter_regions`, un ensemble) :
+#: `global` = le compte classique et les hôtes épinglés ; `eu` / `us` = le routage dans
+#: la région. Par défaut `{global}`, l'état de toutes les orgs d'avant.
 ROUTE_GLOBALE = "global"
+#: L'ordre de PRÉFÉRENCE (01/12/2026, Julien : « chaque modèle, première région ») : un
+#: modèle ouvert tourne dans la PREMIÈRE région autorisée qui le sert — l'UE d'abord, les
+#: États-Unis ensuite, le routage global en dernier. C'est aussi l'ordre où l'API rend
+#: l'ensemble.
+ROUTES = ("eu", "us", ROUTE_GLOBALE)
 #: La famille que la route concerne — la seule servie par un routeur qui sait router
 #: dans une région.
 FAMILLE_ROUTEE = "openrouter"
 
 
-def route_effective(model: Optional[str], route: Optional[str]) -> Optional[str]:
-    """La région où tourne `model` pour une org qui route OpenRouter sur `route`, ou
-    None quand la route ne le touche pas (route globale, autre famille)."""
+def region_du_modele(model: Optional[str], regions) -> Optional[str]:
+    """LE résolveur : où tourne `model` pour une org qui autorise `regions` (itérable de
+    `eu`/`us`/`global`). Pour un modèle ouvert (famille routée), la PREMIÈRE région de
+    `ROUTES` qui est autorisée ET le sert (`global` sert tout ; `eu`/`us` selon
+    `Modele.regions`) ; None = aucune région autorisée ne le sert (ensemble vide compris).
+    Tout autre modèle, ou `regions` None (aucune org, réglage non lu) : `global` — la
+    route ne le touche pas."""
     m = _PAR_ID.get(model or "")
-    if not m or m.family != FAMILLE_ROUTEE or not route or route == ROUTE_GLOBALE:
-        return None
-    return route
+    if not m or m.family != FAMILLE_ROUTEE or regions is None:
+        return ROUTE_GLOBALE
+    permises = set(regions)
+    for r in ROUTES:
+        if r in permises and (r == ROUTE_GLOBALE or r in m.regions):
+            return r
+    return None
 
 
-def hors_route(model: Optional[str], route: Optional[str]) -> bool:
-    """`model` est-il INDISPONIBLE sur la route de l'org : OpenRouter routé dans une
-    région où il ne l'a pas embarqué (`Modele.regions`) ?"""
-    r = route_effective(model, route)
-    return bool(r) and r not in _PAR_ID[model].regions
+def route_effective(model: Optional[str], regions) -> Optional[str]:
+    """La région (`eu`/`us`) où OpenRouter route `model` pour une org qui autorise
+    `regions`, ou None quand il ne tourne pas dans une région (routage global, autre
+    famille, ou hors route — cf. `hors_route`)."""
+    r = region_du_modele(model, regions)
+    return r if r in ("eu", "us") else None
 
 
-def hebergement(model: Optional[str], route: Optional[str] = None) -> Optional[dict]:
+def hors_route(model: Optional[str], regions) -> bool:
+    """`model` est-il INDISPONIBLE pour l'org : aucune des régions qu'elle autorise ne le
+    sert (OpenRouter ne l'a pas embarqué dans ses régions, et le global n'est pas
+    autorisé ; ou l'ensemble est vide) ?"""
+    return region_du_modele(model, regions) is None
+
+
+def hebergement(model: Optional[str], regions=None) -> Optional[dict]:
     """Où tourne `model` : `{region, hosts: [{name, region, role}], maker: {name,
     country}, router: {name, region} | None}`, None pour un modèle inconnu.
 
@@ -232,13 +254,14 @@ def hebergement(model: Optional[str], route: Optional[str] = None) -> Optional[d
     `only` (un seul hôte), sinon `first`, `backup`, et `last_backup` pour le dernier —
     l'ordre de `provider.order`. Lève `KeyError` sur un hôte que `HOTES` ne connaît pas.
 
-    `route` (`orgs.openrouter_region`, 30/11/2026) : `eu` ou `us` pour un modèle ouvert,
-    la région est celle de la route, `hosts` est vide (OpenRouter choisit parmi ses hôtes
-    de la région) et `in_region` est vrai. Sans route, ou `global`, ce qui précède."""
+    `regions` (`orgs.openrouter_regions`, 01/12/2026) : quand un modèle ouvert y tourne
+    dans une région (`route_effective` : `eu` ou `us`), la région est celle-là, `hosts`
+    est vide (OpenRouter choisit parmi ses hôtes de la région) et `in_region` est vrai.
+    Sinon (routage global, hors route, aucune org), ce qui précède."""
     m = _PAR_ID.get(model or "")
     if not m:
         return None
-    region = route_effective(model, route)
+    region = route_effective(model, regions)
     if region:
         # ROUTÉ DANS LA RÉGION par OpenRouter : il choisit l'hôte parmi ceux qu'il a
         # embarqués là, aucun épinglé. La région est garantie (il échoue plutôt que d'en
@@ -345,7 +368,7 @@ def familles_de_repli(vers_famille: Optional[str]) -> frozenset[str]:
         and famille(repli_api(m.id)) == vers_famille)
 
 
-def catalogue(familles_servies, familles_sans_cle=(), route=None) -> list[dict]:
+def catalogue(familles_servies, familles_sans_cle=(), regions=None) -> list[dict]:
     """Le catalogue tel qu'un écran le propose : chaque modèle, s'il est SERVI —
     une famille dont un worker a sondé la file dans la fenêtre de présence — et
     celui à proposer par DÉFAUT.
@@ -382,5 +405,5 @@ def catalogue(familles_servies, familles_sans_cle=(), route=None) -> list[dict]:
     defaut = next((m.id for m in MODELES if m.family in proposables), None)
     return [{"id": m.id, "label": m.label, "family": m.family,
              "default": m.id == defaut, "served": m.family in servies,
-             "hosting": hebergement(m.id, route)}
+             "hosting": hebergement(m.id, regions)}
             for m in MODELES]

@@ -692,8 +692,8 @@ def _avec_cle(job: dict, depot: Optional[str], appelant: str, *,
         return _refuser_sans_cle(job, appelant, _SANS_MODELE)
     if (raison := _modele.refus_de_region(job["org_id"],
                                           (job.get("payload") or {}).get("model"))):
-        # L'org route ses modèles ouverts dans une région où OpenRouter ne sert pas ce
-        # modèle (`orgs.openrouter_region`) depuis que le travail a été posé : il n'est
+        # Aucune région que l'org autorise pour ses modèles ouverts ne sert ce modèle
+        # (`orgs.openrouter_regions`) depuis que le travail a été posé : il n'est
         # servi sur AUCUNE clé, la sienne comme la nôtre — ses données ne sortent pas de
         # la région que l'org a choisie. Arrêté, raison écrite.
         return _refuser_sans_cle(job, appelant, raison)
@@ -716,7 +716,7 @@ def _avec_cle(job: dict, depot: Optional[str], appelant: str, *,
         # non connecté, et lui rendait le sandbox d'un autre.
         return _avec_abonnement(job, famille, appelant)
     if famille == runner_models.FAMILLE_ROUTEE and depot == runner_models.FAMILLE_ROUTEE:
-        # LA ROUTE OPENROUTER DE L'ORG (`orgs.openrouter_region`, 30/11/2026), appliquée
+        # LA ROUTE OPENROUTER DU TRAVAIL (`orgs.openrouter_regions`, 01/12/2026), appliquée
         # ICI et pas à la pose : un réglage changé vaut pour les travaux déjà en file.
         routage = _route_openrouter(job, depot, appelant)
         if routage is None:
@@ -914,12 +914,14 @@ DEPOT_OPENROUTER_REGION = "openrouter_business"
 
 def _route_openrouter(job: dict, depot: str,
                       appelant: str) -> Optional[tuple[dict, str]]:
-    """Le travail d'un modèle ouvert et le dépôt qui le paiera, selon la route OpenRouter
-    de son org (`orgs.openrouter_region`). None = coffre illisible, travail rendu à la
-    file (`_doute_du_coffre`).
+    """Le travail d'un modèle ouvert et le dépôt qui le paiera, selon la région où tourne
+    SON modèle : la première que l'org autorise et qui le sert (`orgs.openrouter_regions`,
+    `runner_models.region_du_modele`, ordre eu, us, global). Décidé PAR TRAVAIL : une org
+    qui autorise `{eu, us}` envoie Flash en UE et V4 Pro aux États-Unis. None = coffre
+    illisible, travail rendu à la file (`_doute_du_coffre`).
 
-    - `global` (défaut) : rien ne change — compte classique, hôtes épinglés.
-    - `eu` / `us` : la charge servie porte `openrouter_region` (le worker appelle
+    - `global` : rien ne change — compte classique, hôtes épinglés.
+    - `eu` / `us` : la charge servie porte UNE `openrouter_region` (le worker appelle
       `https://<région>.openrouter.ai/api/v1`), et perd ses hôtes épinglés
       (`providers`) : OpenRouter choisit parmi ceux qu'il a embarqués dans la région,
       et un hôte épinglé hors région ferait échouer chaque tour. Le dépôt devient
@@ -930,8 +932,11 @@ def _route_openrouter(job: dict, depot: str,
     ⚠️ La route se lit à la RÉSERVATION : un réglage changé vaut pour les travaux déjà
     en file. Le modèle hors de la région a déjà été arrêté plus haut
     (`_modele.refus_de_region`)."""
-    route = db.regions_de_modeles.route_openrouter(job["org_id"])
-    if route == runner_models.ROUTE_GLOBALE:
+    route = runner_models.route_effective(
+        (job.get("payload") or {}).get("model"),
+        db.regions_de_modeles.regions_openrouter(job["org_id"]))
+    if route is None:
+        # Routage global (hors route : déjà arrêté plus haut).
         return job, depot
     sienne = _depot_pose(job["org_id"], depot)
     if sienne is None:
@@ -1158,7 +1163,7 @@ def _journaliser_un_tour(job_id: int, tour: int, usage: dict, postes: dict,
             key_mode=est.get("mode"), depot=est.get("depot"),
             meta={"runner_job_id": int(job_id), "attempt": prise["attempts"],
                   "turn": int(tour),
-                  # La route OpenRouter du tour (`orgs.openrouter_region`), si elle n'est
+                  # La route OpenRouter du tour (celle du travail), si elle n'est
                   # pas globale : où le tour a été traité.
                   **({"region": usage["usage_region"]}
                      if usage.get("usage_region") in ("eu", "us") else {}),

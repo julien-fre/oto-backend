@@ -860,7 +860,7 @@ class BillableCallRow(BaseModel):
     # (autre outil, job non terminé, ligne antérieure).
     found: Optional[dict[str, int]] = None
     # Le DÉPÔT de clé partagée qui a payé un tour au coût quand ce n'est pas celui de sa
-    # famille (`openrouter_business` : org routée en UE ou aux États-Unis, 30/11/2026),
+    # famille (`openrouter_business` : travail routé en UE ou aux États-Unis, 30/11/2026),
     # pour que le commerce tarife chaque compte au sien. `None` = la clé de la famille,
     # ou tout autre outil (lu sur les seuls relevés au coût, `db.usage`).
     key_carrier: Optional[str] = None

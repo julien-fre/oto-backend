@@ -126,8 +126,9 @@ class OrgSettingsInput(BaseModel):
     usd: Optional[float] = None
     # slack (set) : hors d'un DM, l'app Slack ne répond qu'à qui la tague.
     mention_only: Optional[bool] = None
-    # model_regions (set) : où OpenRouter route les modèles ouverts (global|eu|us).
-    openrouter_region: Optional[Literal["global", "eu", "us"]] = None
+    # model_regions (set) : où OpenRouter PEUT router les modèles ouverts, un ensemble
+    # parmi eu|us|global (vide permis).
+    openrouter_regions: Optional[list[Literal["eu", "us", "global"]]] = None
     # models (set) : allumer ou éteindre UN modèle pour les agents de l'org.
     model: Optional[str] = None
     enabled: Optional[bool] = None
@@ -205,17 +206,18 @@ def _slack(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
 
 
 def _regions_de_modeles(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
-    """Où OpenRouter route les modèles ouverts de l'org (`db/regions_de_modeles.py`) :
-    `openrouter_region`, défaut `global`. Même handler que `/api/orgs/{id}/model-regions`
-    — pas une copie."""
+    """Où OpenRouter peut router les modèles ouverts de l'org (`db/regions_de_modeles.py`) :
+    `openrouter_regions`, défaut `["global"]`. Même handler que
+    `/api/orgs/{id}/model-regions` — pas une copie."""
     from .orgs import model_regions as mr
     if inp.op not in ("get", "set"):
         raise AuthzDenied(400, "unsupported_op", "preview n'existe que pour field_filters.")
     if inp.op == "set":
-        if inp.openrouter_region is None:
-            raise AuthzDenied(400, "missing_openrouter_region",
-                              "`openrouter_region` (global|eu|us) requis pour set.")
-        return mr.poser(inp.org_id, inp.openrouter_region)
+        if inp.openrouter_regions is None:
+            raise AuthzDenied(400, "missing_openrouter_regions",
+                              "`openrouter_regions` (liste parmi eu|us|global, vide permis) "
+                              "requis pour set.")
+        return mr.poser(inp.org_id, inp.openrouter_regions)
     return mr.lire(inp.org_id)
 
 
@@ -490,10 +492,12 @@ CAPABILITIES += [
             "the thread of a message an agent posted as the app restarts that agent, and "
             "a reply in a conversation with the in-app agent continues it, without "
             "tagging the app; direct messages are never affected) | model_regions "
-            "(where OpenRouter routes the org's open models: set takes `openrouter_region` "
-            "global|eu|us, default global; eu/us = OpenRouter in-region routing, processed "
-            "only by providers in that region; a model not served there is no longer "
-            "offered (`allowed: false`), cannot be set on an agent "
+            "(where OpenRouter may route the org's open models: set takes "
+            "`openrouter_regions`, a list among eu|us|global, default [global], empty = "
+            "no open model; eu/us = OpenRouter in-region routing, processed only by "
+            "providers in that region; each open model runs in the first allowed region "
+            "that serves it, in the order eu, us, global; a model no allowed region "
+            "serves is no longer offered (`allowed: false`), cannot be set on an agent "
             "(`model_region_blocked`), and a job already queued on one is stopped at the "
             "claim with the reason written) | models (the models the org "
             "turned off for its agents: get returns `disabled` = their ids; set takes "

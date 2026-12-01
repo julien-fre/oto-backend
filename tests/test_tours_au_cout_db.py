@@ -75,7 +75,7 @@ def test_un_tour_au_cout_est_journalise_une_fois_et_servi_a_la_facturation(trava
 
 
 def test_un_tour_sur_la_cle_business_nomme_sa_cle_a_la_facturation(travail):
-    """Une org routée en UE ou aux États-Unis : le tour est payé par `openrouter_business`
+    """Un travail routé en UE ou aux États-Unis : le tour est payé par `openrouter_business`
     (compte Business, frais différents). La lentille le dit (`key_carrier`), et le coût
     est débité sur le quota de CE dépôt."""
     from oto_mcp import access, db
