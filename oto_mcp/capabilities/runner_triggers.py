@@ -1715,7 +1715,8 @@ def _repointer_un_agent_recette(ctx: ResolvedCtx, actuel: dict, spec: dict) -> d
     exiger_aucun_ajout_d_agent(
         {"tools": _declencheur_recette.outils(ctx.org_id, actuel.get("recipe") or {})
          if (actuel.get("recipe") or {}).get("version") else []}, outils)
-    if niveau == "admin" and ctx.sub != proprietaire:
+    # GOUVERNER passé : qui n'est pas le propriétaire est un admin de l'org.
+    if niveau != "owner" and ctx.sub != proprietaire:
         logger.warning("agent-recette %s (org %s) : recette repointée par l'admin %s "
                        "pour le propriétaire %s — %s → %s", actuel.get("id"), ctx.org_id,
                        ctx.sub, proprietaire, actuel.get("recipe"), recette)
@@ -3350,8 +3351,8 @@ CAPABILITIES += [
                           "`update recipe=…` (recette, version, params, tableau) par un "
                           "autre que le propriétaire de l'agent ou un admin d'org"),
             DeclaredError(409, "recipe_worker_unavailable",
-                          "agent-recette créé, rallumé ou lancé alors qu'aucun worker "
-                          "`recette` ne sert l'org"),
+                          "agent-recette créé, rallumé ou lancé alors que l'exécution "
+                          "des recettes n'est pas assurée pour l'org en ce moment"),
             DeclaredError(409, "trigger_recipe_unavailable",
                           "`run_now` d'un agent-recette dont la recette épinglée ne peut "
                           "plus tourner (motif dans `details.reason`)"),
