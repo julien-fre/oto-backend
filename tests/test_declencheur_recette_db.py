@@ -498,7 +498,7 @@ def test_un_admin_d_org_repointe_et_le_tableau_se_juge_pour_le_proprietaire(
     monkeypatch.setattr(_acces_agent.roles, "is_org_admin",
                         lambda sub, org_id: sub == "sub-admin")
     juges = []
-    monkeypatch.setattr(DR, "_tableau_ecrivable", lambda ds, sub: juges.append((ds, sub)))
+    monkeypatch.setattr(DR, "_tableau_ecrivable", lambda ds, sub, org_id: juges.append((ds, sub)))
     admin = ResolvedCtx(sub="sub-admin", org_id=ORG)
     maj = RT._triggers_sync(admin, RT.TriggerInput(
         op="update", trigger_id=t["id"], recipe={"params": {"q": "y"}, "datastore": 77}))
@@ -508,7 +508,7 @@ def test_un_admin_d_org_repointe_et_le_tableau_se_juge_pour_le_proprietaire(
 
 def test_re_epingler_sans_repasser_le_slug_et_vider_le_tableau(live, monkeypatch):
     from oto_mcp.capabilities import _declencheur_recette as DR
-    monkeypatch.setattr(DR, "_tableau_ecrivable", lambda ds, sub: None)
+    monkeypatch.setattr(DR, "_tableau_ecrivable", lambda ds, sub, org_id: None)
     t = _creer(recipe={"slug": SLUG, "params": {"q": "x"}, "datastore": 12})
     assert t["recipe"]["datastore"] == 12
     maj = RT._triggers_sync(_ctx(), RT.TriggerInput(
@@ -630,3 +630,24 @@ def test_le_tableau_se_juge_sur_les_droits_reels_du_proprietaire(live, monkeypat
     maj = RT._triggers_sync(admin, RT.TriggerInput(
         op="update", trigger_id=t["id"], recipe={"datastore": au_proprio}))["trigger"]
     assert maj["recipe"]["datastore"] == au_proprio
+
+
+def test_le_tableau_se_juge_dans_l_org_de_l_agent_pas_dans_l_accueil(live):
+    """Le propriétaire est membre de deux orgs, son ACCUEIL n'est pas celle de l'agent :
+    le tableau de l'org de l'agent passe, celui de l'org d'accueil est refusé — hors de
+    tout contexte de requête (le repli de `current_org` serait l'accueil)."""
+    from oto_mcp import db, org_store
+    from oto_mcp.capabilities import _declencheur_recette as DR
+    proprio = "sub-deux-orgs-" + uuid.uuid4().hex[:6]
+    db.upsert_user(proprio, email=f"{proprio}@recette.invalid", name=proprio)
+    agent_org = org_store.create_org("Org de l'agent", created_by=proprio)
+    accueil = org_store.create_org("Org d'accueil", created_by=proprio)
+    org_store.add_org_member(agent_org, proprio, "org_member")
+    org_store.add_org_member(accueil, proprio, "org_member")
+    org_store.set_active_org(proprio, accueil)
+    t_agent = db.create_datastore("org", str(agent_org), "agent-" + uuid.uuid4().hex[:6])
+    t_accueil = db.create_datastore("org", str(accueil), "acc-" + uuid.uuid4().hex[:6])
+    DR._tableau_ecrivable(t_agent, proprio, agent_org)
+    with pytest.raises(AuthzDenied) as e:
+        DR._tableau_ecrivable(t_accueil, proprio, agent_org)
+    assert e.value.code == "datastore_not_found"

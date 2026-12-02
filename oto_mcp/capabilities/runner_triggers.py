@@ -1717,9 +1717,13 @@ def _repointer_un_agent_recette(ctx: ResolvedCtx, actuel: dict, spec: dict) -> d
          if (actuel.get("recipe") or {}).get("version") else []}, outils)
     # GOUVERNER passé : qui n'est pas le propriétaire est un admin de l'org.
     if niveau != "owner" and ctx.sub != proprietaire:
+        # Slug et version seulement : les params peuvent porter une donnée métier.
         logger.warning("agent-recette %s (org %s) : recette repointée par l'admin %s "
-                       "pour le propriétaire %s — %s → %s", actuel.get("id"), ctx.org_id,
-                       ctx.sub, proprietaire, actuel.get("recipe"), recette)
+                       "pour le propriétaire %s — %s v%s → %s v%s", actuel.get("id"),
+                       ctx.org_id, ctx.sub, proprietaire,
+                       (actuel.get("recipe") or {}).get("slug"),
+                       (actuel.get("recipe") or {}).get("version"),
+                       recette["slug"], recette["version"])
     return recette
 
 
