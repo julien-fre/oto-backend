@@ -19,7 +19,7 @@ Retour arrière : retire la colonne. Les agents-recettes posés deviennent des a
 modèle ni procédure : ils ne tournent plus (aucune occurrence n'est enfilée).
 
 Révision : 20261202_1000_triggers_recette
-Précédente : 20261129_1200_lectures_sensibles
+Précédente : 20261201_1720_agents_sans_office
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from alembic import op
 from oto_mcp.db.runner_triggers import COLONNE_RECETTE, DDL_COLONNE_RECETTE
 
 revision = "20261202_1000_triggers_recette"
-down_revision = "20261129_1200_lectures_sensibles"
+down_revision = "20261201_1720_agents_sans_office"
 branch_labels = None
 depends_on = None
 
