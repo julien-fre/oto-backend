@@ -622,7 +622,11 @@ CAPABILITIES += [
         # page après page et tient la requête jusqu'à son reçu.
         rest=RestBinding(verb="POST", path="/api/me/recipes", provisoire=True),
         errors=(_REFUS_HORS_REST, _REFUS_PLATEFORME, _code_humain.REFUS, _REFUS_DELAI,
-                _REFUS_SLUG_RESERVE, _REFUS_AMBIGU, _bac_occupe.REFUS),
+                _REFUS_SLUG_RESERVE, _REFUS_AMBIGU, _bac_occupe.REFUS,
+                DeclaredError(403, "delegation_recipe_mismatch",
+                              "REST sous le jeton de délégation d'un agent-recette, "
+                              "autre chose que `op=run` de SA recette épinglée (slug, "
+                              "version, params, tableau)")),
     ),
 ]
 

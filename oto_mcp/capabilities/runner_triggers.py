@@ -387,7 +387,9 @@ class TriggerInput(BaseModel):
         "`payload_mode`/`payload_fields` are refused (`recipe_trigger_field`). Set at "
         "create only: an agent never becomes, or stops being, a recipe agent "
         "(`recipe_immutable`). The run is the owner's (or, with run_now, the "
-        "caller's): their rights on the table, their connectors."))
+        "caller's): their rights on the table, their connectors. update is partial (an "
+        "omitted key is kept, `datastore: null` clears it) and reserved to the owner or "
+        "an org admin (`recipe_owner_only`)."))
 
 
 class ToolWarning(BaseModel):
@@ -1614,7 +1616,8 @@ def _creer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
             runner_tick.validate_cron(inp.cron, tz)
         except ValueError as e:
             raise AuthzDenied(400, "invalid_schedule", str(e))
-    recette = _declencheur_recette.valider(ctx.org_id, _declencheur_recette.spec(inp.recipe))
+    recette = _declencheur_recette.valider(ctx.org_id, _declencheur_recette.spec(inp.recipe),
+                                           sub=ctx.sub)
     _exiger_projet_de_l_org(ctx, inp.project_id)
     # Sous un jeton de délégation, l'agent créé n'appelle pas plus que le travail qui
     # le crée (`tools_human_only`) : la liste de son travail, c'est ce que cite la
@@ -1653,7 +1656,9 @@ def _lancer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput, t: dict) -> di
     réponse le dit (`handoff_ignored`)."""
     refus = _declencheur_recette.motif_de_refus(t)
     if refus is not None:
-        raise AuthzDenied(409, refus[0], refus[1])
+        raise AuthzDenied(409, "trigger_recipe_unavailable",
+                          f"this agent's recipe cannot run as pinned: {refus[1]}",
+                          details={"reason": refus[0]})
     _declencheur_recette.exiger_un_worker(ctx.org_id)
     en_attente = db.file_du_declencheur(t["id"], ctx.org_id)["pending"]
     if en_attente:
@@ -1677,6 +1682,44 @@ def _lancer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput, t: dict) -> di
                     "due_at": str(res["due_at"]), **({"chain": chaine} if chaine else {})},
             **({"handoff_ignored": True} if inp.handoff else {}),
             "trigger": _avec_hook(ctx.org_id, t)}
+
+
+def _repointer_un_agent_recette(ctx: ResolvedCtx, actuel: dict, spec: dict) -> dict:
+    """`op=update recipe=…` : changer la recette, sa version, ses params ou son tableau.
+
+    ⚠️ **Un geste de PROPRIÉTAIRE** (ou d'admin d'org, tracé) — la règle de #1499 pour
+    la procédure : le run part sous l'identité du propriétaire, ses droits sur le
+    tableau, ses connecteurs. Un éditeur à qui l'agent est partagé le pause, change son
+    horaire ou son libellé ; il ne choisit pas ce qui s'exécute au nom d'un autre
+    (`recipe_owner_only`).
+
+    Les contrôles de la création sont rejoués : la porte d'un webhook ne se touche pas
+    sous un jeton de délégation (`hook_door_human_only` — repointer, c'est choisir ce
+    que la porte réveille), les outils que cite la nouvelle recette ne dépassent ni le
+    travail appelant ni la liste déjà posée (`tools_human_only`), et le tableau se juge
+    écrivable pour le PROPRIÉTAIRE, pas pour l'appelant."""
+    if (actuel.get("kind") or "schedule") == "webhook":
+        _exiger_une_personne_a_la_porte()
+    niveau = _acces_agent.niveau(ctx.sub, ctx.org_id, actuel)
+    if niveau not in _acces_agent.GOUVERNER:
+        raise AuthzDenied(
+            403, "recipe_owner_only",
+            "changing what a recipe agent runs (its recipe, version, params or table) is "
+            "reserved to its owner or an org admin: the run executes as its owner. You "
+            "can still pause it, change its schedule or its label.")
+    proprietaire = actuel.get("sub")
+    recette = _declencheur_recette.valider(ctx.org_id, spec, actuel.get("recipe"),
+                                           sub=proprietaire)
+    outils = _declencheur_recette.outils(ctx.org_id, recette)
+    exiger_aucun_outil_hors_du_travail(outils)
+    exiger_aucun_ajout_d_agent(
+        {"tools": _declencheur_recette.outils(ctx.org_id, actuel.get("recipe") or {})
+         if (actuel.get("recipe") or {}).get("version") else []}, outils)
+    if niveau == "admin" and ctx.sub != proprietaire:
+        logger.warning("agent-recette %s (org %s) : recette repointée par l'admin %s "
+                       "pour le propriétaire %s — %s → %s", actuel.get("id"), ctx.org_id,
+                       ctx.sub, proprietaire, actuel.get("recipe"), recette)
+    return recette
 
 
 #: Les statuts d'un travail qui n'est PAS fini : il attend (`pending`, `held` pour un
@@ -2487,8 +2530,8 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
     if _declencheur_recette.est_recette(_actuel()):
         _refuser_les_champs_d_agent(inp)
         if inp.recipe is not None:
-            champs["recipe"] = _declencheur_recette.valider(
-                ctx.org_id, _declencheur_recette.spec(inp.recipe), _actuel().get("recipe"))
+            champs["recipe"] = _repointer_un_agent_recette(
+                ctx, _actuel(), _declencheur_recette.spec(inp.recipe))
     if "procedure" in champs:
         # Repointer l'agent : la même règle qu'à sa pose, pour son PROPRIÉTAIRE — c'est
         # sous lui qu'il tourne et lit, quel que soit l'éditeur (#1499).
@@ -3291,6 +3334,27 @@ CAPABILITIES += [
                           "dans des projets que l'appelant ne lit pas"),
             DeclaredError(404, "trigger_not_found",
                           "automatisation inconnue dans l'org du porteur"),
+            # Les AGENTS-RECETTES (sans modèle, `recipe`).
+            DeclaredError(400, "recipe_create_update_only",
+                          "`recipe` hors d'`op=create` / `op=update`"),
+            DeclaredError(400, "invalid_recipe_spec",
+                          "`recipe` qui n'est pas {slug, version?, params?, datastore?}"),
+            DeclaredError(400, "recipe_trigger_field",
+                          "un champ d'agent à modèle (`procedure`, `model`, `input`, "
+                          "`tools`, `max_steps`…) passé avec `recipe` ou sur un "
+                          "agent-recette"),
+            DeclaredError(400, "recipe_immutable",
+                          "`update recipe=…` sur un agent à modèle : `recipe` se pose à "
+                          "la création d'un agent-recette"),
+            DeclaredError(403, "recipe_owner_only",
+                          "`update recipe=…` (recette, version, params, tableau) par un "
+                          "autre que le propriétaire de l'agent ou un admin d'org"),
+            DeclaredError(409, "recipe_worker_unavailable",
+                          "agent-recette créé, rallumé ou lancé alors qu'aucun worker "
+                          "`recette` ne sert l'org"),
+            DeclaredError(409, "trigger_recipe_unavailable",
+                          "`run_now` d'un agent-recette dont la recette épinglée ne peut "
+                          "plus tourner (motif dans `details.reason`)"),
             DeclaredError(400, "procedure_archived",
                           "`run_now` d'un agent dont la procédure est archivée"),
             DeclaredError(403, "model_disabled",

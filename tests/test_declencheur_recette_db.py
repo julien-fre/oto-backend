@@ -446,3 +446,165 @@ def test_defer_refuse_hors_prise_et_hors_recette(live, monkeypatch):
                                        retry_after_seconds=10, reason="x"))
     assert e.value.code == "defer_recipe_only"
     _vider()
+
+
+# ── Retoucher un agent-recette (revue #2018, 29/11) ───────────────────────────
+
+B = "sub-recette-editeur"
+AUTRE = "veille-serper"
+CORPS_AUTRE = {**CORPS, "sources": {"recipe.py": (
+    "async def run(oto, params):\n"
+    "    await oto.call(\"serper_search\", {\"q\": params[\"q\"]})\n"
+    "    return {\"n\": 0}\n")}}
+
+
+def _poser_l_autre_recette():
+    from oto_mcp.db import recipes as dbr
+    if dbr.get_recipe("org", str(ORG), AUTRE):
+        return
+    f = dbr.create_recipe(owner_type="org", owner_id=str(ORG), slug=AUTRE, title="Autre",
+                          description="", created_by=A, body=CORPS_AUTRE, note=None)
+    dbr.decide_version(f["id"], 1, status="publiee", decided_by=A, test_report=None)
+
+
+def _partager_en_edition(t):
+    from oto_mcp import ownership
+    from oto_mcp.capabilities import _acces_agent
+    ownership.grant(_acces_agent.KIND, str(t["id"]), "user", B, role="editor",
+                    granted_by=A)
+
+
+def test_un_editeur_non_proprietaire_ne_repointe_pas_la_recette(live):
+    """La règle de #1499 : le run part sous l'identité du PROPRIÉTAIRE — un éditeur ne
+    choisit pas ce qui s'exécute en son nom. Il garde la pause, l'horaire, le libellé."""
+    t = _creer()
+    _partager_en_edition(t)
+    editeur = ResolvedCtx(sub=B, org_id=ORG)
+    for spec in ({"params": {"q": "autre"}}, {"version": 1},
+                 {"slug": SLUG, "datastore": None}):
+        with pytest.raises(AuthzDenied) as e:
+            RT._triggers_sync(editeur, RT.TriggerInput(
+                op="update", trigger_id=t["id"], recipe=spec))
+        assert (e.value.status, e.value.code) == (403, "recipe_owner_only")
+    maj = RT._triggers_sync(editeur, RT.TriggerInput(
+        op="update", trigger_id=t["id"], label="renommé", enabled=False))["trigger"]
+    assert maj["label"] == "renommé" and maj["recipe"]["params"] == {"q": "x"}
+
+
+def test_un_admin_d_org_repointe_et_le_tableau_se_juge_pour_le_proprietaire(
+        live, monkeypatch):
+    from oto_mcp.capabilities import _acces_agent, _declencheur_recette as DR
+    t = _creer()
+    monkeypatch.setattr(_acces_agent.roles, "is_org_admin",
+                        lambda sub, org_id: sub == "sub-admin")
+    juges = []
+    monkeypatch.setattr(DR, "_tableau_ecrivable", lambda ds, sub: juges.append((ds, sub)))
+    admin = ResolvedCtx(sub="sub-admin", org_id=ORG)
+    maj = RT._triggers_sync(admin, RT.TriggerInput(
+        op="update", trigger_id=t["id"], recipe={"params": {"q": "y"}, "datastore": 77}))
+    assert maj["trigger"]["recipe"]["params"] == {"q": "y"}
+    assert juges == [(77, A)]          # le PROPRIÉTAIRE, pas l'admin qui retouche
+
+
+def test_re_epingler_sans_repasser_le_slug_et_vider_le_tableau(live, monkeypatch):
+    from oto_mcp.capabilities import _declencheur_recette as DR
+    monkeypatch.setattr(DR, "_tableau_ecrivable", lambda ds, sub: None)
+    t = _creer(recipe={"slug": SLUG, "params": {"q": "x"}, "datastore": 12})
+    assert t["recipe"]["datastore"] == 12
+    maj = RT._triggers_sync(_ctx(), RT.TriggerInput(
+        op="update", trigger_id=t["id"], recipe={"version": 1}))["trigger"]
+    assert maj["recipe"] == {"slug": SLUG, "version": 1, "params": {"q": "x"},
+                             "datastore": 12}
+    # `datastore: null` VIDE (une recette-code n'en exige pas) ; une clé absente garde.
+    maj = RT._triggers_sync(_ctx(), RT.TriggerInput(
+        op="update", trigger_id=t["id"], recipe={"datastore": None}))["trigger"]
+    assert maj["recipe"]["datastore"] is None and maj["recipe"]["params"] == {"q": "x"}
+
+
+class _Travail:
+    job_id = 424242
+
+
+def test_sous_jeton_delegue_repointer_n_elargit_pas_les_outils(live, monkeypatch):
+    """Les contrôles de la création rejoués : la nouvelle recette ne cite pas d'outil
+    hors du travail appelant ni hors de la liste déjà posée (`tools_human_only`)."""
+    from oto_mcp import outils_du_travail, verrou_org
+    _poser_l_autre_recette()
+    t = _creer()
+    monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: _Travail())
+    monkeypatch.setattr(outils_du_travail, "permis_du_travail",
+                        lambda job_id: frozenset({"oto_recipe", "fr_search",
+                                                  "serper_search", "oto_trigger"}))
+    with pytest.raises(AuthzDenied) as e:
+        RT._triggers_sync(_ctx(), RT.TriggerInput(
+            op="update", trigger_id=t["id"], recipe={"slug": AUTRE, "params": {"q": "x"}}))
+    assert (e.value.status, e.value.code) == (403, "tools_human_only")
+    # La même recette (aucun outil ajouté) passe.
+    RT._triggers_sync(_ctx(), RT.TriggerInput(
+        op="update", trigger_id=t["id"], recipe={"params": {"q": "z"}}))
+
+
+def test_sous_jeton_delegue_la_recette_d_un_webhook_ne_se_repointe_pas(live, monkeypatch):
+    from oto_mcp import verrou_org
+    t = _creer(kind="webhook", cron=None)
+    monkeypatch.setattr(verrou_org, "travail_de_la_requete", lambda: _Travail())
+    with pytest.raises(AuthzDenied) as e:
+        RT._triggers_sync(_ctx(), RT.TriggerInput(
+            op="update", trigger_id=t["id"], recipe={"params": {"q": "z"}}))
+    assert e.value.code == "hook_door_human_only"
+
+
+# ── Un refus nommé, jamais une exception (revue #2018, points 3 et 4) ─────────
+
+def test_le_webhook_rend_un_code_nu_sans_le_motif(live):
+    from oto_mcp import db, runner_hook
+    _vider()
+    t = _creer(kind="webhook", cron=None)
+    db.update_trigger(t["id"], ORG, {"recipe": {**t["recipe"], "version": 99}})
+    with pytest.raises(runner_hook.HookRefus) as e:
+        runner_hook.enfiler(db.get_trigger(t["id"], ORG), None, "test")
+    assert (e.value.statut, e.value.code) == (409, "trigger_recipe_unavailable")
+    assert SLUG not in str(e.value) and "99" not in str(e.value)
+    assert _travaux(t["id"]) == []
+
+
+def test_run_now_d_une_recette_indisponible_dit_son_motif_en_details(live):
+    from oto_mcp import db
+    _vider()
+    t = _creer()
+    db.update_trigger(t["id"], ORG, {"recipe": {**t["recipe"], "version": 99}})
+    with pytest.raises(AuthzDenied) as e:
+        RT._triggers_sync(_ctx(), RT.TriggerInput(op="run_now", trigger_id=t["id"]))
+    assert (e.value.status, e.value.code) == (409, "trigger_recipe_unavailable")
+    assert e.value.details == {"reason": "recipe_version_unknown"}
+
+
+def test_une_erreur_imprevue_saute_l_occurrence_sans_casser_le_tour(live, monkeypatch):
+    """`motif_de_refus` n'attrapait que `AuthzDenied` : une autre erreur sortait de
+    `_tick` APRÈS la consommation de l'échéance, et sautait le reste du tour."""
+    from oto_mcp import db, runner_tick
+    from oto_mcp.capabilities import _declencheur_recette as DR
+    _vider()
+    casse, sain = _creer(), _creer()
+    vrai = DR._fiche_et_version
+
+    def _fiche(org_id, slug, version):
+        if _fiche.appels == 0:
+            _fiche.appels += 1
+            raise RuntimeError("connexion perdue")
+        return vrai(org_id, slug, version)
+    _fiche.appels = 0
+    monkeypatch.setattr(DR, "_fiche_et_version", _fiche)
+    with db._connect() as conn:
+        conn.execute("UPDATE runner_triggers SET next_due = NULL WHERE org_id = %s "
+                     "AND id NOT IN (%s, %s)", (ORG, casse["id"], sain["id"]))
+    _rendre_du(casse["id"])
+    _rendre_du(sain["id"])
+    runner_tick._tick()
+    assert len(_travaux(casse["id"])) + len(_travaux(sain["id"])) == 1
+    assert DR.motif_de_refus({"id": 1, "org_id": ORG,
+                              "recipe": {"slug": SLUG, "params": {"q": "x"}}}) is None
+    monkeypatch.setattr(DR, "_fiche_et_version",
+                        lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    assert DR.motif_de_refus({"id": 1, "org_id": ORG,
+                              "recipe": {"slug": SLUG}})[0] == "recipe_check_failed"
