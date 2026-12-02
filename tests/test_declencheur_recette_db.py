@@ -608,3 +608,25 @@ def test_une_erreur_imprevue_saute_l_occurrence_sans_casser_le_tour(live, monkey
                         lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
     assert DR.motif_de_refus({"id": 1, "org_id": ORG,
                               "recipe": {"slug": SLUG}})[0] == "recipe_check_failed"
+
+
+def test_le_tableau_se_juge_sur_les_droits_reels_du_proprietaire(live, monkeypatch):
+    """Sans doublure : la résolution du store (`make_store(propriétaire)`). Le tableau
+    PERSONNEL de l'admin qui retouche est refusé (le propriétaire n'y écrit pas) ; celui
+    du propriétaire passe, même si l'admin ne le voit pas."""
+    from oto_mcp import access, db
+    from oto_mcp.capabilities import _acces_agent
+    monkeypatch.setattr(_acces_agent.roles, "is_org_admin",
+                        lambda sub, org_id: sub == "sub-admin")
+    monkeypatch.setattr(access, "current_user_sub_or_raise", lambda: "sub-admin")
+    a_l_admin = db.create_datastore("user", "sub-admin", "adm-" + uuid.uuid4().hex[:6])
+    au_proprio = db.create_datastore("user", A, "own-" + uuid.uuid4().hex[:6])
+    t = _creer()
+    admin = ResolvedCtx(sub="sub-admin", org_id=ORG)
+    with pytest.raises(AuthzDenied) as e:
+        RT._triggers_sync(admin, RT.TriggerInput(
+            op="update", trigger_id=t["id"], recipe={"datastore": a_l_admin}))
+    assert e.value.code in ("datastore_not_found", "datastore_read_only")
+    maj = RT._triggers_sync(admin, RT.TriggerInput(
+        op="update", trigger_id=t["id"], recipe={"datastore": au_proprio}))["trigger"]
+    assert maj["recipe"]["datastore"] == au_proprio
