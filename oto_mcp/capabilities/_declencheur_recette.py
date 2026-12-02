@@ -126,16 +126,26 @@ def _params_valides(corps: dict, params: Optional[dict]) -> None:
                           ) from None
 
 
-def _tableau_ecrivable(datastore: Any, sub: str) -> None:
+def _tableau_ecrivable(datastore: Any, sub: str, org_id: int) -> None:
     """Le tableau, écrivable par `sub` — le PROPRIÉTAIRE de l'agent, sous l'identité
-    duquel le run écrira, quel que soit l'éditeur qui le pose — par la même résolution
-    que l'exécution (`recipes/ecriture._ouvrir_tableau`). Chaque refus nommé."""
+    duquel le run écrira, quel que soit l'éditeur qui le pose — DANS L'ORG DE L'AGENT,
+    par la même résolution que l'exécution (`recipes/ecriture._ouvrir_tableau`). Chaque
+    refus nommé.
+
+    ⚠️ L'org est ÉPINGLÉE (`set_call_org`) : `current_org(propriétaire)` lirait sinon le
+    contexte de la requête, ou à défaut l'org d'ACCUEIL du propriétaire — une autre que
+    celle de l'agent s'il en a plusieurs. Le run, lui, part avec `X-Oto-Org` = l'org de
+    l'agent : la pose juge dans la même."""
+    from .. import session_org
     from ..recipes import ecriture
+    jeton = session_org.set_call_org(int(org_id))
     try:
         ecriture._ouvrir_tableau(str(int(datastore)), ecrire=True, sub=sub)
     except ecriture.TableauIndisponible as e:
         raise AuthzDenied(400 if e.code != "datastore_not_found" else 404,
                           e.code, str(e)) from None
+    finally:
+        session_org.reset_call_org(jeton)
 
 
 def valider(org_id: int, spec: dict, actuel: Optional[dict] = None, *,
@@ -167,7 +177,7 @@ def valider(org_id: int, spec: dict, actuel: Optional[dict] = None, *,
                           "`recipe.datastore` is required: a declarative recipe writes "
                           "its rows into a table.")
     if datastore is not None and verifier_tableau:
-        _tableau_ecrivable(datastore, sub)
+        _tableau_ecrivable(datastore, sub, org_id)
     return {"slug": slug, "version": int(v["version"]),
             "params": params or None, "datastore": int(datastore) if datastore else None}
 
