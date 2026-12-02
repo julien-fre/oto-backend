@@ -2108,6 +2108,12 @@ CAPABILITIES += [
         # capacité entreront avec leur rejeu, pas avant : une déclaration sans rejeu
         # promet un statut que le serveur ne rend peut-être pas.
         errors=(
+            DeclaredError(403, "recipe_worker_platform_only",
+                          "`claim provider=recette` par un porteur qui n'est pas un worker "
+                          "de plateforme : il sert les agents-recettes de toutes les orgs"),
+            DeclaredError(400, "defer_recipe_only",
+                          "`op=defer` d'un travail qui n'est pas de la famille `recette` : "
+                          "un agent à modèle conclut par `complete`"),
             DeclaredError(400, "org_key_only_without_provider",
                           "`claim` avec `org_key_only` mais sans `provider` : un "
                           "worker sans clé propre doit nommer le dépôt qu'il consomme"),

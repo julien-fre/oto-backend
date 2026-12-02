@@ -21,6 +21,7 @@ sautent l'occurrence (`refused_no_model`) — jamais un run de modèle. La lectu
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
@@ -30,6 +31,8 @@ from ..db import recipes as db_recipes
 from ..recipes import code as code_recette
 from ..recipes import contrat, outils_cites
 from ._types import AuthzDenied
+
+logger = logging.getLogger(__name__)
 
 #: Le genre de travail que joue un agent-recette.
 FAMILLE = runner_models.FAMILLE_RECETTE
@@ -42,7 +45,9 @@ CHAMPS_D_AGENT = ("procedure", "model", "input", "tools", "max_steps", "max_toke
 
 class RecipeSpec(BaseModel):
     """`recipe` d'`oto_trigger` : la recette publiée que l'agent joue."""
-    slug: str = Field(description="An org recipe slug (the trigger's org), published.")
+    slug: Optional[str] = Field(default=None, description=(
+        "An org recipe slug (the trigger's org), published. Required at create; on "
+        "update, omitted → the agent's current recipe."))
     version: Optional[int] = Field(default=None, description=(
         "The PINNED version. create: omitted → the version in service now. update: a "
         "number re-pins; omitted → unchanged. A newer published version never runs "
@@ -51,15 +56,17 @@ class RecipeSpec(BaseModel):
         "The recipe's params (required ones must be given unless they have a default)."))
     datastore: Optional[int] = Field(default=None, description=(
         "The table number the run writes into, writable by the agent's owner. Required "
-        "for a declarative recipe."))
+        "for a declarative recipe. update: `null` clears it (a code recipe only)."))
 
 
 def spec(brut: Any) -> dict:
     """`recipe` tel que l'entrée le porte (un objet nu : les schémas d'outil MCP sont
-    PLATS, sans `$defs` — `test_with_signature_flat`), validé par `RecipeSpec`."""
+    PLATS, sans `$defs` — `test_with_signature_flat`), validé par `RecipeSpec`. Seules
+    les clés PASSÉES sont rendues : à `update`, une clé absente garde la valeur posée,
+    une clé passée à `null` la vide (`datastore`, `params`)."""
     from pydantic import ValidationError
     try:
-        return RecipeSpec.model_validate(brut).model_dump()
+        return RecipeSpec.model_validate(brut).model_dump(exclude_unset=True)
     except ValidationError as e:
         raise AuthzDenied(400, "invalid_recipe_spec",
                           "`recipe` = {slug, version?, params?, datastore?} : "
@@ -119,32 +126,39 @@ def _params_valides(corps: dict, params: Optional[dict]) -> None:
                           ) from None
 
 
-def _tableau_ecrivable(datastore: Any) -> None:
-    """Le tableau, écrivable par l'APPELANT (qui pose l'agent) — la même résolution que
-    l'exécution (`recipes/ecriture._ouvrir_tableau`). Chaque refus nommé."""
+def _tableau_ecrivable(datastore: Any, sub: str) -> None:
+    """Le tableau, écrivable par `sub` — le PROPRIÉTAIRE de l'agent, sous l'identité
+    duquel le run écrira, quel que soit l'éditeur qui le pose — par la même résolution
+    que l'exécution (`recipes/ecriture._ouvrir_tableau`). Chaque refus nommé."""
     from ..recipes import ecriture
     try:
-        ecriture._ouvrir_tableau(str(int(datastore)), ecrire=True)
+        ecriture._ouvrir_tableau(str(int(datastore)), ecrire=True, sub=sub)
     except ecriture.TableauIndisponible as e:
         raise AuthzDenied(400 if e.code != "datastore_not_found" else 404,
                           e.code, str(e)) from None
 
 
 def valider(org_id: int, spec: dict, actuel: Optional[dict] = None, *,
-            verifier_tableau: bool = True) -> dict:
+            sub: str, verifier_tableau: bool = True) -> dict:
     """La recette à stocker sur l'agent : `{slug, version, params, datastore}`, la
-    version ÉPINGLÉE. `actuel` = la recette déjà posée (update) : ce qui n'est pas passé
-    est gardé, la version comprise (même slug)."""
+    version ÉPINGLÉE. `actuel` = la recette déjà posée (update) : une clé absente de
+    `spec` est gardée (même slug), la version comprise ; `params`/`datastore` passés à
+    `null` sont vidés. `sub` = le propriétaire de l'agent : c'est pour lui que le
+    tableau doit être écrivable."""
     base = dict(actuel or {})
-    slug = (spec.get("slug") or base.get("slug") or "").strip()
+    slug = ((spec.get("slug") or "").strip() or base.get("slug") or "").strip()
     if not slug:
         raise AuthzDenied(400, "missing_fields", "`recipe.slug` is required.")
     meme = slug == base.get("slug")
+
+    def _garde(cle: str):
+        if cle in spec:
+            return spec[cle]
+        return base.get(cle) if meme else None
+
     version = spec.get("version") or (base.get("version") if meme else None)
-    params = spec["params"] if spec.get("params") is not None else (
-        base.get("params") if meme else None)
-    datastore = spec["datastore"] if spec.get("datastore") is not None else (
-        base.get("datastore") if meme else None)
+    params = _garde("params")
+    datastore = _garde("datastore")
     _, v = _fiche_et_version(org_id, slug, version)
     corps = v.get("body") or {}
     _params_valides(corps, params)
@@ -153,7 +167,7 @@ def valider(org_id: int, spec: dict, actuel: Optional[dict] = None, *,
                           "`recipe.datastore` is required: a declarative recipe writes "
                           "its rows into a table.")
     if datastore is not None and verifier_tableau:
-        _tableau_ecrivable(datastore)
+        _tableau_ecrivable(datastore, sub)
     return {"slug": slug, "version": int(v["version"]),
             "params": params or None, "datastore": int(datastore) if datastore else None}
 
@@ -161,13 +175,24 @@ def valider(org_id: int, spec: dict, actuel: Optional[dict] = None, *,
 def motif_de_refus(t: dict) -> Optional[tuple[str, str]]:
     """Revérifié À L'ENFILAGE (tick, webhook, run_now) : la recette existe, la version
     épinglée est publiée, les params tiennent. `(code, message)` ou None. Le tableau se
-    juge à l'exécution (l'identité de la requête n'existe pas dans le tick)."""
+    juge à l'exécution (l'identité de la requête n'existe pas dans le tick).
+
+    ⚠️ **Ne lève jamais.** Le tick a déjà consommé l'échéance quand il juge : une
+    exception sortirait de `_tick` et sauterait le reste du tour (un 500 côté webhook).
+    Toute autre erreur que le refus nommé devient le refus `recipe_check_failed`, le
+    détail au journal."""
     r = t.get("recipe") or {}
     try:
         _, v = _fiche_et_version(int(t["org_id"]), r.get("slug") or "", r.get("version"))
         _params_valides(v.get("body") or {}, r.get("params"))
     except AuthzDenied as e:
         return e.code, e.message
+    except Exception:  # noqa: BLE001 — un refus nommé, jamais une exception au tick
+        logger.exception("agent-recette %s (org %s) : vérification de la recette `%s` "
+                         "impossible", t.get("id"), t.get("org_id"), r.get("slug"))
+        return ("recipe_check_failed",
+                "the pinned recipe could not be checked (server error); the occurrence "
+                "was skipped.")
     return None
 
 

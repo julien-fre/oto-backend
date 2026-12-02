@@ -3877,6 +3877,16 @@ Module : `capabilities/_declencheur_recette.py`.
   Le run tourne sous l'identité du propriétaire (ou de l'appelant de `run_now`), et tout
   membre peut publier une recette-code : suivre « la dernière » exécuterait le code d'un
   autre avec ses droits. La lecture sert `recipe_title` et `recipe_latest_version`.
+- **Retouche (revue #2018, 02/12/2026).** `op=update recipe={…}` est PARTIEL : une clé
+  absente garde la valeur posée (`{version: N}` ré-épingle sans repasser le slug), une clé
+  passée à `null` la vide (`datastore: null` — une recette-code seulement). Changer la
+  recette, sa version, ses params ou son tableau est un geste de PROPRIÉTAIRE ou d'admin
+  d'org (`recipe_owner_only` ; l'admin qui retouche l'agent d'un autre est journalisé, et
+  `updated_by` le porte) — la règle de #1499 : le run part sous l'identité du
+  propriétaire. Un éditeur garde la pause, l'horaire, le libellé. Les contrôles de la
+  création sont rejoués : `hook_door_human_only` (webhook, jeton de délégation),
+  `tools_human_only` (outils de la nouvelle recette hors du travail appelant ou de la liste
+  déjà posée), tableau jugé écrivable pour le PROPRIÉTAIRE.
 - **Refus nommés.** `recipe_trigger_field` (un champ d'agent passé : `procedure`, `model`,
   `input`, `tools`, `max_*`, `payload_mode`/`payload_fields`), `recipe_immutable` (un agent
   ne devient pas, ni ne cesse d'être, un agent-recette), `unknown_recipe`,
@@ -3884,6 +3894,11 @@ Module : `capabilities/_declencheur_recette.py`.
   tableau (`datastore_*`), `recipe_worker_unavailable` (aucun worker `recette` vivant).
 - **À l'enfilage** (tick, webhook, `run_now`), la recette épinglée est revérifiée ;
   indisponible, l'occurrence est consommée et tracée `refused_recipe_unavailable`. Le
+  webhook rend le code NU `trigger_recipe_unavailable` (le motif — slug, params — au
+  journal du serveur, jamais à la source) ; `run_now` le même code, motif en
+  `details.reason`. Toute erreur imprévue de la vérification devient le refus
+  `recipe_check_failed` : jamais une exception qui sortirait de `_tick` après la
+  consommation de l'échéance. Le
   tableau se juge à l'exécution. Le corps d'un webhook n'entre pas dans les params (v1).
 - **Charge** (une définition, `_declencheur_recette.charge`) :
   `{recipe: {slug, version, scope: "org", params, datastore?}, model_family: "recette",
@@ -3910,4 +3925,4 @@ Module : `capabilities/_declencheur_recette.py`.
 - **Base partagée avec l'ancien code.** La ligne garde `procedure = ''`, `tools = []`,
   `model = NULL` (servie `procedure: null`) : l'ancien tick et l'ancien webhook la lisent
   sans modèle et sautent l'occurrence (`refused_no_model`) — jamais un run de modèle.
-  Colonne `runner_triggers.recipe` (révision `20261127_1800_triggers_recette` + démarrage).
+  Colonne `runner_triggers.recipe` (révision `20261202_1000_triggers_recette` + démarrage).

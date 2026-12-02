@@ -978,10 +978,15 @@ def enfiler(t: dict, externe: Optional[str], source: Optional[str], *,
         elif refus_recette is not None:
             db.enregistrer(conn, trigger_id, t["org_id"], db.REFUSE_RECIPE_UNAVAILABLE,
                            source=source, **marque)
+            # Le CODE nu vers l'appelant (la source qui tient l'adresse n'a pas à lire
+            # le slug ni les params de l'org) ; le motif au journal du serveur, et
+            # l'issue `refused_recipe_unavailable` sur la page de l'agent.
+            logger.warning("webhook de l'agent-recette %s (org %s) refusé : %s — %s",
+                           trigger_id, t["org_id"], refus_recette[0], refus_recette[1])
             refus = HookRefus(
                 409, "trigger_recipe_unavailable",
-                f"This agent's recipe cannot run as pinned ({refus_recette[0]}): "
-                f"{refus_recette[1]} The delivery is recorded and visible on its page.")
+                "This agent cannot run right now. The delivery is recorded and visible "
+                "on its page.")
         elif retiree:
             db.enregistrer(conn, trigger_id, t["org_id"], db.REFUSE_PROCEDURE_ARCHIVED,
                            source=source, **marque)

@@ -357,7 +357,14 @@ def _enfiler_une_recette(t: dict) -> bool:
     if perimes:
         log.warning("déclencheur %s (org %s) : %d occurrence(s) de recette périmée(s) — "
                     "aucun worker `recette` ne les a prises", t["id"], t["org_id"], perimes)
-    payload = _declencheur_recette.charge(t, "planifié")
+    try:
+        payload = _declencheur_recette.charge(t, "planifié")
+    except Exception as e:  # noqa: BLE001 — l'échéance est consommée : un refus nommé
+        # pour CE travail, jamais une exception qui sauterait le reste du tour.
+        log.exception("déclencheur %s : charge de la recette illisible", t["id"])
+        _occurrence_sautee(t, db.REFUSE_RECIPE_UNAVAILABLE,
+                           motif=f"recipe_check_failed: {type(e).__name__}")
+        return False
     db.enqueue_job(t["org_id"], "start", sub=t.get("sub"),
                    payload={k: v for k, v in payload.items() if v is not None})
     return True
