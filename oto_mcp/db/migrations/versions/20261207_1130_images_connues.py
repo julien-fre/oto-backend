@@ -13,8 +13,8 @@ de sauvegarde (un échec y est journalisé, jamais propagé) ; l'ancien code l'i
 Retour arrière : retire la table. Les copies déjà déposées restent dans le stockage ;
 les adresses apprises se perdent (une app n'affiche plus que ce qui sera réappris).
 
-Révision : 20261126_1500_images_connues
-Précédente : 20261125_1103_revocations
+Révision : 20261207_1130_images_connues
+Précédente : 20261204_1600_lignes_par_run
 """
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ from alembic import op
 
 from oto_mcp.db.schema.apps import IMAGES_CONNUES
 
-revision = "20261126_1500_images_connues"
-down_revision = "20261125_1103_revocations"
+revision = "20261207_1130_images_connues"
+down_revision = "20261204_1600_lignes_par_run"
 branch_labels = None
 depends_on = None
 
