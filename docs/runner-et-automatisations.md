@@ -3925,4 +3925,4 @@ Module : `capabilities/_declencheur_recette.py`.
 - **Base partagée avec l'ancien code.** La ligne garde `procedure = ''`, `tools = []`,
   `model = NULL` (servie `procedure: null`) : l'ancien tick et l'ancien webhook la lisent
   sans modèle et sautent l'occurrence (`refused_no_model`) — jamais un run de modèle.
-  Colonne `runner_triggers.recipe` (révision `20261202_1000_triggers_recette` + démarrage).
+  Colonne `runner_triggers.recipe` (révision `20261207_1018_triggers_recette` + démarrage).
