@@ -1164,7 +1164,7 @@ région fait échouer un banc. Le worker rapporte l'hôte qui a servi chaque tou
 
 L'interrupteur « écarter la Chine » (`orgs.allow_cn_models`, 12/11/2026) est RETIRÉ le
 30/11/2026, remplacé par la route OpenRouter ci-dessous : une org qui ne veut aucun hôte en
-Chine n'autorise que `eu` et/ou `us`. La révision `20261130_1200_openrouter_region` a rangé en `{us}`
+Chine n'autorise que `eu` et/ou `us`. La révision `20261207_1155_openrouter_region` a rangé en `{us}`
 chaque org qui l'avait éteint ; la colonne n'est plus lue ni écrite, et une révision à
 venir la supprime.
 

@@ -20,7 +20,7 @@ per job, from that job's model.
 
 **It replaces the China switch** (`orgs.allow_cn_models`, 12/11 → 30/11/2026): an org
 that wants no host in China allows `eu` and/or `us` only. The revision
-`20261130_1200_openrouter_region` moved every org that had turned China off to `{us}`;
+`20261207_1155_openrouter_region` moved every org that had turned China off to `{us}`;
 the old column is no longer read nor written, and is dropped by a later revision once no
 served code reads it (prod and preprod share the base). `COLONNE_CN` / `DDL_COLONNE_CN`
 stay for that revision, the one that created it, and the boot.

@@ -27,8 +27,8 @@ served code reads it.
 Rollback: drops the column (every org back on the global route; `allow_cn_models` is
 untouched, so the old code finds its setting again).
 
-Révision : 20261130_1200_openrouter_region
-Précédente : 20261129_1200_lectures_sensibles
+Révision : 20261207_1155_openrouter_region
+Précédente : 20261204_1600_lignes_par_run
 """
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ from alembic import op
 
 from oto_mcp.db.regions_de_modeles import COLONNE_CN, COLONNE_ROUTE, DDL_ROUTE
 
-revision = "20261130_1200_openrouter_region"
-down_revision = "20261129_1200_lectures_sensibles"
+revision = "20261207_1155_openrouter_region"
+down_revision = "20261204_1600_lignes_par_run"
 branch_labels = None
 depends_on = None
 
