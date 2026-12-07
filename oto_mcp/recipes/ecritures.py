@@ -60,13 +60,13 @@ ECRITURES: dict[str, Ecriture] = {
     # Ses lectures portent des verbes que `effets.LIRE` ne connaît pas (`members`,
     # `record_lists`) : sans cette entrée, lire les membres d'une liste était une
     # « écriture », refusée en épreuve, donc impubliable (dédoublonnage de listes, 21/11/2026).
-    # Seule écriture gardée : `add_members` (décision du 22/11/2026, #1891), déclarable et
-    # jouée en op=run, comme avant. FERMÉES aux recettes, alors que la règle par verbe
-    # les ouvrait : `create`, `update` (réécrit les critères d'une liste dynamique),
-    # `copy_from`, `restore`. Ce qui retire ou vide une liste (`remove_members`,
-    # `clear_members`, `delete`) détruit et reste refusé.
+    # Écritures gardées : `add_members` (décision du 22/11/2026) et `create` (décision du
+    # 07/12/2026 : une recette publiée en dépend), déclarables et jouées en op=run, comme
+    # avant. FERMÉES aux recettes, alors que la règle par verbe les ouvrait : `update`
+    # (réécrit les critères d'une liste dynamique), `copy_from`, `restore`. Ce qui retire
+    # ou vide une liste (`remove_members`, `clear_members`, `delete`) détruit et reste refusé.
     "hubspot_list": Ecriture(frozenset({"search", "get", "members", "record_lists"}),
-                             frozenset({"add_members"})),
+                             frozenset({"create", "add_members"})),
     "pipedrive_record": Ecriture(frozenset({"get"}), frozenset({"create", "update"})),
     "salesforce_record": Ecriture(frozenset({"get"}),
                                   frozenset({"create", "update", "upsert"})),
