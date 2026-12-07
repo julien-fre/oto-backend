@@ -3893,9 +3893,10 @@ Module : `capabilities/_declencheur_recette.py`.
   `recipe_not_published`, `recipe_version_unknown`, `recipe_missing_params`, refus du
   tableau (`datastore_*`), `recipe_worker_unavailable` (aucun worker `recette` vivant).
 - **À l'enfilage** (tick, webhook, `run_now`), la recette épinglée est revérifiée ;
-  indisponible, l'occurrence est consommée et tracée `refused_recipe_unavailable`. Le
-  webhook rend le code NU `trigger_recipe_unavailable` (le motif — slug, params — au
-  journal du serveur, jamais à la source) ; `run_now` le même code, motif en
+  indisponible, l'occurrence est consommée et tracée `refused_recipe_unavailable`, son
+  motif (`code: message`) dans `runner_hook_deliveries.reason`, que le propriétaire lit
+  par `op=deliveries`. Le webhook rend le code NU `trigger_recipe_unavailable` (le
+  motif — slug, params — jamais à la source) ; `run_now` le même code, motif en
   `details.reason`. Toute erreur imprévue de la vérification devient le refus
   `recipe_check_failed` : jamais une exception qui sortirait de `_tick` après la
   consommation de l'échéance. Le

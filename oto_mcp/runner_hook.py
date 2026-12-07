@@ -976,11 +976,12 @@ def enfiler(t: dict, externe: Optional[str], source: Optional[str], *,
                 "This agent's workspace is suspended: it will not run until the "
                 "workspace has a plan. The delivery is recorded and visible on its page.")
         elif refus_recette is not None:
-            db.enregistrer(conn, trigger_id, t["org_id"], db.REFUSE_RECIPE_UNAVAILABLE,
-                           source=source, **marque)
             # Le CODE nu vers l'appelant (la source qui tient l'adresse n'a pas à lire
-            # le slug ni les params de l'org) ; le motif au journal du serveur, et
-            # l'issue `refused_recipe_unavailable` sur la page de l'agent.
+            # le slug ni les params de l'org) ; le motif au journal des livraisons
+            # (`reason`), lu par le propriétaire sur la page de l'agent.
+            db.enregistrer(conn, trigger_id, t["org_id"], db.REFUSE_RECIPE_UNAVAILABLE,
+                           source=source, reason=f"{refus_recette[0]}: {refus_recette[1]}",
+                           **marque)
             logger.warning("webhook de l'agent-recette %s (org %s) refusé : %s — %s",
                            trigger_id, t["org_id"], refus_recette[0], refus_recette[1])
             refus = HookRefus(

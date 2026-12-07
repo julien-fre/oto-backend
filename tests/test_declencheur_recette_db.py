@@ -196,10 +196,12 @@ def test_une_recette_devenue_indisponible_saute_l_occurrence_avec_son_motif(live
     runner_tick._tick()
     assert _travaux(t["id"]) == []
     with db._connect() as conn:
-        issue = conn.execute("SELECT outcome FROM runner_hook_deliveries WHERE "
+        issue = conn.execute("SELECT outcome, reason FROM runner_hook_deliveries WHERE "
                              "trigger_id = %s ORDER BY id DESC LIMIT 1",
                              (t["id"],)).fetchone()
     assert issue["outcome"] == db.REFUSE_RECIPE_UNAVAILABLE
+    # Le motif, pour le propriétaire (revue #2018, point 3).
+    assert issue["reason"].startswith("recipe_version_unknown: ")
 
 
 def test_run_now_enfile_la_meme_charge_au_nom_de_l_appelant(live):
@@ -566,6 +568,10 @@ def test_le_webhook_rend_un_code_nu_sans_le_motif(live):
     assert (e.value.statut, e.value.code) == (409, "trigger_recipe_unavailable")
     assert SLUG not in str(e.value) and "99" not in str(e.value)
     assert _travaux(t["id"]) == []
+    # Le motif va au journal des livraisons, que le propriétaire lit (`op=deliveries`).
+    (livraison,) = db.livraisons(t["id"], ORG)[:1]
+    assert livraison["outcome"] == db.REFUSE_RECIPE_UNAVAILABLE
+    assert livraison["reason"].startswith("recipe_version_unknown: ")
 
 
 def test_run_now_d_une_recette_indisponible_dit_son_motif_en_details(live):

@@ -85,7 +85,8 @@ def _occurrence_sautee(t: dict, issue: str = db.REFUSE_SUSPENDED,
     log.warning("déclencheur %s : %s, échéance %s sautée",
                 t["id"], cause, t.get("next_due"))
     with db._connect() as conn:
-        db.enregistrer(conn, t["id"], t["org_id"], issue, source="schedule")
+        db.enregistrer(conn, t["id"], t["org_id"], issue, source="schedule",
+                       reason=motif if issue == db.REFUSE_RECIPE_UNAVAILABLE else None)
 
 
 def exigence_manquee(t: dict, maintenant: Optional[datetime.datetime] = None) -> Optional[int]:
