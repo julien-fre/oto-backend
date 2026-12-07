@@ -100,7 +100,7 @@ def test_la_lentille_rend_le_modele_et_les_jetons_d_un_tour(monkeypatch):
     assert out["calls"] == [{"call_id": 12, "call_uid": "runner:9:1:0", "tool": "anthropic",
                              "created_at": "2026-09-01T09:06:00.000000Z",
                              "quantity": None, "provider_credits": None,
-                             "key_mode": "platform", "job_id": None, "found": None,
+                             "key_mode": "platform", "job_id": None, "found": None, "key_carrier": None,
                              "run_id": "r-1", **tour}]
     om.OrgBillableCalls(**out)
 
