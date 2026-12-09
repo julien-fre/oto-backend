@@ -81,15 +81,15 @@ def test_la_revision_range_en_us_les_orgs_qui_ecartaient_la_chine(org):
     tourne en Chine avec `{us}` seul. Rejoue l'UPDATE de la révision."""
     from oto_mcp import db
     from oto_mcp.db._conn import _connect
-    from oto_mcp.db.regions_de_modeles import COLONNE_CN, COLONNE_ROUTE
+    from oto_mcp.db.regions_de_modeles import COLONNE, COLONNE_ROUTE
     with _connect() as c:
         autre = c.execute("INSERT INTO orgs (name) VALUES ('banc-regions-2') "
                           "RETURNING id").fetchone()["id"]
-        c.execute(f"UPDATE orgs SET {COLONNE_CN} = FALSE WHERE id = %s", (org,))
-        c.execute(f"UPDATE orgs SET {COLONNE_CN} = FALSE, "
+        c.execute(f"UPDATE orgs SET {COLONNE} = FALSE WHERE id = %s", (org,))
+        c.execute(f"UPDATE orgs SET {COLONNE} = FALSE, "
                   f"{COLONNE_ROUTE} = ARRAY['eu']::TEXT[] WHERE id = %s", (autre,))
         c.execute(f"UPDATE orgs SET {COLONNE_ROUTE} = ARRAY['us']::TEXT[] "
-                  f"WHERE {COLONNE_CN} IS FALSE "
+                  f"WHERE {COLONNE} IS FALSE "
                   f"AND {COLONNE_ROUTE} = ARRAY['global']::TEXT[]")
     assert db.regions_de_modeles.regions_openrouter(org) == ["us"]
     assert db.regions_de_modeles.regions_openrouter(autre) == ["eu"]

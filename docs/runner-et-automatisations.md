@@ -1164,7 +1164,7 @@ région fait échouer un banc. Le worker rapporte l'hôte qui a servi chaque tou
 
 L'interrupteur « écarter la Chine » (`orgs.allow_cn_models`, 12/11/2026) est RETIRÉ le
 30/11/2026, remplacé par la route OpenRouter ci-dessous : une org qui ne veut aucun hôte en
-Chine n'autorise que `eu` et/ou `us`. La révision `20261207_1155_openrouter_region` a rangé en `{us}`
+Chine n'autorise que `eu` et/ou `us`. La révision `20261209_1027_openrouter_region` a rangé en `{us}`
 chaque org qui l'avait éteint ; la colonne n'est plus lue ni écrite, et une révision à
 venir la supprime.
 
@@ -1184,7 +1184,7 @@ champ `openrouter_regions`, rendu dans l'ordre eu, us, global ; admin de l'org) 
 - `eu` / `us` : chaque modèle déclare les régions où OpenRouter le sert
   (`Modele.regions`, lu sur `/<région>.openrouter.ai/api/v1/models`).
 
-**Chaque modèle, sa première région** (Julien, 01/12/2026) : un modèle ouvert tourne dans
+**Chaque modèle, sa première région** (oto-backend#2055, 01/12/2026) : un modèle ouvert tourne dans
 la PREMIÈRE région autorisée qui le sert, dans l'ordre eu, us, global
 (`runner_models.region_du_modele`, le seul résolveur). `{eu, us}` → DeepSeek V4.1 Flash en
 UE, V4 Pro et MiniMax M3 aux États-Unis ; `{global, eu}` → Flash en UE, les deux autres
@@ -1206,6 +1206,14 @@ débité est celui de ce dépôt, et le commerce les tarife à part. Le dépôt 
 TRAVAIL, selon la région de son modèle : une même org peut payer Flash sur le compte
 Business et un autre modèle sur le compte classique. Les régions se lisent à chaque
 réservation : un réglage changé vaut pour les travaux déjà en file.
+
+Un tel travail ne part que chez un worker qui réserve `openrouter` **et** déclare savoir
+appeler la route de la région (`routes_by_region: true` à la réservation) : tout autre
+worker (sans dépôt, ou d'avant la route) le rend à la file, ni servi ni arrêté, plutôt
+que de l'appeler en global. Sans aucune clé Business (ni celle de l'org, ni une de
+plateforme posée), il est arrêté, raison écrite : jamais servi sur la clé de
+l'environnement du worker. Une clé de plateforme posée mais non ouverte à l'org l'arrête
+avec un motif propre au compte Business.
 
 Une org peut aussi éteindre un modèle à la fois (`orgs.disabled_models`, vide par défaut ;
 `oto_org_settings domain=models`, REST `GET|PUT /api/orgs/{id}/models` avec

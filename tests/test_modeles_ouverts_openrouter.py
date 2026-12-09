@@ -242,11 +242,11 @@ def lancement(monkeypatch):
     return vu
 
 
-def _lancer():
+def _lancer(depot="openrouter", par_region=True):
     return runner_jobs._avec_cle(
         {"id": 9, "org_id": 42, "sub": "u-1", "delegated_token": "otd_x",
          "payload": {"model_family": "openrouter", "model": FLASH}},
-        "openrouter", "worker:banc", worker=True, metre=True)
+        depot, "worker:banc", worker=True, metre=True, par_region=par_region)
 
 
 def test_sous_le_plafond_le_travail_part_sur_la_cle_de_plateforme(lancement):
@@ -394,7 +394,7 @@ def test_un_travail_route_part_sur_la_cle_business_sans_hotes_epingles(lancement
         {"id": 9, "org_id": 42, "sub": "u-1", "delegated_token": "otd_x",
          "payload": {"model_family": "openrouter", "model": FLASH,
                      "providers": ["stepfun/fp8"]}},
-        "openrouter", "worker:banc", worker=True, metre=True)
+        "openrouter", "worker:banc", worker=True, metre=True, par_region=True)
     assert rendu["model_key"] == "or-partagee"
     assert rendu["payload"]["openrouter_region"] == "eu"
     assert "providers" not in rendu["payload"]
@@ -417,6 +417,47 @@ def test_routee_l_org_qui_a_depose_sa_cle_la_garde(lancement, monkeypatch):
     assert rendu["model_key"] == "sk-or-sienne" and "meter_usage" not in rendu
     assert rendu["payload"]["openrouter_region"] == "us"
     assert lancement["estampilles"] == []
+
+
+@pytest.mark.parametrize("depot, par_region", [
+    # Un worker d'avant la route : il appellerait l'URL globale, hôtes libres.
+    ("openrouter", False),
+    # Un worker qui ne nomme aucun dépôt : il tournerait en global sur sa clé.
+    (None, False), (None, True),
+])
+def test_routee_un_worker_sans_la_route_de_region_rend_le_travail_a_la_file(
+        lancement, depot, par_region):
+    lancement["regions"] = ["us"]
+    assert _lancer(depot, par_region) is None
+    assert "us" in lancement["rendu"] and "arret" not in lancement
+    assert lancement["estampilles"] == []
+
+
+def test_routee_le_global_reste_servi_a_tout_worker(lancement):
+    rendu = _lancer(par_region=False)
+    assert "openrouter_region" not in rendu["payload"]
+
+
+def test_routee_sans_aucune_cle_business_le_travail_est_arrete(lancement, monkeypatch):
+    """Ni clé de l'org, ni clé de plateforme posée : servi sans clé, il tournerait sur
+    celle de l'environnement du worker. Arrêté, raison écrite."""
+    lancement["regions"] = ["eu"]
+    monkeypatch.setattr(_cle_exigee, "cle_partagee",
+                        lambda org, f, sub=None, strict=False: None)
+    monkeypatch.setattr(_cle_exigee, "cle_de_plateforme_posee", lambda f: False)
+    rendu = _lancer()
+    assert "model_key" not in rendu
+    assert "openrouter_business" in lancement["arret"]
+
+
+def test_routee_cle_de_plateforme_non_ouverte_dit_le_compte_business(lancement,
+                                                                    monkeypatch):
+    lancement["regions"] = ["eu"]
+    monkeypatch.setattr(_cle_exigee, "cle_partagee",
+                        lambda org, f, sub=None, strict=False: None)
+    monkeypatch.setattr(_cle_exigee, "cle_de_plateforme_posee", lambda f: True)
+    _lancer()
+    assert "Business" in lancement["arret"] and "crédits" not in lancement["arret"]
 
 
 def test_routee_un_coffre_illisible_rend_le_travail_a_la_file(lancement, monkeypatch):
@@ -521,7 +562,7 @@ def test_le_depot_se_decide_par_travail(lancement):
         {"id": 10, "org_id": 42, "sub": "u-1", "delegated_token": "otd_x",
          "payload": {"model_family": "openrouter", "model": PRO,
                      "providers": ["streamlake/fp8"]}},
-        "openrouter", "worker:banc", worker=True, metre=True)
+        "openrouter", "worker:banc", worker=True, metre=True, par_region=True)
     assert "openrouter_region" not in pro["payload"]
     assert pro["payload"]["providers"] == ["streamlake/fp8"]
     assert lancement["estampilles"] == [("openrouter_business", "platform"),

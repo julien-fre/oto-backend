@@ -8,7 +8,7 @@ region, and a model OpenRouter has not onboarded there fails rather than leave i
 Default `{global}`, every org before the setting. Set by an org admin
 (`oto_org_settings domain=model_regions`).
 
-**Each model, its first region** (Julien, 01/12/2026): an open model runs in the FIRST
+**Each model, its first region** (oto-backend#2055, 01/12/2026): an open model runs in the FIRST
 allowed region that serves it, in the fixed order eu, us, global
 (`runner_models.region_du_modele`). `{eu, us}` → DeepSeek Flash in the EU, V4 Pro and
 MiniMax in the US. A model no allowed region serves — or any open model when the set is
@@ -20,9 +20,9 @@ per job, from that job's model.
 
 **It replaces the China switch** (`orgs.allow_cn_models`, 12/11 → 30/11/2026): an org
 that wants no host in China allows `eu` and/or `us` only. The revision
-`20261207_1155_openrouter_region` moved every org that had turned China off to `{us}`;
+`20261209_1027_openrouter_region` moved every org that had turned China off to `{us}`;
 the old column is no longer read nor written, and is dropped by a later revision once no
-served code reads it (prod and preprod share the base). `COLONNE_CN` / `DDL_COLONNE_CN`
+served code reads it (prod and preprod share the base). `COLONNE` / `DDL_COLONNE`
 stay for that revision, the one that created it, and the boot.
 
 The column is born in `CREATE TABLE orgs` (`db/schema/orgs.py`); an existing base gets
@@ -37,8 +37,8 @@ from typing import Optional
 from ._conn import _connect
 
 #: The retired China switch — no longer read nor written (see above).
-COLONNE_CN = "allow_cn_models"
-DDL_COLONNE_CN = (f"ALTER TABLE orgs ADD COLUMN IF NOT EXISTS {COLONNE_CN} "
+COLONNE = "allow_cn_models"
+DDL_COLONNE = (f"ALTER TABLE orgs ADD COLUMN IF NOT EXISTS {COLONNE} "
                   "BOOLEAN NOT NULL DEFAULT TRUE")
 
 COLONNE_ROUTE = "openrouter_regions"

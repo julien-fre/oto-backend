@@ -203,7 +203,7 @@ _ORDRE_DES_REGIONS = ("cn", "us", "eu")
 #: `global` = le compte classique et les hôtes épinglés ; `eu` / `us` = le routage dans
 #: la région. Par défaut `{global}`, l'état de toutes les orgs d'avant.
 ROUTE_GLOBALE = "global"
-#: L'ordre de PRÉFÉRENCE (01/12/2026, Julien : « chaque modèle, première région ») : un
+#: L'ordre de PRÉFÉRENCE (oto-backend#2055, 01/12/2026 : « chaque modèle, première région ») : un
 #: modèle ouvert tourne dans la PREMIÈRE région autorisée qui le sert — l'UE d'abord, les
 #: États-Unis ensuite, le routage global en dernier. C'est aussi l'ordre où l'API rend
 #: l'ensemble.
