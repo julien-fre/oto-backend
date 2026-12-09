@@ -303,7 +303,9 @@ def _platform_access(ctx: ResolvedCtx, inp: PlatformAccessInput) -> dict:
                     rec["has_key"] = True
                     if rec["daily_quota"] is None:
                         rec["daily_quota"] = grants_chain.quota_of(edge)
-    if option:
+    # A catalogue option is a declared right: its `option_comps` mark is an inert
+    # inherited gift, no longer shown (#1104).
+    if option and not catalogue.est_du_catalogue(option):
         for c in db.list_option_comps_for_option(option):
             if c["entity_type"] in ("user", "org"):
                 touch(c["entity_type"], str(c["entity_id"]))["has_option"] = True
@@ -463,7 +465,8 @@ CAPABILITIES += [
             "via `platform.org.grant_key` (an org) or `platform.key.grant` (an account)."),
                 quota_d_octroi.declaration()),
         mcp=None,
-        rest=RestBinding("POST", _ACCESS),
+        # Option et octroi de clé en un geste : session seule (`_session_exigee`).
+        rest=RestBinding("POST", _ACCESS, allow_api_token=False),
     ),
 ]
 

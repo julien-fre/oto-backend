@@ -49,14 +49,15 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
 | `POST /api/me/projects/{id}/transcriptions/upload` (audio à transcrire) | `api/transcription.py` | **multipart** → hors du moule (classé `NATURE`) ; la forme par référence est une capacité |
 | `/api/upload/{token}` (PUT/POST/GET) | `api/uploads.py` | **pas de JWT** : le jeton de l'URL fait foi |
 | `POST /api/logto/webhook` | `api/logto_webhook.py` | **pas de JWT** : HMAC-SHA256 du corps brut (`logto-signature-sha-256`, clé `OTO_LOGTO_WEBHOOK_SIGNING_KEY`) ; un mot de passe changé révoque les jetons `oto_` et ferme les sessions Logto (classé `NATURE`, `docs/auth-logto.md` §Mot de passe changé) |
-| SIRENE (`api/sirene.py`), accords (`api/accords.py`), webhook Mollie (`api/billing.py`), **callbacks OAuth** zoho/google/salesforce (`api/{zoho,datastore,salesforce}.py`) | `api/<nom>.py` (antérieurs à la découpe) | gardent leur patron : `make_routes(...)` reçoit les primitives en paramètres. ⚠️ `api/atlassian.py` et `api/folk.py` ont porté les deux callbacks fédérés jusqu'au **2026-09-09** : partis avec la fédération MCP (**ADR 0069**). ⚠️ **Le datastore n'y est plus** depuis le 2026-08-12 (#302) : ses 24 chemins sont des capacités (bloc ci-dessous) ; `api/datastore.py` est un nom vestige qui ne porte QUE le callback Google |
+| SIRENE (`api/sirene.py`), accords (`api/accords.py`) | `api/<nom>.py` (antérieurs à la découpe) | gardent leur patron : `make_routes(...)` reçoit les primitives en paramètres. ⚠️ `api/atlassian.py` et `api/folk.py` ont porté les deux callbacks fédérés jusqu'au **2026-09-09** : partis avec la fédération MCP (**ADR 0069**). ⚠️ **Le datastore n'y est plus** depuis le 2026-08-12 (#302) : ses 24 chemins sont des capacités (bloc ci-dessous) |
+| **callbacks OAuth** des connecteurs (`…/oauth/callback`, `/api/wordpress/connect/callback`) | `api/oauth_returns.py` | une route par fournisseur, un seul code (`auth/flow.py::callback_url`), déclarée par chaque `auth/<x>.py` (`oauth_flow.declare_return`) depuis oto-backend#1908 ; les modules `api/{datastore,zoho,salesforce,microsoft,hubspot,meta_ads,instagram_meta,ubersuggest,jefacture,linkedin_ads,wordpress}.py` ont disparu avec |
 
 - `GET /api/me` + `GET /api/me/calls` + `GET /api/me/activity-summary` — **le compte**,
   capacités `me.{get,calls,activity_summary}` depuis le 2026-08-27
   (`capabilities/me_account.py` ; `api_routes_account.py` supprimé). **Pas de face MCP** —
   l'identité d'une session MCP est `oto_whoami`, l'activité se lit par les lentilles de
   monitoring. `GET /api/me` rend profil + rôle plateforme + `providers` (accès effectif
-  par connecteur : mode/clé/quota) + `features.billing` + le couple **`active_*` / `home_*`** :
+  par connecteur : mode/clé/quota) + le couple **`active_*` / `home_*`** :
   `active_org`/`active_group` sont les valeurs EFFECTIVES de la requête (seam `current_org`,
   ADR 0023 — la consultation `X-Oto-Org` l'emporte), `home_*` le défaut persistant. Un front
   qui scope ses vues sur `home_org` affiche les données d'une autre org que celle qu'il
@@ -108,9 +109,16 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   et ré-hébergée comme avatar — **seulement sur un compte sans avatar** (un upload gagne,
   `imported: false`). Hôtes fermés : https et `*.googleusercontent.com`, aucune redirection
   hors de Google, garde d'egress « URL choisie » ; lecture bornée à la borne d'image.
-- `GET|DELETE /api/me/projects/{project_id}/files` + `POST …/files/{file_id}/public` —
-  **les fichiers bruts d'un projet**, capacités `me.project_file.{list,delete,set_public}`
-  depuis le 2026-08-27 (`capabilities/media_and_files.py`). Le **dépôt** (`POST …/files`,
+- `GET|DELETE /api/me/projects/{project_id}/files` + `GET …/files/{file_id}` + `POST
+  …/files/{file_id}/public` — **les fichiers bruts d'un projet**, capacités
+  `me.project_file.{list,delete,set_public}` depuis le 2026-08-27, `me.project_file.get`
+  depuis le 2026-12-03 (`capabilities/media_and_files.py`). La liste rend `{files, total,
+  next_offset}`, du plus récent au plus ancien ; `?name_contains=` filtre sur le nom et le
+  titre (casse et accents ignorés), `?limit=` (≤ 200) et `?offset=` découpent une page —
+  **opt-in sur cette face** : sans `limit`, tout le jeu filtré, comme le tableau de bord
+  l'a toujours lu. Filtre et page se font en base ; seules les lignes servies sont signées.
+  `GET …/files/{file_id}` rend `{file}` sous le droit de lecture de la liste ; un fichier
+  inconnu ou d'un AUTRE projet rend `404 unknown_file`. Le **dépôt** (`POST …/files`,
   multipart) et l'**export ZIP** (`GET /api/me/projects/{id}/export`) restent écrits à la
   main, classés `NATURE`. ⚠️ **`s3_key` ne sort jamais** : chaque ligne rend une
   `download_url` **signée et temporaire** (elle expire — ne pas la mettre en cache),
@@ -122,10 +130,15 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   privé », donc un client mal formé **départageait un fichier en silence, avec un 200**.
   Un corps sans `public` (ou illisible) rend maintenant `400 invalid_input` — on refuse
   plutôt qu'on agit.
-- ⚠️ **Duplication assumée** entre `me.project_file.{list,delete}` (REST, dashboard) et
+- ⚠️ **Duplication assumée** entre `me.project_file.{list,get,delete}` (REST, dashboard) et
   `me.project_files` (MCP `oto_project_files`, agent) : les RÉPONSES sont les mêmes, ce
-  qui diffère est la forme des REFUS (la face MCP joint un message à ses 404) et l'entrée
-  (`op` + `project_id` contre des paramètres de chemin). Les fusionner changerait les
+  qui diffère est la forme des REFUS (la face MCP joint un message à ses 404), l'entrée
+  (`op` + `project_id` contre des paramètres de chemin) et **le défaut de page** : la face
+  agent rend 50 fichiers par défaut (plafond 200) avec `total`/`next_offset`, la face REST
+  la liste entière sans `limit`. Un projet d'un millier de fichiers rendait plus d'un
+  million de caractères à l'agent, que son client coupait vers 100 000 : il ne retrouvait
+  jamais l'URL du fichier cherché (03/12/2026). Pour un fichier connu, `op=get file_id`
+  (le `ref` d'un hit `fichier` d'`oto_search`) ; pour chercher, `op=list name_contains`. Les fusionner changerait les
   corps servis au dashboard — même famille de décision que la toolbox (oto-backend#429).
 - `POST /api/me/projects/{project_id}/transcriptions` + `GET /api/me/transcriptions/{job_id}` —
   **la transcription d'un audio** (ADR 0074), capacités `me.transcription.{create,read}`
@@ -315,6 +328,26 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   termine par `POST /api/google/oauth/complete` avec son jeton — le `sub` du state
   doit être celui du porteur, le state ne sert qu'une fois. Un front qui ne lit pas
   `confirm` ne connecte plus Google : les fronts passent AVANT le tag backend.
+  ⚠️ **Tous les connecteurs suivent la même règle depuis oto-backend#1908** : Zoho,
+  Salesforce, Microsoft, HubSpot, Meta Ads, Instagram, Ubersuggest, jefacture.com,
+  LinkedIn Ads, Slack, WordPress. Le callback renvoie
+  `?connector=<carte>&connect=confirm#code=…&state=…` ; le front termine par
+  `POST /api/me/connectors/{name}/complete` `{code, state}` (capacité
+  `me.connector_complete`, `{name}` = la carte lue dans `connector=`), avec son jeton.
+  200 `{ok, connector, account, scope, warning?, details?}` ; refus 400
+  `invalid_state` (state illisible, expiré, d'un autre flux ou d'une autre carte), 403
+  `state_not_yours`, 403 `not_allowed` (plus le droit d'écrire au niveau demandé au
+  départ — l'ancien `connect=forbidden`), 403 `admin_required` (Microsoft : l'organisation
+  exige l'approbation d'un administrateur), 404 `unknown_connector`, 409 `state_used`,
+  409 `org_mismatch` (Zoho : `details.consented_org`), 502 `exchange_failed`. Le
+  callback ne sert plus que `confirm`, `error` (state illisible), `denied` (refus du
+  fournisseur) et, chez Microsoft, `admin_required` ; `connected`, `forbidden` et
+  `zoho_org_mismatch` deviennent des réponses de la complétion. WordPress n'a pas de
+  code : le callback scelle le credential reçu dans un `code` opaque, lié au state et
+  valable dix minutes. L'approbation d'un administrateur Microsoft reste tranchée au
+  callback (`admin_approved` / `admin_refused`, rien n'est rangé), son lien ne sert
+  qu'une fois. Une carte Google peut aussi terminer par la route générique ;
+  `POST /api/google/oauth/complete` reste servi tel quel.
   ⚠️ **Un échec, un mot** (oto-app#11) : `denied` = le fournisseur a refusé
   l'autorisation (`error=access_denied`, ou son équivalent documenté — `success=false`
   chez WordPress), tranché une fois par `auth.flow.etat_sans_code` ; `forbidden` = c'est
@@ -412,8 +445,10 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
 - `GET /api/admin/users` + `POST /api/admin/users/{sub}/role` — admin only
 - `POST /api/admin/users/{sub}/reset-mfa` — super admin only ; efface TOUS les facteurs de
   double authentification d'un compte (récupération : appli ET codes de secours perdus,
-  aucun autre moyen de rentrer). La politique MFA de son org, si mandatoire, continue de
-  s'appliquer — il configurera un facteur neuf à sa prochaine connexion.
+  aucun autre moyen de rentrer). Toutes ses sessions et tous ses jetons `oto_` sont
+  fermés (`docs/auth-logto.md` §Double authentification changée). La politique MFA de son
+  org, si mandatoire, continue de s'appliquer — il configurera un facteur neuf à sa
+  prochaine connexion.
 - `POST /api/admin/users/{sub}/grants/{key_id}` body `{daily_quota}` — set/update quota par grant (admin only)
 - `GET|POST /api/me/tokens` + `DELETE …/{token_id}`, `GET|POST /api/admin/users/{sub}/tokens`
   + `DELETE …/{token_id}`, `GET|POST /api/admin/platform-keys` + `DELETE …/{provider}/{label}`
@@ -491,13 +526,14 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   fermée : les trois Zoho), `400 invalid_oauth_app` (app incomplète ou région inconnue).
   Lue par le consentement seul, jamais servie comme clé d'appel.
 - **Palier org** (100 % en CAPACITÉS — `capabilities/orgs*.py` ; ⚠️ cette ligne renvoyait à `api_routes_orgs.py` jusqu'au 2026-08-27, fichier **supprimé** lors de la migration : projection 1:1 des meta-tools `oto_admin_*org*` / `oto_list_orgs`) :
-  - self-service : `GET|POST /api/me/orgs` (**`POST` = `org.create` self-serve**, créateur→org_admin, cap `OTO_MCP_MAX_ORGS_PER_USER`) ; `GET /api/orgs/{id}` ; `POST|DELETE /api/orgs/{id}/members[/{sub}]` + `GET /api/orgs/{id}/members/events` (journal des entrées, sorties et changements de rôle, le plus récent d'abord, `limit`/`before_id` ; oto#145) + `PUT|DELETE /api/orgs/{id}/secrets/{provider}` (org_admin)
+  - self-service : `GET|POST /api/me/orgs` (**`POST` = `org.create` self-serve**, créateur→org_admin, cap `OTO_MCP_MAX_ORGS_PER_USER`) ; `GET /api/orgs/{id}` ; `POST|DELETE /api/orgs/{id}/members[/{sub}]` (`POST /members` sur un non-membre = une invitation à son adresse, `status: invited` ; il n'est membre qu'après l'avoir acceptée) + `GET /api/orgs/{id}/members/events` (journal des entrées, sorties et changements de rôle, le plus récent d'abord, `limit`/`before_id` ; oto#145) + `PUT|DELETE /api/orgs/{id}/secrets/{provider}` (org_admin)
   - **invitations — feature cascade plateforme/org/équipe** (le scope est DÉRIVÉ des cibles : org_id NULL = plateforme, org_id seul = org, org_id+group_id = équipe). Trois faces émettrices, une seule acceptation :
+    - **échéance : réglage d'instance** `OTO_MCP_INVITATION_TTL_HOURS` (en heures, 168 = 7 jours par défaut ; `config.invitation_ttl_hours`). Il remplace `OTO_MCP_INVITE_TTL_DAYS` le 22/11/2026 : l'ancien réglage encore défini, ou une valeur illisible, refuse le démarrage. Le lien de connexion Logto joint au mail et le partage en attente d'un objet ont la même échéance. Le mail dit la durée. Une invitation échue sort de la file : réinviter la même adresse n'est pas un doublon (pas de 409) et émet un jeton NEUF ; une invitation encore valide se révoque puis se réémet. Celles émises avant le déploiement gardent leurs 7 jours.
     - **org** : `POST|GET /api/orgs/{id}/invitations` + `DELETE …/{inv}` (org_admin ; `oto_org` op=invite). Le POST refuse en 409 une adresse déjà membre (`already_member`) ou déjà invitée avec une invitation valide (`already_invited`, l'existante dans `details`) — #622, 29/08/2026.
     - **équipe** : `POST|GET /api/groups/{id}/invitations` + `DELETE …/{inv}` (group_admin ; `oto_group` op=invite). L'invité rejoint l'org parente PUIS l'équipe à l'acceptation.
     - **plateforme** : `POST|GET /api/admin/invitations` + `DELETE …/{inv}` (platform_admin ; `oto_admin_invite` op=create/list/revoke). `org_id` optionnel (vide = onboarding pur, sinon rattachement direct). Porter une org est réservé au super admin (règle `PLATFORM_INVITE`, 403 `forbidden` sinon, quel que soit le rôle) ; sans org, un admin plateforme suffit. L'acceptation rejuge la règle sur l'émetteur : une invitation plateforme qui porte une org sans avoir été émise par un super admin n'est honorée par aucun chemin (403 `platform_invite_not_allowed` sur le lien, 404 `no_pending_invitation` sur la réclamation par l'adresse, ignorée au signup).
     - **acceptation commune** : `POST /api/me/invitations/accept` (`SUB_ONLY`, `token` + expiry). ⚠️ **Modèle BEARER** : le secret suffit, l'identité de l'accepteur n'est PAS confrontée à l'email invité — cette ligne a longtemps dit « match email vérifié », ce qui était faux du code servi (corrigé le 2026-09-01, cf. le commentaire de `_invite_accept`). Email via `oto_mcp/email.py` (otomata-mailer `mailer.oto.zone/api/send`, env `OTO_MAILER_SEND_BEARER`, best-effort → `invite_url` en repli ; **plus de Resend**).
-    - **réclamation par l'adresse** : `POST /api/me/orgs/{id}/invitations/claim` (`SUB_ONLY`, sans token), depuis le 2026-10-29. Rejoint l'org `{id}` par l'invitation en attente adressée à l'adresse **vérifiée** du compte appelant — pour l'invité **déjà inscrit** qui ouvre un lien vers l'org au lieu du lien du mail (la reprise par email, `reconcile_signup_with_invitation`, ne joue qu'au signup). Bornée à cette org ; même réponse que l'acceptation. Refus, dans l'ordre des gardes : 403 `org_suspended` (l'org `{id}` elle-même est suspendue — jugée sur `{id}`, pas sur l'org de l'appel) ; déjà membre = succès ; 403 `tenant_mismatch` (compte d'un autre tenant que l'org) ; 403 `email_not_verified` (l'adresse n'est pas garantie par l'annuaire du compte — l'email primaire de notre annuaire, posé après vérification ; jamais le claim `email` du jeton : un compte d'un tenant tiers n'a donc pas de juge chez nous et passe par le lien du mail) ; 404 `no_pending_invitation` (invitation absente, expirée, refusée, révoquée, déjà consommée, ou adressée à une autre adresse). La consommation est atomique (`UPDATE … WHERE <en attente> RETURNING`, dans la transaction de l'adhésion) : de deux réclamations simultanées une seule l'emporte — le même compte reçoit le succès idempotent. Même garde, depuis le même jour, sur l'acceptation par token (org, équipe, partage d'un objet).
+    - **réclamation par l'adresse** : `POST /api/me/orgs/{id}/invitations/claim` (`SUB_ONLY`, sans token), depuis le 2026-10-29. Rejoint l'org `{id}` par l'invitation en attente adressée à l'adresse **vérifiée** du compte appelant — pour l'invité **déjà inscrit** qui ouvre un lien vers l'org au lieu du lien du mail (la reprise par email, `reconcile_signup_with_invitation`, ne joue qu'au signup, et seulement si le jeton dit l'adresse vérifiée — claim `email_verified` — et que l'invitation relève du tenant du compte ; sinon tout reste en attente, partages d'objets compris). Bornée à cette org ; même réponse que l'acceptation. Refus, dans l'ordre des gardes : 403 `org_suspended` (l'org `{id}` elle-même est suspendue — jugée sur `{id}`, pas sur l'org de l'appel) ; déjà membre = succès ; 403 `tenant_mismatch` (compte d'un autre tenant que l'org) ; 403 `email_not_verified` (l'adresse n'est pas garantie par l'annuaire du compte — l'email primaire de notre annuaire, posé après vérification ; jamais le claim `email` du jeton : un compte d'un tenant tiers n'a donc pas de juge chez nous et passe par le lien du mail) ; 404 `no_pending_invitation` (invitation absente, expirée, refusée, révoquée, déjà consommée, ou adressée à une autre adresse). La consommation est atomique (`UPDATE … WHERE <en attente> RETURNING`, dans la transaction de l'adhésion) : de deux réclamations simultanées une seule l'emporte — le même compte reçoit le succès idempotent. Même garde, depuis le même jour, sur l'acceptation par token (org, équipe, partage d'un objet).
     - **refus commun** : `POST /api/me/invitations/reject` (`SUB_ONLY`, `token` — même entrée que l'acceptation ; `oto_org` op=reject_invite), depuis le 2026-09-01 (#654). Ferme l'invitation (`org_invitations.declined_at`/`.declined_sub`) **sans créer ni retirer aucune appartenance** : elle quitte la file de l'émetteur, et plus rien ne peut la consommer — ni `accept`, ni la reprise automatique au signup par l'email (`reconcile_signup_with_invitation`). ⚠️ **Le refus n'est PAS bearer, contrairement à l'acceptation** : l'invitation doit être adressée à l'email du compte appelant (403 `not_the_invitee` sinon, invitation anonyme comprise) — accepter avec un secret qu'on détient est un geste sur soi, refuser détruirait l'invitation d'un tiers. Le refus **ne notifie pas** l'émetteur (aucune préférence de notification n'existe encore) et **ne bloque pas** une réinvitation : le 409 `already_invited` de #622 ne voit plus une invitation refusée.
     - **aperçu PUBLIC, sans auth** : `GET /api/invitations/{token}` (`api/public.py::invite_preview` → `org_store.preview_invitation`), le jeton EST le secret — alimente l'accueil « vous êtes invité·e » avant création de compte (`email`, `inviter`, `org_name`/`group_name`, `scope`). ⚠️ **Le repli de l'inviteur vers son email a été retiré (oto#86)** : `_PREVIEW_SELECT` projetait `COALESCE(nom, email)` — un compte invitant sans nom déclaré servait son adresse à l'anonyme. `inviter` reste `string | null` (le dashboard dégrade déjà vers un message générique). Écrite à la main, hors de l'adaptateur des capacités qui authentifie toujours : son seul frein est la classe `sensible` de la limite de débit applicative (par adresse, 60/min par défaut, et le budget d'échecs que consomme chaque 404 ; mode `report` par défaut — §Limite de débit applicative).
     - ⚠️ **Le CODE COURT d'invitation (7 caractères, ~34 bits, lien `/invitation/<code>` +
@@ -1106,6 +1142,19 @@ et que le corps illisible : refuser plutôt qu'ignorer. `filters` de
 erreur de forme, pas deux filtres. Une clé inconnue répétée reste `unknown_fields`.
 Garde : `tests/test_rest_query_repeated_param.py`.
 
+**Un octet NUL (`%00`) dans une clé ou une valeur de query string est REFUSÉ — `400
+invalid_query`, qui nomme la clé** — avant tout handler : aucune colonne texte de
+PostgreSQL ne le porte, le pilote levait en pleine lecture (un 500 sur n'importe quel
+filtre). Garde : `tests/test_query_valeurs_illisibles.py`. **Même règle dans le chemin
+et dans le corps** : un paramètre de chemin qui porte un NUL (`/rows/%00/claim`) est
+refusé `400 invalid_path` par l'adaptateur, avant le tampon `deprecations` (qui lit la
+base avec l'adresse du chemin) ; une chaîne du corps JSON — clé ou valeur, à toute
+profondeur — qui porte `\u0000` ou une moitié de paire de substitution seule
+(`\ud800`, ne s'encode pas en UTF-8) est refusée `400 invalid_body` par
+`json_body.read_json_body`, qui nomme son chemin (`filters[0].value`). Sans elle, la
+réservation, la libération, le commentaire ou l'écriture d'une ligne tombaient en 500
+dans le pilote. Garde : `tests/test_chemin_et_corps_illisibles.py`.
+
 **Garde au seam** : `tests/test_rest_query_list_fields.py` balaye le registre, exige une
 **valeur d'exemple valide** par champ liste (`EXEMPLES`) et exerce le vrai handler avec
 cette URL. Un champ liste neuf sans exemple fait rouge — c'est cette ligne qui oblige à
@@ -1268,6 +1317,52 @@ déploiement : **`docs/version-servie.md`**.
   enfant porte le verrou d'org. `kind='org'`, `created_by` = l'admin émetteur (révision
   Alembic `0047_cles_d_org`) ; la liste rend aussi les enfants (`parent_id`). L'archivage
   de l'org révoque ses clés ; la désactivation de son tenant aussi, par le préfixe du sub.
+- **Les gestes sensibles demandent une session de connexion complète** (22/11/2026,
+  `capabilities/_session_exigee.py`). Un jeton `oto_` — d'une personne, d'un agent hébergé,
+  une clé d'org — et un secret de worker en sont refusés en `403 api_token_forbidden`, à
+  l'authentification (`allow_api_token=False`, la route entière) :
+  `DELETE /api/orgs/{id}` et `DELETE /api/admin/orgs/{id}` (archiver une org),
+  `POST|DELETE /api/orgs/{id}/members/{sub}` et leurs miroirs `/api/admin/…` (rôle,
+  retrait), `POST|DELETE /api/groups/{id}/members/{sub}`, `PUT /api/orgs/{id}/mfa`,
+  `POST /api/admin/users/{sub}/role`, `POST /api/admin/users/{sub}/reset-mfa`
+  — en plus des jetons et clés ci-dessus. **Sur la face MCP** (qui accepte un jeton `oto_`
+  non porté) et pour les gestes CONDITIONNELS, la même garde vit dans le handler, même code :
+  `oto_org op=archive`, `oto_admin_org op=archive`, `oto_admin_org_member op=remove|set_role`,
+  `oto_group op=remove_member`, `oto_org_settings` (mfa), `oto_admin_user op=set_role` ; une
+  invitation (org, équipe, plateforme) qui donne le rang d'admin ; `org.member.add` /
+  `group.member.add` qui nomment un admin ou changent le rôle d'un membre existant ;
+  `op=transfer` d'`oto_resource` et de `POST /api/resources`. Ajouter un simple membre,
+  inviter un simple membre, partager restent ouverts au jeton. Une session OAuth Logto
+  (le tableau de bord, un client MCP connecté par OAuth) n'est pas un jeton : elle passe.
+  ⚠️ `GET /api/orgs/{id}` reste ouvert au jeton (lecture générale) : un service tiers qui y
+  lit `my_role` pour autoriser une dépense doit refuser lui-même un porteur `oto_`/`otow_`.
+- **Gestes d'administration réservés à une session** (#1913), même mécanisme, même code
+  `403 api_token_forbidden`. Route entière (`allow_api_token=False`) :
+  `POST /api/admin/tenants/{slug}/admins` et `DELETE …/admins/{sub}` (admin de tenant),
+  `POST /api/admin/users/{sub}/suspension` (pause d'un compte et sa levée),
+  `POST /api/admin/tenants/{slug}/disablement`, `PUT|DELETE /api/admin/tenants/{slug}/keys/{provider}`
+  (le sous-chemin `…/grants` n'est pas concerné), `PUT|DELETE /api/admin/tenants/{slug}/apps/{connector}`,
+  `POST /api/admin/editor-apps` et `DELETE /api/admin/editor-apps/{connector}/{data_center}`,
+  `POST /api/admin/platform-keys` et `DELETE /api/admin/platform-keys/{provider}/{label}`,
+  `POST /api/admin/runner/workers`, `POST /api/admin/option-comps`.
+  Garde de handler, face MCP comprise : `oto_admin_tenant op=admin_add|admin_remove|disable|enable|key_clear`,
+  `oto_admin_account`, `oto_admin_set_option`. Création d'org par l'admin
+  plateforme, qui nomme un org_admin : `POST /api/admin/orgs` et `oto_admin_org op=create`
+  (la création en libre-service `POST /api/me/orgs` reste ouverte). Clé plateforme d'une
+  équipe et accès plateforme à un connecteur : `POST|DELETE /api/admin/groups/{id}/grants/{provider}`
+  et `oto_admin_key_grant op=grant|revoke scope=group`,
+  `POST /api/admin/connectors/{provider}/platform-access`. **Restent ouvertes au jeton**,
+  appelées sous jeton par un service d'instance (liste nominative tenue par
+  `tests/test_session_exigee.py`) : `GET /api/admin/tenants/{slug}`, `GET …/keys`,
+  `GET|PUT|DELETE …/keys/{provider}/grants[/{org_id}]` (et `oto_admin_tenant
+  op=org_grant|org_revoke`), `GET /api/admin/platform-keys`,
+  `GET /api/admin/connectors/{provider}/platform-access`,
+  `POST|DELETE /api/admin/orgs/{id}/grants/{provider}`, `GET|PUT /api/admin/orgs/{id}/unipile-limit`,
+  `GET /api/admin/usage/first-calls`, `POST /api/admin/orgs/{id}/suspension`,
+  `POST /api/admin/orgs/{id}/trial`, `GET /api/admin/orgs[/{id}]`,
+  `GET /api/admin/unipile/seats`, `DELETE /api/admin/unipile/seats/{account_id}`. Ouvertes
+  aussi, en attente de décision : `POST|DELETE /api/admin/users/{sub}/grants/{provider}`,
+  `PUT|DELETE /api/orgs/{id}/secrets/{provider}` et leur miroir `/api/admin/…`.
 - **Portée opt-in** (`auth/token_scopes.py`, colonne `user_api_tokens.scopes` JSONB) : à la
   création, `POST /api/me/tokens {"label":"scout", "scopes":{"datastores":{"leads":"read"}}}`
   rend un jeton **porté** — deny-by-default, il n'ouvre QUE les tableaux nommés, en `read`
@@ -1386,7 +1481,7 @@ lire en base, et lui fait payer un seau à jetons (débit régulier, rafale = la
 |---|---|---|---|
 | `jeton` | la requête porte `Authorization` | empreinte du jeton | 1 200 |
 | `sensible` | sans jeton : secret dans le chemin (`/api/invitations/*`, `/api/public/*`, `/p/d/*`, `/o/{u,d,r}/*`) ou geste d'auth interactif (`/api/mcp/auth_callback`, `*/oauth/callback`) | adresse | 60 |
-| `webhook` | `/api/hooks/*`, `/api/receivers/*`, `/api/billing/webhook`, `/api/logto/webhook` | (adresse, chemin), plus un plafond par adresse à 10 × ce débit (`webhook_adresse`) | 300 |
+| `webhook` | `/api/hooks/*`, `/api/receivers/*`, `/api/logto/webhook` | (adresse, chemin), plus un plafond par adresse à 10 × ce débit (`webhook_adresse`) | 300 |
 | `anonyme` | tout le reste sans jeton (`/.well-known/*`, inscription du shim anonyme d'un projet publié — un client hébergé s'inscrit à chaque connexion, depuis sa sortie partagée —, `/mcp` avant connexion, upload signé, relais) | adresse | 600 |
 | `echecs` | chaque 401/403 (et 404 sur `sensible`) en consomme un ; épuisé, l'adresse voit refuser ses jetons **inconnus** et ses requêtes `sensible` | adresse | 120 |
 
