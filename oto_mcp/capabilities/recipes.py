@@ -480,22 +480,27 @@ def _exiger_la_recette_du_travail(inp: RecipeInput, job_id: int) -> None:
             "tool list.")
 
 
+def _garder_le_jeton_rest(inp: RecipeInput) -> None:
+    """La garde REST se ferme sur le GENRE du jeton : un jeton délégué sert sa recette
+    épinglée, et rien sans travail connu. Un jeton d'utilisateur ou une session passent
+    comme avant. Synchrone (lire le porteur peut toucher la base) : appelée hors boucle,
+    le contexte de la requête suit le thread."""
+    porteur = garde_admin.courant()
+    travail = verrou_org.travail_de_la_requete()
+    du_travail = travail.job_id if travail is not None else None
+    if (porteur is not None and porteur.nature == garde_admin.DELEGATION
+            and du_travail is None):
+        raise AuthzDenied(
+            403, "delegation_recipe_mismatch",
+            "A hosted job's token runs only its own pinned recipe over REST, and "
+            "this token names no job.")
+    if du_travail is not None:
+        _exiger_la_recette_du_travail(inp, du_travail)
+
+
 async def _recipe(ctx: ResolvedCtx, inp: RecipeInput) -> dict:
     if ctx.channel == "rest":
-        # La garde se ferme sur le GENRE du jeton : un jeton délégué sert sa recette
-        # épinglée, et rien sans travail connu. Un jeton d'utilisateur ou une session
-        # passent comme avant.
-        porteur = garde_admin.courant()
-        travail = verrou_org.travail_de_la_requete()
-        du_travail = travail.job_id if travail is not None else None
-        if (porteur is not None and porteur.nature == garde_admin.DELEGATION
-                and du_travail is None):
-            raise AuthzDenied(
-                403, "delegation_recipe_mismatch",
-                "A hosted job's token runs only its own pinned recipe over REST, and "
-                "this token names no job.")
-        if du_travail is not None:
-            await run_in_threadpool(_exiger_la_recette_du_travail, inp, du_travail)
+        await run_in_threadpool(_garder_le_jeton_rest, inp)
     if ctx.channel == "rest" and inp.op not in OPS_REST:
         raise AuthzDenied(
             400, "op_not_served_over_rest",
