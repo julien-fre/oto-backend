@@ -3,6 +3,8 @@
 
 Chaque tour réserve un petit lot d'adresses `a_copier`, télécharge chacune UNE fois,
 et la dépose publique sous `app-images/<empreinte>` — ou la refuse, définitivement.
+Il retire d'abord les adresses qu'aucune org ne rattache plus (effacement d'org), et
+leur copie (`db/images_connues.balayer`).
 
 ## Ce qui garde le téléchargement
 
@@ -133,11 +135,26 @@ def _tour() -> tuple[int, int]:
     return len(lot), sum(1 for e in etats if e == reg.COPIEE)
 
 
+def _balayer() -> int:
+    """Les adresses sans org retirées, leur copie avec ; un stockage qui refuse laisse
+    le lot au tour suivant (journalisé)."""
+    try:
+        retirees = reg.balayer(_LOT * 4)
+    except Exception as e:  # noqa: BLE001 — la transaction est annulée, rien n'est perdu de vue
+        logger.warning("images_connues: balayage en échec : %s", e)
+        return 0
+    if retirees:
+        logger.info("images_connues: %d adresse(s) sans org retirée(s), copies comprises.",
+                    retirees)
+    return retirees
+
+
 async def run_images_connues_loop(interval: int = _POLL_S) -> None:
     """La boucle, composée au lifespan (`boucles_de_fond.BOUCLES`)."""
     logger.info("images_connues: démarrée (poll %ss, lot %s).", interval, _LOT)
     while True:
         try:
+            await run_in_threadpool(_balayer)
             traitees, copiees = await run_in_threadpool(_tour)
             if traitees:
                 logger.info("images_connues: %d adresse(s) traitée(s), %d copiée(s).",

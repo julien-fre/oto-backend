@@ -112,7 +112,7 @@ def write_draft(app_id: int, *, by: str, expected_rev: Optional[str] = None,
             "UPDATE apps SET draft_manifest = %s, draft_html = %s, draft_by = %s, "
             f"draft_at = NOW() WHERE id = %s RETURNING {_BROUILLON}",
             (Jsonb(m), h, by, app_id)).fetchone()
-        apprendre_les_images(conn, h, m)
+        apprendre_les_images(conn, prior, h, m)
     return _vue(row)
 
 

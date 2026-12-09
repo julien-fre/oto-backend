@@ -191,9 +191,9 @@ CREATE TABLE IF NOT EXISTS images_connues (
     empreinte TEXT PRIMARY KEY,
     url TEXT NOT NULL,
     -- Ce qui l'a apprise : `app` (HTML ou manifeste enregistré) ou `ligne`.
-    origine TEXT NOT NULL,
+    origine TEXT NOT NULL CHECK (origine IN ('app', 'ligne')),
     -- `a_copier` → `copiee` | `refusee` (terminal).
-    etat TEXT NOT NULL DEFAULT 'a_copier',
+    etat TEXT NOT NULL DEFAULT 'a_copier' CHECK (etat IN ('a_copier', 'copiee', 'refusee')),
     essais INT NOT NULL DEFAULT 0,
     detail TEXT,
     octets INT,
@@ -205,4 +205,14 @@ CREATE TABLE IF NOT EXISTS images_connues (
 );
 CREATE INDEX IF NOT EXISTS images_connues_a_copier_idx
     ON images_connues (prochain_essai) WHERE etat = 'a_copier';
+-- Les orgs qui ont appris chaque adresse (l'org de l'app, l'org du tableau) : son
+-- effacement retire ses rattachements, et une adresse qui n'en a plus est retirée, sa
+-- copie avec (`db/images_connues.balayer`). Le plafond par org se compte ici.
+CREATE TABLE IF NOT EXISTS images_connues_orgs (
+    empreinte TEXT NOT NULL REFERENCES images_connues(empreinte) ON DELETE CASCADE,
+    org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    appris_le TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (empreinte, org_id)
+);
+CREATE INDEX IF NOT EXISTS images_connues_orgs_org_idx ON images_connues_orgs (org_id);
 """

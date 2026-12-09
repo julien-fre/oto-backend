@@ -6,7 +6,9 @@ apprend ses images, un geste d'app ou un travail de fond n'apprend rien, une val
 déjà dans la ligne n'est pas apprise par l'écriture suivante, toute écriture d'app
 (création, mise à jour, brouillon, publication) apprend son HTML, un registre en panne
 ne défait pas l'écriture, et la copie conclut chaque adresse une fois — jamais à la
-lecture.
+lecture. Et ce qui borne le registre : le lot éteint n'apprend rien, une adresse est
+rattachée à l'org qui l'apprend (sans org, rien), un tableau qu'aucune app ne lit
+n'apprend rien, les plafonds tiennent, une adresse sans org est retirée avec sa copie.
 """
 from __future__ import annotations
 
@@ -25,9 +27,36 @@ def _url(nom: str) -> str:
     return f"https://img-{uuid.uuid4().hex[:8]}.example/{nom}.png"
 
 
+@pytest.fixture(autouse=True)
+def lot_allume(monkeypatch):
+    """Le lot est allumé pour ces bancs ; un banc l'éteint pour éprouver l'interrupteur."""
+    monkeypatch.setenv(ic.INTERRUPTEUR, "1")
+
+
+def _org() -> int:
+    from oto_mcp import org_store
+    db.upsert_user(MOI, email=f"{MOI}@example.test")
+    return int(org_store.create_org(f"images_{uuid.uuid4().hex[:8]}", created_by=MOI))
+
+
+def _tableau(org: int, lu: bool = True) -> int:
+    """Un tableau de l'org, et — sauf `lu=False` — une app de l'org qui le lit."""
+    ns = db.create_datastore("org", str(org), "images-" + uuid.uuid4().hex[:6])
+    if lu:
+        db.apps.create(("org", str(org)), org, title="lit", html="", thumbnail=None, by=MOI,
+                       manifest={"tables": {"t": {"table": str(ns), "fields": None,
+                                                  "set": {}, "add": []}}})
+    return ns
+
+
 @pytest.fixture
-def table(live):
-    return db.create_datastore("user", MOI, "images-" + uuid.uuid4().hex[:6])
+def org(live):
+    return _org()
+
+
+@pytest.fixture
+def table(org):
+    return _tableau(org)
 
 
 @pytest.fixture
@@ -90,9 +119,9 @@ def test_registre_en_panne_ne_defait_pas_l_ecriture(table):
 
 # ── Les apps ───────────────────────────────────────────────────────────────
 
-def test_toute_ecriture_d_app_apprend_son_html(projet):
+def test_toute_ecriture_d_app_apprend_son_html(projet, org):
     a, b, c = _url("creation"), _url("mise-a-jour"), _url("brouillon")
-    app = db.apps.create(("user", MOI), None, project_id=projet, title="A", manifest={},
+    app = db.apps.create(("user", MOI), org, project_id=projet, title="A", manifest={},
                          html=f'<img src="{a}">', thumbnail=None, by=MOI)
     db.apps.update(app["id"], by=MOI, html=f'<div style="background:url({b})"></div>')
     db.app_versions.set_enabled(app["id"], True)
@@ -100,6 +129,144 @@ def test_toute_ecriture_d_app_apprend_son_html(projet):
     for u in (a, b, c):
         r = reg.etat_de(u)
         assert r and r["origine"] == "app", u
+        assert reg.orgs_de(u) == [org], u
+
+
+# ── Ce qui borne le registre ───────────────────────────────────────────────
+
+def test_lot_eteint_n_apprend_rien(monkeypatch, table, projet, org):
+    """Déployer le lot ne change rien : éteint, ni une ligne d'agent ni une app
+    n'écrivent au registre."""
+    monkeypatch.setenv(ic.INTERRUPTEUR, "0")
+    ligne, page = _url("eteint-ligne"), _url("eteint-app")
+    with geste.portee(geste.AGENT, MOI):
+        db.datastore_insert_row(table, "r1", {"logo": ligne})
+    db.apps.create(("user", MOI), org, project_id=projet, title="E", manifest={},
+                   html=f'<img src="{page}">', thumbnail=None, by=MOI)
+    assert reg.etat_de(ligne) is None and reg.etat_de(page) is None
+
+
+def test_un_tableau_qu_aucune_app_ne_lit_n_apprend_rien(org):
+    seul, lu = _tableau(org, lu=False), _tableau(org)
+    a, b = _url("seul"), _url("lu")
+    with geste.portee(geste.AGENT, MOI):
+        db.datastore_insert_row(seul, "r1", {"logo": a})
+        db.datastore_insert_row(lu, "r1", {"logo": b})
+    assert reg.etat_de(a) is None
+    assert reg.orgs_de(b) == [org]
+
+
+def test_une_app_archivee_ne_fait_plus_apprendre_son_tableau(org):
+    ns = _tableau(org)
+    with db._connect() as conn:
+        conn.execute("UPDATE apps SET archived_at = NOW() WHERE owner_type = 'org' "
+                     "AND owner_id = %s", (str(org),))
+    u = _url("archivee")
+    with geste.portee(geste.AGENT, MOI):
+        db.datastore_insert_row(ns, "r1", {"logo": u})
+    assert reg.etat_de(u) is None
+
+
+def test_sans_org_rien_n_est_appris(live):
+    u = _url("sans-org")
+    with db._connect() as conn:
+        reg.retenir(conn, [u], "app", None)
+    assert reg.etat_de(u) is None
+
+
+def test_une_adresse_se_rattache_a_chaque_org_qui_l_apprend(org):
+    autre = _org()
+    u = _url("partagee")
+    with db._connect() as conn:
+        reg.retenir(conn, [u], "app", org)
+        reg.retenir(conn, [u], "ligne", autre)
+    assert reg.orgs_de(u) == sorted([org, autre])
+    assert reg.etat_de(u)["origine"] == "app"     # la première l'a posée
+
+
+def test_le_plafond_par_org_tient(monkeypatch, org):
+    monkeypatch.setattr(ic, "MAX_PAR_ORG", 2)
+    a, b, c = _url("a"), _url("b"), _url("c")
+    with db._connect() as conn:
+        reg.retenir(conn, [a, b, c], "app", org)
+    assert [u for u in (a, b, c) if reg.etat_de(u)] == [a, b]
+    # Plafond atteint : rien de neuf, mais une adresse déjà rattachée ne compte pas.
+    with db._connect() as conn:
+        reg.retenir(conn, [a, c], "app", org)
+    assert reg.etat_de(c) is None
+    # Une autre org a sa propre part.
+    autre = _org()
+    with db._connect() as conn:
+        reg.retenir(conn, [c], "app", autre)
+    assert reg.orgs_de(c) == [autre]
+
+
+def test_le_plafond_de_l_instance_tient(monkeypatch, org):
+    monkeypatch.setattr(ic, "MAX_TOTAL", 0)
+    u = _url("total")
+    with db._connect() as conn:
+        reg.retenir(conn, [u], "app", org)
+    assert reg.etat_de(u) is None
+
+
+def test_la_derniere_org_partie_l_adresse_et_sa_copie_suivent(monkeypatch, org):
+    """L'effacement d'une org retire ses rattachements (`images_connues_orgs`, décision
+    `effacer`) ; le balayage retire alors l'adresse sans org, et sa copie."""
+    from oto_mcp import media_store
+    retirees = []
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions",
+                        lambda key: retirees.append(key) or 1)
+    autre = _org()
+    seule, partagee = _url("seule"), _url("partagee")
+    with db._connect() as conn:
+        reg.retenir(conn, [seule, partagee], "app", org)
+        reg.retenir(conn, [partagee], "app", autre)
+    reg.conclure(ic.empreinte(seule), reg.COPIEE, None, octets=1, type_image="image/png")
+    with db._connect() as conn:
+        conn.execute("DELETE FROM images_connues_orgs WHERE org_id = %s", (org,))
+    while reg.balayer():
+        pass
+    assert reg.etat_de(seule) is None
+    assert f"app-images/{ic.empreinte(seule)}" in retirees
+    assert reg.orgs_de(partagee) == [autre] and reg.etat_de(partagee)
+
+
+def test_un_stockage_qui_refuse_garde_l_adresse_pour_le_tour_suivant(monkeypatch, org):
+    from oto_mcp import media_store
+
+    def refuse(key):
+        raise media_store.MediaError(500, "delete_failed", "non")
+    u = _url("refus")
+    with db._connect() as conn:
+        reg.retenir(conn, [u], "app", org)
+    reg.conclure(ic.empreinte(u), reg.COPIEE, None, octets=1, type_image="image/png")
+    with db._connect() as conn:
+        conn.execute("DELETE FROM images_connues_orgs WHERE empreinte = %s",
+                     (ic.empreinte(u),))
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", refuse)
+    with pytest.raises(media_store.MediaError):
+        while reg.balayer():
+            pass
+    assert reg.etat_de(u)["etat"] == reg.COPIEE
+
+
+def test_la_reprise_apprend_les_apps_d_avant_le_lot(monkeypatch, projet, org):
+    """Une app enregistrée lot éteint n'est pas connue ; la reprise, à blanc, la compte
+    sans rien écrire ; appliquée, l'apprend, rattachée à l'org de l'app."""
+    from oto_mcp import maintenance
+    monkeypatch.setenv(ic.INTERRUPTEUR, "0")
+    u = _url("avant")
+    db.apps.create(("user", MOI), org, project_id=projet, title="Avant", manifest={},
+                   html=f'<img src="{u}">', thumbnail=None, by=MOI)
+    assert reg.etat_de(u) is None
+    assert maintenance.main(["images-connues-reprise", "--appliquer"]) == \
+        maintenance.REPRISE_IMAGES_ERREUR                      # lot éteint : refus
+    monkeypatch.setenv(ic.INTERRUPTEUR, "1")
+    assert maintenance.main(["images-connues-reprise"]) == maintenance.REPRISE_IMAGES_A_BLANC
+    assert reg.etat_de(u) is None
+    assert maintenance.main(["images-connues-reprise", "--appliquer"]) == \
+        maintenance.REPRISE_IMAGES_FAITE
+    assert reg.orgs_de(u) == [org]
 
 
 # ── La copie ───────────────────────────────────────────────────────────────
@@ -135,8 +302,9 @@ def copie(live, monkeypatch):
 
 
 def _apprendre(*urls):
+    org = _org()
     with db._connect() as conn:
-        reg.retenir(conn, urls, "app")
+        reg.retenir(conn, urls, "app", org)
 
 
 def test_copie_une_fois_et_conclut(copie):

@@ -731,7 +731,11 @@ def upload_image_connue(empreinte: str, data: bytes, *, max_bytes: int) -> tuple
     La clé est l'empreinte de l'ADRESSE d'origine, pas du contenu : c'est ce que le
     front calcule sans rien demander (`app-images/<sha256(url)>`). Pas d'extension : le
     type est porté par l'objet, lu sur ses octets (png, jpeg, gif, webp — jamais SVG).
-    Cache immuable : une adresse copiée ne se recopie jamais."""
+    ⚠️ Les en-têtes viennent de `_entetes_publics`, dont la docstring dit « sa clé change
+    avec son contenu » : faux ICI, la clé suit l'adresse. Le cache immuable tient quand
+    même, parce qu'une adresse copiée ne se recopie jamais ; une copie retirée (adresse
+    sans org, `db/images_connues.balayer`) n'est remplacée sous la même clé que si
+    l'adresse est réapprise."""
     if not _EMPREINTE.fullmatch(empreinte or ""):
         raise MediaError(500, "bad_key", f"Empreinte invalide : {empreinte!r}.")
     if not data:

@@ -40,6 +40,19 @@ suivante** (`urls_des_lignes` ne retient que ce qui n'y était pas) : une valeur
 un geste d'app, puis recopiée par une formule ou ré-écrite telle quelle par un agent qui
 modifie une autre colonne, ne devient pas connue pour autant.
 
+⚠️ **Tout le lot dort tant que l'instance ne pose pas `OTO_IMAGES_CONNUES_ENABLED=1`**
+(`arme`) : ni apprentissage (le registre ne reçoit rien), ni copie (la boucle ne part
+pas). Déployer ce code ne change rien.
+
+**Une adresse est rattachée aux ORGS qui l'ont apprise** (`images_connues_orgs`) :
+l'org de l'app dont le HTML la porte, l'org du tableau dont une ligne la porte. Sans
+org, rien n'est appris. L'effacement d'une org retire ses rattachements ; une adresse
+qui n'en a plus aucun est retirée, sa copie avec (la boucle, `balayer`). Une ligne
+n'apprend que si son tableau est lu par une app (le manifeste, vivant ou brouillon,
+d'une app non archivée le déclare) : un tableau qu'aucune app ne montre n'a pas
+d'image à afficher. Plafonds : `MAX_PAR_ORG` adresses par org, `MAX_TOTAL` sur
+l'instance.
+
 Ce module est PUR (aucune base, aucun réseau) : extraire, empreinter, dire si le geste
 en cours a le droit d'apprendre. L'écriture au registre vit dans
 `db/images_connues.py`.
@@ -49,6 +62,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import html as _html
+import os
 import re
 from contextlib import contextmanager
 from typing import Any, Iterable, Iterator, Optional
@@ -64,6 +78,14 @@ MAX_URL = 2048
 #: Au plus ce nombre d'adresses apprises par écriture d'app, et par ligne écrite.
 MAX_PAR_APP = 200
 MAX_PAR_LIGNE = 20
+#: Au plus ce nombre d'adresses rattachées à une org, et au registre de l'instance :
+#: au-delà, une écriture n'apprend plus rien de neuf (journalisé), la file reste bornée
+#: et un import massif d'une org ne remplit ni le stockage ni la file des autres.
+MAX_PAR_ORG = 2000
+MAX_TOTAL = 50000
+
+#: L'interrupteur du lot entier : l'apprentissage ici, la copie dans `boucles_de_fond`.
+INTERRUPTEUR = "OTO_IMAGES_CONNUES_ENABLED"
 
 # Une adresse absolue dans un texte : HTML, CSS, JavaScript ou JSON. Elle s'arrête aux
 # délimiteurs de ces quatre langages (guillemets, chevrons, parenthèses, espace,
@@ -106,6 +128,12 @@ _SOURCES_QUI_APPRENNENT = frozenset({geste.AGENT, geste.API, geste.UPLOAD, geste
 
 _GESTE_D_APP: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "oto_images_geste_d_app", default=False)
+
+
+def arme() -> bool:
+    """Le lot est-il allumé sur cette instance ? Éteint (le défaut), aucune écriture
+    n'apprend d'adresse : le registre reste vide tant que la copie ne tourne pas."""
+    return os.environ.get(INTERRUPTEUR, "0") == "1"
 
 
 def empreinte(url: str) -> str:
@@ -253,12 +281,13 @@ def ecriture_apprend() -> bool:
     return g.source == geste.SYSTEM and bool(g.outil)
 
 
-def retenir_avec(conn, urls: Iterable[str], origine: str) -> None:
-    """Raccourci des points d'écriture : pose `urls` au registre dans la transaction de
-    `conn`, sous un point de sauvegarde — l'échec du registre ne défait jamais
-    l'écriture qui l'a appris (`db/images_connues.retenir`)."""
+def retenir_avec(conn, urls: Iterable[str], origine: str, org_id: Optional[int]) -> None:
+    """Raccourci des points d'écriture : pose `urls` au registre, rattachées à
+    `org_id`, dans la transaction de `conn`, sous un point de sauvegarde — l'échec du
+    registre ne défait jamais l'écriture qui l'a appris (`db/images_connues.retenir`).
+    Lot éteint ou sans org : rien."""
     urls = list(urls)
-    if not urls:
+    if not urls or not arme():
         return
     from .db import images_connues as reg
-    reg.retenir(conn, urls, origine)
+    reg.retenir(conn, urls, origine, org_id)

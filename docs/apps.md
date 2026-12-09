@@ -483,6 +483,9 @@ pendant la lecture. **La règle : une app montre toute image dont l'adresse éta
 avant d'être lue, et rien de ce qui est composé pendant.** Le cadre ne charge que notre
 stockage média ; l'image y est une COPIE.
 
+- **Tout le lot dort tant que l'instance ne pose pas `OTO_IMAGES_CONNUES_ENABLED=1`** :
+  ni apprentissage (aucune écriture ne remplit le registre), ni copie. Déployer ne change
+  rien.
 - **Connue** = écrite côté serveur, à un moment qui ne dépend d'aucun lecteur
   (`oto_mcp/images_connues.py`) :
   - dans le HTML ou le manifeste ENREGISTRÉ d'une app (création, mise à jour, patch,
@@ -491,11 +494,19 @@ stockage média ; l'image y est une COPIE.
     `srcset`, `poster`, `href` d'une `<image>` SVG, `url(…)` du CSS), telle quelle ;
     ailleurs (chaîne de script, manifeste) seulement si elle a l'air d'une image —
     jamais un `<a href>`, jamais un script ni une police ;
-  - dans une ligne de tableau, une valeur qui a l'air d'une image (nom de colonne,
-    extension, hôte d'un service d'images ; une cellule en couches par sa seule valeur ;
-    au plus `MAX_PAR_LIGNE`) écrite par une source qui APPREND : `agent`, `api`,
-    `upload`, `import`, et `system` seulement s'il rejoue un outil nommé
+  - dans une ligne d'un tableau QU'UNE APP LIT (le manifeste, vivant ou brouillon,
+    d'une app non archivée le déclare), une valeur qui a l'air d'une image (nom de
+    colonne, extension, hôte d'un service d'images ; une cellule en couches par sa seule
+    valeur ; au plus `MAX_PAR_LIGNE`) écrite par une source qui APPREND : `agent`,
+    `api`, `upload`, `import`, et `system` seulement s'il rejoue un outil nommé
     (`ecriture_apprend`) — jamais la file de travail, les formules, la maintenance.
+- **Rattachée aux orgs qui l'ont apprise** (`images_connues_orgs`) : l'org de l'app,
+  l'org du tableau ; sans org, rien n'est appris. L'effacement d'une org retire ses
+  rattachements ; une adresse qui n'en a plus est retirée, sa copie avec (toutes
+  versions), par la boucle (`db/images_connues.balayer`).
+- **Plafonnée** : `MAX_PAR_ORG` adresses rattachées par org (2 000), `MAX_TOTAL` au
+  registre (50 000). Au-delà, une écriture n'apprend plus rien de neuf (journalisé) : un
+  import massif d'une org ne remplit ni le stockage ni la file des autres.
 - **Jamais par la session d'un lecteur** : `console` n'apprend pas. L'écran hôte d'une
   page écrit par elle hors de `me.app.call` — une page dans un document écrit par les
   routes de tableau, l'annulation d'un geste d'app aussi ; une page n'agit que par la
@@ -523,9 +534,12 @@ stockage média ; l'image y est une COPIE.
   absente, rien ne sort.
 - **Ce qui n'est pas fermé ici** : un agent lancé par l'app avec `input: true` reçoit
   ce que la page compose (le lecteur l'a vu et accepté) et peut le recopier dans une
-  ligne ou le lire sur le web — ce chemin sort déjà sans image. Les lignes écrites avant
-  ce lot ne sont pas connues (aucune reprise). Le registre n'a ni org ni compte : une
-  copie de photo de profil n'est pas effacée avec l'org qui l'a apprise.
+  ligne ou le lire sur le web — ce chemin sort déjà sans image. Les HTML d'app
+  enregistrés avant ce lot se reprennent (`oto-mcp maintenance images-connues-reprise`,
+  `docs/commands.md`) ; les LIGNES écrites avant lui ne sont pas reprises. La copie vit
+  sous une clé que l'adresse d'origine permet de calculer (`app-images/<sha256(url)>`,
+  c'est ce qui laisse le front réécrire sans route) : qui connaît l'adresse retrouve la
+  copie, tant qu'une org la rattache.
 
 ### Suivre les runs
 
