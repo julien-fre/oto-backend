@@ -27,17 +27,17 @@ served code reads it.
 Rollback: drops the column (every org back on the global route; `allow_cn_models` is
 untouched, so the old code finds its setting again).
 
-Révision : 20261207_1155_openrouter_region
-Précédente : 20261204_1600_lignes_par_run
+Révision : 20261209_1027_openrouter_region
+Précédente : 20261207_1505_app_act_as
 """
 from __future__ import annotations
 
 from alembic import op
 
-from oto_mcp.db.regions_de_modeles import COLONNE_CN, COLONNE_ROUTE, DDL_ROUTE
+from oto_mcp.db.regions_de_modeles import COLONNE, COLONNE_ROUTE, DDL_ROUTE
 
-revision = "20261207_1155_openrouter_region"
-down_revision = "20261204_1600_lignes_par_run"
+revision = "20261209_1027_openrouter_region"
+down_revision = "20261207_1505_app_act_as"
 branch_labels = None
 depends_on = None
 
@@ -48,7 +48,7 @@ def upgrade() -> None:
     op.execute(_ATTENTE_MAX)
     op.execute(DDL_ROUTE)
     op.execute(f"UPDATE orgs SET {COLONNE_ROUTE} = ARRAY['us']::TEXT[] "
-               f"WHERE {COLONNE_CN} IS FALSE AND {COLONNE_ROUTE} = ARRAY['global']::TEXT[]")
+               f"WHERE {COLONNE} IS FALSE AND {COLONNE_ROUTE} = ARRAY['global']::TEXT[]")
 
 
 def downgrade() -> None:

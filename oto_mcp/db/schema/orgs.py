@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS orgs (
     -- Où OpenRouter PEUT router les modèles ouverts de l'org (`db/regions_de_modeles.py`),
     -- un ensemble : chaque modèle tourne dans la première région autorisée qui le sert
     -- (eu, us, global). `{global}` = toutes les orgs d'avant ; vide = aucun modèle
-    -- ouvert. Base existante : révision `20261207_1155_openrouter_region`.
+    -- ouvert. Base existante : révision `20261209_1027_openrouter_region`.
     openrouter_regions TEXT[] NOT NULL DEFAULT '{global}'
         CHECK (openrouter_regions <@ ARRAY['global', 'eu', 'us']::TEXT[]),
     -- Les modèles qu'un admin a éteints pour les agents de l'org (`db/modeles_eteints.py`).
