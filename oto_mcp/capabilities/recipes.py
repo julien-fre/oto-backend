@@ -57,7 +57,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from .. import session_org, tool_alias, tool_registry, verrou_org
+from .. import garde_admin, session_org, tool_alias, tool_registry, verrou_org
 from ..db import recipes as db_recipes
 from ..functions import executor as bac
 from ..functions import places as places_bac
@@ -482,9 +482,20 @@ def _exiger_la_recette_du_travail(inp: RecipeInput, job_id: int) -> None:
 
 async def _recipe(ctx: ResolvedCtx, inp: RecipeInput) -> dict:
     if ctx.channel == "rest":
+        # La garde se ferme sur le GENRE du jeton : un jeton délégué sert sa recette
+        # épinglée, et rien sans travail connu. Un jeton d'utilisateur ou une session
+        # passent comme avant.
+        porteur = garde_admin.courant()
         travail = verrou_org.travail_de_la_requete()
-        if travail is not None and travail.job_id is not None:
-            await run_in_threadpool(_exiger_la_recette_du_travail, inp, travail.job_id)
+        du_travail = travail.job_id if travail is not None else None
+        if (porteur is not None and porteur.nature == garde_admin.DELEGATION
+                and du_travail is None):
+            raise AuthzDenied(
+                403, "delegation_recipe_mismatch",
+                "A hosted job's token runs only its own pinned recipe over REST, and "
+                "this token names no job.")
+        if du_travail is not None:
+            await run_in_threadpool(_exiger_la_recette_du_travail, inp, du_travail)
     if ctx.channel == "rest" and inp.op not in OPS_REST:
         raise AuthzDenied(
             400, "op_not_served_over_rest",

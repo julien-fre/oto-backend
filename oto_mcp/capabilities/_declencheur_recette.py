@@ -215,9 +215,10 @@ def outils(org_id: int, r: dict) -> list[str]:
     return list(dict.fromkeys(["oto_recipe", *cites]))
 
 
-def charge(t: dict, origine: str, *, project_id: Optional[int] = None) -> dict:
+def charge(t: dict, origine: str, *, project_id: Optional[int]) -> dict:
     """La charge du travail `start` d'un agent-recette — UNE définition pour l'horloge,
-    le webhook et `run_now`. Aucune instruction, aucun modèle."""
+    le webhook et `run_now`. Aucune instruction, aucun modèle. `project_id` : celui que
+    l'appelant a résolu par `_projet_de_l_agent.de_l_agent`, la voie des trois."""
     r = t["recipe"]
     return {
         "recipe": {"slug": r["slug"], "version": int(r["version"]), "scope": "org",
@@ -227,7 +228,7 @@ def charge(t: dict, origine: str, *, project_id: Optional[int] = None) -> dict:
         "tools": outils(int(t["org_id"]), r),
         "label": t.get("label") or f"{origine} — recette {r['slug']}",
         "trigger_id": t["id"],
-        "project_id": project_id if project_id is not None else t.get("project_id"),
+        "project_id": project_id,
     }
 
 

@@ -84,9 +84,12 @@ def _occurrence_sautee(t: dict, issue: str = db.REFUSE_SUSPENDED,
         cause = f"org {t['org_id']} suspendue"
     log.warning("déclencheur %s : %s, échéance %s sautée",
                 t["id"], cause, t.get("next_due"))
+    # `reason` ne part que s'il y a un motif : une occurrence sautée pour une autre cause
+    # s'écrit comme avant.
+    motif_ecrit = ({"reason": motif} if issue == db.REFUSE_RECIPE_UNAVAILABLE and motif
+                   else {})
     with db._connect() as conn:
-        db.enregistrer(conn, t["id"], t["org_id"], issue, source="schedule",
-                       reason=motif if issue == db.REFUSE_RECIPE_UNAVAILABLE else None)
+        db.enregistrer(conn, t["id"], t["org_id"], issue, source="schedule", **motif_ecrit)
 
 
 def exigence_manquee(t: dict, maintenant: Optional[datetime.datetime] = None) -> Optional[int]:
@@ -359,7 +362,10 @@ def _enfiler_une_recette(t: dict) -> bool:
         log.warning("déclencheur %s (org %s) : %d occurrence(s) de recette périmée(s) — "
                     "aucun worker `recette` ne les a prises", t["id"], t["org_id"], perimes)
     try:
-        payload = _declencheur_recette.charge(t, "planifié")
+        # Le projet du run par la même voie que le webhook et `run_now`
+        # (`_projet_de_l_agent.de_l_agent`, sous l'identité du propriétaire).
+        payload = _declencheur_recette.charge(
+            t, "planifié", project_id=_projet_de_l_agent.de_l_agent(t).project_id)
     except Exception as e:  # noqa: BLE001 — l'échéance est consommée : un refus nommé
         # pour CE travail, jamais une exception qui sauterait le reste du tour.
         log.exception("déclencheur %s : charge de la recette illisible", t["id"])

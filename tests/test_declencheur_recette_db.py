@@ -310,6 +310,25 @@ def test_le_jeton_delegue_ne_joue_que_la_recette_epinglee_de_son_travail(live):
         assert e.value.code == "delegation_recipe_mismatch"
 
 
+def test_un_jeton_delegue_sans_travail_est_refuse():
+    """La garde se ferme sur le genre du jeton : un jeton délégué qui ne nomme aucun
+    travail ne passe pas sur `POST /api/me/recipes`."""
+    import asyncio
+
+    from oto_mcp import garde_admin, verrou_org
+    from oto_mcp.capabilities import recipes as cap
+    from oto_mcp.capabilities._types import ResolvedCtx
+    jeton = garde_admin.poser(garde_admin.Porteur(garde_admin.DELEGATION, "u_delegue"))
+    try:
+        assert verrou_org.travail_de_la_requete() is None
+        with pytest.raises(AuthzDenied) as e:
+            asyncio.run(cap._recipe(ResolvedCtx(sub="u_delegue", org_id=ORG, channel="rest"),
+                                    cap.RecipeInput(op="run", slug=SLUG, scope="org")))
+        assert e.value.code == "delegation_recipe_mismatch"
+    finally:
+        garde_admin._PORTEUR_REST.reset(jeton)
+
+
 def test_x_oto_run_lie_la_requete_rest_au_run(monkeypatch):
     """Le worker lie le run par l'en-tête `X-Oto-Run` (pas de `_run_id` dans le corps) :
     l'adaptateur REST le pose là où le MCP pose `_run_id`, que l'exécution d'une recette
