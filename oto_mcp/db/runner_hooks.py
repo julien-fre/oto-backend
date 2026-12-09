@@ -77,7 +77,7 @@ REFUSE_RECIPE_UNAVAILABLE = "refused_recipe_unavailable"
 #: Le MOTIF d'un refus, pour le propriétaire (revue #2018, 29/11/2026) : la source qui
 #: tient l'adresse ne reçoit que le code ; la page de l'agent lit la cause ici. NULL pour
 #: toute livraison d'avant et pour toute issue qui n'en écrit pas. Posée par la révision
-#: `20261207_1018_triggers_recette` ET par le démarrage (même DDL, sous garde de catalogue).
+#: `20261209_1007_triggers_recette` ET par le démarrage (même DDL, sous garde de catalogue).
 COLONNE_MOTIF = "reason"
 DDL_COLONNE_MOTIF = (f"ALTER TABLE runner_hook_deliveries ADD COLUMN IF NOT EXISTS "
                      f"{COLONNE_MOTIF} TEXT")

@@ -29,7 +29,7 @@ DDL_COLONNE_OUTILS_PLATEFORME = (
     "JSONB NOT NULL DEFAULT '[]'::jsonb")
 # La RECETTE que joue un agent sans modèle (`capabilities/_declencheur_recette`) :
 # `{slug, version, params, datastore}`, la version épinglée. NULL = un agent à modèle.
-# Posée par la révision `20261207_1018_triggers_recette` ET par le démarrage, sous garde
+# Posée par la révision `20261209_1007_triggers_recette` ET par le démarrage, sous garde
 # de catalogue — même DDL. L'ancien code l'ignore : il lit la ligne sans modèle et saute
 # l'occurrence (`refused_no_model`).
 COLONNE_RECETTE = "recipe"

@@ -23,8 +23,8 @@ catalogue) ; l'ancien code l'ignore et lit un agent-recette comme un agent sans 
 Retour arrière : retire les deux colonnes. Les agents-recettes posés deviennent des agents sans
 modèle ni procédure : ils ne tournent plus (aucune occurrence n'est enfilée).
 
-Révision : 20261207_1018_triggers_recette
-Précédente : 20261204_1600_lignes_par_run
+Révision : 20261209_1007_triggers_recette
+Précédente : 20261207_1505_app_act_as
 """
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ from alembic import op
 from oto_mcp.db.runner_hooks import COLONNE_MOTIF, DDL_COLONNE_MOTIF
 from oto_mcp.db.runner_triggers import COLONNE_RECETTE, DDL_COLONNE_RECETTE
 
-revision = "20261207_1018_triggers_recette"
-down_revision = "20261204_1600_lignes_par_run"
+revision = "20261209_1007_triggers_recette"
+down_revision = "20261207_1505_app_act_as"
 branch_labels = None
 depends_on = None
 
