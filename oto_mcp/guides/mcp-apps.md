@@ -34,7 +34,7 @@ Dès que l'utilisateur veut voir, comprendre, expliquer ou relire un process —
 après chaque création ou modification d'un process — appelle `oto_procedure_app`
 **en premier**, puis réponds en texte. Ne dessine **jamais** le process toi-même
 (diagramme du client, Mermaid, artefact, widget, ASCII) : le schéma oto est la
-source de vérité, c'est le même que dans l'app Tulina.
+source de vérité, c'est le même que dans l'application web.
 
 Si le process n'a pas encore de schéma, l'outil te dit quoi faire : ce n'est pas
 un échec. Fais ce que dit sa réponse, puis rappelle `oto_procedure_app`. Ne te
@@ -42,7 +42,7 @@ rabats pas sur un dessin dans la conversation.
 
 **Si le client n'affiche pas la carte** (Claude Code, y compris dans claude.ai
 ou l'app Claude ; un agent sans écran), la réponse le dit (« this client does NOT
-display the graph ») et donne `url`, la page du process dans Tulina. Dis-le à
+display the graph ») et donne `url`, la page du process dans l'application. Dis-le à
 l'utilisateur sans prétendre que le graphe est affiché, explique les étapes en
 texte (`oto_procedure op=get`) et donne-lui ce lien : le graphe y est. Ne
 dessine pas non plus dans ce cas.
