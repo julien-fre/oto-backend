@@ -319,7 +319,26 @@ def test_tools_still_serve_a_pasted_personal_access(env, monkeypatch):
     rc = types.SimpleNamespace(config={}, fields={"client_id": "id", "client_secret": "sec"})
     tool, cls = _tool(monkeypatch, rc)
     tool.fn(kind="staffs")
-    assert cls.call_args.kwargs == {"client_id": "id", "client_secret": "sec"}
+    assert cls.call_args.kwargs == {"client_id": "id", "client_secret": "sec",
+                                    "max_retry_wait": 65.0}
+
+
+def test_tool_client_caps_retry_waits_below_the_tool_timeout():
+    """lib >= 1.1.0: the per-request retry budget is passed, below the 120 s tool cut;
+    an older lib (no `max_retry_wait`) still gets a client, without it."""
+    from oto_mcp.tools.sellsy import _MAX_RETRY_WAIT_S, _new_client
+
+    class New:
+        def __init__(self, client_id=None, client_secret=None, *, max_retry_wait=None):
+            self.max_retry_wait = max_retry_wait
+
+    class Old:
+        def __init__(self, client_id=None, client_secret=None):
+            self.client_id = client_id
+
+    assert 60 < _MAX_RETRY_WAIT_S < 120 - 30
+    assert _new_client(New, client_id="id").max_retry_wait == _MAX_RETRY_WAIT_S
+    assert _new_client(Old, client_id="id").client_id == "id"
 
 
 def test_quota_refusal_names_the_exhausted_window():
@@ -439,7 +458,8 @@ def test_pasted_access_works_the_same_with_or_without_the_app(env, monkeypatch, 
                                fields={"client_id": "id", "client_secret": "sec"})
     tool, cls = _tool(monkeypatch, rc)
     tool.fn(kind="staffs")
-    assert cls.call_args.kwargs == {"client_id": "id", "client_secret": "sec"}
+    assert cls.call_args.kwargs == {"client_id": "id", "client_secret": "sec",
+                                    "max_retry_wait": 65.0}
     # "Test the connection" and verify-before-persist: client_credentials, as before
     cls = MagicMock()
     monkeypatch.setattr("oto.tools.sellsy.SellsyClient", cls)

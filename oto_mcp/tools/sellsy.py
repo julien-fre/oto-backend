@@ -54,6 +54,23 @@ from mcp.types import ErrorData, INVALID_PARAMS
 from .. import access
 from ..connectors import verify as connector_verify
 
+# Seconds ONE Sellsy request may spend waiting on 429/5xx retries (lib >= 1.1.0,
+# `max_retry_wait=`; its default is 75 s). A tool call is cut at 120 s
+# (`OTO_BORNE_OUTIL_S`, bornes_processus) and a request has its own 30 s HTTP timeout:
+# 65 s still lets one wait to the next minute through (minute quota = 150 GET/min)
+# and leaves the call room to answer before the tool timeout.
+_MAX_RETRY_WAIT_S = 65.0
+
+
+def _new_client(cls, **kwargs):
+    """`cls(**kwargs)` with the retry budget above — without it on a lib older than
+    1.1.0, whose `SellsyClient` does not know `max_retry_wait` (TypeError)."""
+    try:
+        return cls(max_retry_wait=_MAX_RETRY_WAIT_S, **kwargs)
+    except TypeError:
+        return cls(**kwargs)
+
+
 # The two faces of the third party: agent name → API resource.
 _THIRD_PARTIES = {
     "company": "companies",
@@ -164,11 +181,11 @@ def register(mcp: FastMCP) -> None:
                 token = sellsy_auth.access_token_for(rc)
             except sellsy_auth.SellsyOAuthError as e:
                 raise _bad(str(e))
-            return SellsyClient(access_token=token,
-                                renew_token=lambda old: sellsy_auth.renew_after_401(rc, old))
+            return _new_client(SellsyClient, access_token=token,
+                               renew_token=lambda old: sellsy_auth.renew_after_401(rc, old))
         creds = rc.fields
-        return SellsyClient(client_id=creds.get("client_id"),
-                            client_secret=creds.get("client_secret"))
+        return _new_client(SellsyClient, client_id=creds.get("client_id"),
+                           client_secret=creds.get("client_secret"))
 
     @contextmanager
     def _upstream(c: Optional[SellsyClient] = None):
