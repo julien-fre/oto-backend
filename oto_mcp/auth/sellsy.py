@@ -415,8 +415,14 @@ def _finish_return(d: dict, code: str) -> dict:
     sub, org_id, scope, group_id = d["sub"], d["org"], d["scope"], d.get("group")
     if not can_write(sub, org_id, scope, group_id):
         oauth_flow.not_allowed("You no longer have the right to connect Sellsy at this level.")
-    coeur = _coeur()
-    client_id, client_secret = app()
+    try:
+        coeur = _coeur()
+        client_id, client_secret = app()
+    except SellsyOAuthError as e:
+        # The instance's app was removed (or oto-core downgraded) between the click and
+        # the return: a NAMED refusal that says so and points at the pasted access, not
+        # a logged crash read as "Sellsy did not complete the connection".
+        raise oauth_flow.CompletionRefused(503, "oauth_misconfigured", str(e)) from None
     try:
         grant = coeur.exchange_code(client_id, client_secret, code, _redirect(), d["v"])
     except coeur.SellsyAuthError as e:

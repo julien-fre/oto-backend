@@ -362,3 +362,151 @@ def test_verify_probe_of_a_pasted_access_uses_client_credentials(monkeypatch):
     monkeypatch.setattr("oto.tools.sellsy.SellsyClient", cls)
     _verify({"client_id": "id", "client_secret": "sec"}, {})
     assert cls.call_args.kwargs == {"client_id": "id", "client_secret": "sec"}
+
+
+# ── Sans app d'instance : repli sur l'accès personnel collé ─────────────────
+# Une instance (ou un tenant servi par elle) sans `client_id` / `client_secret` Sellsy
+# ne doit rien casser : la carte garde le formulaire, Connecter n'est ni promis ni
+# exploitable, et les lignes collées d'avant servent comme avant.
+
+def _sans_app(monkeypatch):
+    _reglages(monkeypatch, {})
+
+
+def test_without_the_app_the_card_keeps_the_pasted_fields_and_promises_no_connect(
+        env, monkeypatch):
+    from oto_mcp import providers
+    from oto_mcp.connectors import flow as connector_flow
+
+    _sans_app(monkeypatch)
+    c = providers.REGISTRY["sellsy"]
+    assert [f.name for f in c.credential_fields] == ["client_id", "client_secret"]
+    assert {"byo_user", "byo_org"} <= set(c.auth_modes)
+    assert connector_flow.readiness("sellsy", SUB) == (False, [])
+    assert "only without" not in c.credential_fields[0].help
+    # a pasted pair is a COMPLETE credential: verified before persist, never "pending"
+    # an authorization step that needs the instance's app
+    from oto_mcp import status_hints
+    assert status_hints.credential_state(
+        "sellsy", {"client_id": "id", "client_secret": "sec"}) is None
+
+
+def test_without_the_app_connect_start_is_a_named_503(env, monkeypatch):
+    from oto_mcp.capabilities._types import AuthzDenied
+
+    _sans_app(monkeypatch)
+    with pytest.raises(AuthzDenied) as e:
+        env.sa._start_flow(types.SimpleNamespace(sub=SUB), {})
+    assert e.value.status == 503 and e.value.code == "oauth_misconfigured"
+    assert "personal API access" in e.value.message
+    assert env.coeur.appels == [] and not env.coffre.lignes
+
+
+def test_app_removed_before_the_return_is_a_named_refusal(env, monkeypatch):
+    from oto_mcp.auth.flow import CompletionRefused
+
+    _, q = _start(env)
+    _sans_app(monkeypatch)
+    with pytest.raises(CompletionRefused) as e:
+        env.sa.RETURN.finish(env.sa.read_state(q["state"]), "code")
+    assert e.value.status == 503 and e.value.code == "oauth_misconfigured"
+    assert "client_id" in e.value.message
+    assert env.coeur.appels == [] and not env.coffre.lignes
+
+
+def _app_interdite(monkeypatch, sa):
+    """Toute lecture de l'app d'instance fait échouer le test : une ligne collée ne la
+    lit jamais."""
+    from oto_mcp.auth import app_instance
+
+    def interdit(*a, **k):
+        raise AssertionError("a pasted personal access must not read the instance app")
+    monkeypatch.setattr(sa, "_settings", interdit)
+    monkeypatch.setattr(sa, "_coeur", interdit)
+    monkeypatch.setattr(app_instance, "reglages", interdit)
+
+
+@pytest.mark.parametrize("app_posee", [True, False])
+def test_pasted_access_works_the_same_with_or_without_the_app(env, monkeypatch, app_posee):
+    from unittest.mock import MagicMock
+    from oto_mcp.tools.sellsy import _verify
+
+    if not app_posee:
+        _sans_app(monkeypatch)
+    _app_interdite(monkeypatch, env.sa)
+    # a legacy row: no `auth` in meta (maybe a `verified_at` from the paste)
+    rc = types.SimpleNamespace(config={"verified_at": "2026-11-02T10:00:00+00:00"},
+                               fields={"client_id": "id", "client_secret": "sec"})
+    tool, cls = _tool(monkeypatch, rc)
+    tool.fn(kind="staffs")
+    assert cls.call_args.kwargs == {"client_id": "id", "client_secret": "sec"}
+    # "Test the connection" and verify-before-persist: client_credentials, as before
+    cls = MagicMock()
+    monkeypatch.setattr("oto.tools.sellsy.SellsyClient", cls)
+    _verify({"client_id": "id", "client_secret": "sec"}, {}, instance=_member_row())
+    assert cls.call_args.kwargs == {"client_id": "id", "client_secret": "sec"}
+    cls.return_value.list_records.assert_called_once_with("staffs", limit=1)
+
+
+def test_oauth_row_after_the_app_was_removed_is_a_clean_error(env, monkeypatch):
+    from mcp.shared.exceptions import McpError
+    from unittest.mock import MagicMock
+    from oto_mcp.tools.sellsy import _verify
+
+    row = _oauth_row(env)
+    _sans_app(monkeypatch)
+    rc = types.SimpleNamespace(entity_type=row[0], entity_id=row[1], account="",
+                               secret=env.sa.pack("rt-1"),
+                               config={"auth": "oauth", "client_id": "cid"},
+                               fields={"refresh_token": "rt-1"})
+    tool, cls = _tool(monkeypatch, rc)
+    with pytest.raises(McpError) as e:
+        tool.fn(kind="staffs")
+    msg = e.value.error.message
+    assert "not configured on this instance" in msg and "personal API access" in msg
+    assert not cls.called
+    # a 401 renewal on that row: the same named refusal, no crash
+    env.sa._keep(row, "rt-1", "at-old", 86400)
+    with pytest.raises(env.sa.SellsyOAuthError) as e2:
+        env.sa.renew_after_401(rc, "at-old")
+    assert not isinstance(e2.value, env.sa.SellsyReauthRequired)
+    # "Test the connection": the probe raises the named message (verify → ok:false)
+    cls = MagicMock()
+    monkeypatch.setattr("oto.tools.sellsy.SellsyClient", cls)
+    with pytest.raises(env.sa.SellsyOAuthError, match="not configured"):
+        _verify({"refresh_token": "rt-1"}, {"auth": "oauth", "client_id": "cid"},
+                instance=row)
+    # nothing destroyed, nothing marked "to reconnect": setting the app back revives it
+    assert env.coffre.rejets == [] and env.coffre.ecritures == []
+    assert json.loads(env.coffre.lignes[row]["secret"]) == {"refresh_token": "rt-1"}
+    assert env.coeur.appels == []
+
+
+def test_only_the_platform_scope_of_this_instance_sets_the_app(env, monkeypatch):
+    """The app is read from THIS instance's platform settings only: a sellsy row at
+    another scope, or another connector's app, promises nothing. (Each instance has its
+    own database: prod's app is never seen by preprod.)"""
+    from oto_mcp.db import connector_settings as store
+
+    rows = [{"scope_type": "org", "scope_id": str(ORG), "connector": "sellsy",
+             "key": "client_id", "value": "cid-org"},
+            {"scope_type": "group", "scope_id": "3", "connector": "sellsy",
+             "key": "client_secret", "value": "csec-g"},
+            {"scope_type": "platform", "scope_id": "platform", "connector": "hubspot",
+             "key": "client_id", "value": "hub"},
+            {"scope_type": "platform", "scope_id": "platform", "connector": "hubspot",
+             "key": "client_secret", "value": "hubsec"}]
+    monkeypatch.setattr(store, "list_connector_settings", lambda key=None, conn=None: rows)
+    coffre_depuis_les_reglages(monkeypatch)
+    assert env.sa.app_ready_scopes(SUB) == []
+    with pytest.raises(env.sa.SellsyOAuthError):
+        env.sa.app()
+
+
+def test_settings_outage_promises_no_connect_and_keeps_the_form(env, monkeypatch):
+    from oto_mcp.auth import app_instance
+
+    def panne(*a, **k):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(app_instance, "manquantes", panne)
+    assert env.sa.app_ready_scopes(SUB) == []
