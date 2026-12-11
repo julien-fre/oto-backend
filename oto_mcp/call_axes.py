@@ -841,8 +841,9 @@ def inject_schema(parameters: Optional[dict], axes: list[CallAxis]) -> dict:
     recopiait ~1 000 schémas entiers à chaque `tools/list`, dans la boucle : 4 des 14
     gels `hang_watch` des 10–11/12 (≈1,5 s chacun) avaient cette pile. Conséquence :
     tout consommateur du résultat qui veut changer un sous-schéma le copie d'abord
-    (copy-on-write, cf. `access_level_gate.restrict_schema`) — un outil sans axe sert
-    déjà le schéma du registre tel quel, l'invariant n'est pas nouveau.
+    (copy-on-write, cf. `access_level_gate.restrict_schema`) ; aucun ne le fait au
+    12/12 (les lecteurs internes lisent le registre `run_middleware=False`, FastMCP ne
+    fait que sérialiser).
     Garde : tests/test_list_tools_schema_sans_deepcopy.py."""
     if not isinstance(parameters, dict):
         params = {"type": "object", "properties": {}}

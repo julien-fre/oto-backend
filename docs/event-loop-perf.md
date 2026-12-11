@@ -1473,13 +1473,16 @@ gels `hang_watch` des 10–11/12 (≈1,5 s chacun, `MainThread`, état R) :
 L'axe n'est pas ce handler-là mais la COPIE : les deux fonctions copient désormais à
 l'écriture — racine et `properties` pour `inject_schema` ; racine, `properties`, la
 propriété `op`, ses branches `anyOf` et `required` pour `restrict_schema`. Les
-sous-schémas restent partagés avec le registre, en lecture seule. L'invariant n'est pas
-neuf : un outil sans axe servait déjà le schéma du registre tel quel. Règle qui en
+sous-schémas restent partagés avec le registre, en lecture seule ; vérifié au 12/12,
+aucun consommateur du schéma servi ne l'écrit (FastMCP ne fait que le sérialiser, les
+lecteurs internes lisent le registre `run_middleware=False`). Règle qui en
 découle : **un consommateur du schéma servi qui veut changer un sous-schéma le copie
 d'abord** ; jamais de `deepcopy` sur le chemin de `tools/list`.
 
 Mesuré sur le montage réel (`register_all`, 990 outils, 1,17 Mo de schémas), les deux
-étapes du middleware par `tools/list` : 25,9 ms → 1,6 ms en local. Preuve :
+étapes du middleware par `tools/list` : 25,9 ms → 1,6 ms en local, mono-fil — l'écart
+avec les ≈1,5 s de prod n'est pas expliqué par ce banc (contention du GIL avec le
+threadpool ?), à confirmer dans `hang_watch` après déploiement. Preuve :
 `tests/test_list_tools_schema_sans_deepcopy.py` (registre jamais muté, sortie égale à
-celle de la version `deepcopy` sur tout le registre, `copy.deepcopy` interdit par
-monkeypatch).
+celle de la version `deepcopy` sur tout le registre, ordre des clés compris,
+`copy.deepcopy` interdit par monkeypatch, middleware réel joué deux fois).

@@ -142,13 +142,50 @@ def test_registre_reel_intact_et_sortie_identique():
     tools = asyncio.run(m.list_tools(run_middleware=False))
     avant = {t.name: json.dumps(t.parameters, sort_keys=True) for t in tools}
     ops = frozenset({"list", "get"})
+    multiplexes = 0
     for t in tools:
         axes = call_axes.axes_for(t.name)
         servi = call_axes.inject_schema(t.parameters, axes)
         attendu = _ancien_inject(t.parameters, axes)
-        assert servi == attendu, t.name
+        # `json.dumps` sans tri : l'ordre des clés servi est tenu aussi.
+        assert json.dumps(servi) == json.dumps(attendu), t.name
         if OP in (servi.get("properties") or {}):
-            assert (access_level_gate.restrict_schema(servi, ops)
-                    == _ancien_restrict(attendu, ops)), t.name
+            multiplexes += 1
+            assert (json.dumps(access_level_gate.restrict_schema(servi, ops))
+                    == json.dumps(_ancien_restrict(attendu, ops))), t.name
+    assert multiplexes, "aucun outil multiplexé : `restrict_schema` n'a rien exercé"
     apres = {t.name: json.dumps(t.parameters, sort_keys=True) for t in tools}
     assert apres == avant
+
+
+@pytest.mark.asyncio
+async def test_middleware_reel_deux_listings_registre_intact(monkeypatch):
+    """Le middleware RÉEL, deux fois, sur le registre réel, sous un niveau d'accès qui
+    restreint tout outil multiplexé : le registre ne bouge pas, et le second listing sert
+    exactement le premier (aucune écriture d'un listing ne fuit dans le suivant)."""
+    from oto_mcp.middleware import call_context as mwmod
+    from oto_mcp.middleware.call_context import CallContextMiddleware
+    from oto_mcp.tools import register_all
+
+    m = FastMCP("sans-deepcopy-mw")
+    try:
+        register_all(m)
+    except Exception as e:  # deps optionnelles absentes en CI minimal
+        pytest.skip(f"register_all indisponible: {e}")
+    tools = await m.list_tools(run_middleware=False)
+    avant = [json.dumps(t.parameters) for t in tools]
+    monkeypatch.setattr(mwmod, "current_user_sub_from_token", lambda: "u")
+    monkeypatch.setattr(call_axes, "account_axis_advertised_for", lambda sub: {})
+    monkeypatch.setattr(
+        access_level_gate, "restricted_ops",
+        lambda sub, names: {t.name: frozenset({"list", "get"}) for t in tools
+                            if OP in ((t.parameters or {}).get("properties") or {})})
+
+    async def _next(_ctx):
+        return tools
+
+    mw = CallContextMiddleware()
+    premier = [json.dumps(t.parameters) for t in await mw.on_list_tools(None, _next)]
+    second = [json.dumps(t.parameters) for t in await mw.on_list_tools(None, _next)]
+    assert premier == second
+    assert [json.dumps(t.parameters) for t in tools] == avant

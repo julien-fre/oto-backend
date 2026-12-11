@@ -277,11 +277,11 @@ def restrict_schema(parameters: Optional[dict], ops: frozenset[str]) -> dict:
     `ops` is dropped and `op` becomes required: a call without it would otherwise run
     an op the level refuses.
 
-    Copie-à-l'écriture (12/12/2026), plus de `copy.deepcopy` : on ne recopie que le
-    chemin qu'on modifie (racine, `properties`, la propriété `op`, ses branches `anyOf`,
-    `required`) ; le reste du schéma est partagé, en lecture seule, avec l'entrée — qui
-    est elle-même, depuis `call_axes.inject_schema`, partagée avec le registre. Muter
-    `prop` sans l'avoir copié écrirait dans le schéma de TOUS les appelants."""
+    Copy-on-write (12/12/2026), no `copy.deepcopy`: only the path it changes is copied
+    (root, `properties`, the `op` property, its `anyOf` branches, `required`); the rest
+    is shared, read-only, with the input — itself shared with the registry since
+    `call_axes.inject_schema`. Mutating `prop` without copying it would write into the
+    schema EVERY caller is served. Guard: tests/test_list_tools_schema_sans_deepcopy.py."""
     if not isinstance(parameters, dict):
         return {}
     params = dict(parameters)
