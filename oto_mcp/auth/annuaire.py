@@ -127,7 +127,12 @@ def _mgmt_token(directory: "Directory | None" = None, *, timeout: float = 15) ->
     return _mgmt_toks[d.key]["value"]
 
 
-def logto_user_primary_email(sub: str) -> str | None:
+class AnnuaireIndisponible(RuntimeError):
+    """L'annuaire n'a pas répondu à une lecture faite en mode `strict` : la panne,
+    distinguée d'un compte sans email primaire."""
+
+
+def logto_user_primary_email(sub: str, *, strict: bool = False) -> str | None:
     """Email primaire AUTORITATIF d'un user Logto (Management API). Dans Logto, le
     `primaryEmail` n'est posé qu'après vérification de l'adresse → sa présence vaut
     « email vérifié », et c'est la SOURCE DE VÉRITÉ (un claim de token, lui, peut
@@ -157,6 +162,10 @@ def logto_user_primary_email(sub: str) -> str | None:
         return r.json().get("primaryEmail") or None
     except Exception as e:
         _log.warning("lookup primaryEmail Logto échoué pour %s : %s", sub, type_de(e))
+        # `strict` : l'appelant doit distinguer « pas d'email » (None) de « annuaire
+        # injoignable » — la connexion d'un client de bureau dit l'un ou l'autre.
+        if strict:
+            raise AnnuaireIndisponible(type_de(e)) from e
         return None
 
 
