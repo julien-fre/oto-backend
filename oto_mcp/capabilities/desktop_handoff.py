@@ -10,6 +10,15 @@ l'authentification (`allow_api_token=False`, `api_token_forbidden`) ; une consul
 « en tant que » est refusée ici (`view_as_forbidden`) — sans quoi un opérateur obtiendrait
 une session au nom du compte qu'il consulte.
 
+Et SESSION DU TABLEAU DE BORD SEULE : la session doit être celle d'une application
+OAuth de la liste positive `OTO_DESKTOP_HANDOFF_CLIENT_IDS` (le SPA du tableau de bord,
+claim `azp` / `client_id` du JWT vérifié) — `403 client_forbidden` sinon, jugé en
+PREMIER (avant le débit et l'annuaire). Sans cette liste, un client MCP inscrit par DCR
+(`auth/inscription_dynamique.py`), ou un jeton volé par XSS à n'importe quelle
+application, fournirait sa propre paire PKCE, lirait le code dans la réponse JSON,
+l'échangerait, et repartirait avec une session complète de l'annuaire qui survit à la
+révocation de son grant. Liste vide (le défaut) : tout est refusé.
+
 Les refus de FORME rendent `400 invalid_request` : les champs de l'`Input` sont
 volontairement non typés, la forme est jugée par le handler — un `invalid_input` de
 l'adaptateur ne dirait pas au front qu'il s'agit du contrat du client de bureau. Restent
@@ -23,6 +32,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .. import client_trace, desktop_handoff as noyau, session_org
+from ..auth import hooks as auth_hooks
 from ._authz import SUB_ONLY
 from ._session_exigee import exiger_session
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
@@ -50,6 +60,13 @@ def _handoff(ctx: ResolvedCtx, inp: HandoffInput) -> dict:
     empreinte = client_trace.current()
     ip, ua = empreinte.get("ip"), empreinte.get("user_agent")
     exiger_session("La connexion d'un client de bureau")
+    client = (auth_hooks.porteur_rest() or {}).get("client_id")
+    if not noyau.client_autorise(client):
+        noyau.journaliser("handoff", f"client_forbidden:{client or '-'}", sub=ctx.sub,
+                          ip=ip, user_agent=ua)
+        raise AuthzDenied(403, "client_forbidden",
+                          "La connexion d'un client de bureau s'approuve depuis le "
+                          "tableau de bord, pas depuis une autre application.")
     if session_org.current_view_user() is not None:
         noyau.journaliser("handoff", "view_as_forbidden", sub=ctx.sub, ip=ip, user_agent=ua)
         raise AuthzDenied(403, "view_as_forbidden",
@@ -99,6 +116,9 @@ CAPABILITIES += [
         errors=(
             DeclaredError(400, "invalid_request",
                           "un champ manque ou n'a pas sa forme exacte"),
+            DeclaredError(403, "client_forbidden",
+                          "la session n'est pas celle du tableau de bord "
+                          "(OTO_DESKTOP_HANDOFF_CLIENT_IDS)"),
             DeclaredError(403, "view_as_forbidden",
                           "la requête consulte « en tant que » un autre compte"),
             DeclaredError(409, "ott_unavailable",

@@ -199,19 +199,27 @@ def reset_user_mfa(sub: str) -> list[str]:
 # réglage d'instance) : c'est un code d'activation, il ne survit pas à son invitation.
 
 
-def mint_one_time_token(email: str, *, expires_in: int | None = None) -> str | None:
+def mint_one_time_token(email: str, *, expires_in: int | None = None,
+                        interaction_event: str | None = None) -> str | None:
     """Mint un one-time-token Logto (magic link) pour `email`. Renvoie le token,
     ou None si le mint échoue (l'appelant dégrade vers le lien sans magic-link).
     `expires_in` (secondes) : par défaut la durée d'une invitation de l'instance, lue
-    HORS du repli ci-dessous — un réglage illisible lève, il ne dégrade pas."""
+    HORS du repli ci-dessous — un réglage illisible lève, il ne dégrade pas.
+    `interaction_event` (`"SignIn"`…) : borne le jeton à cet événement d'interaction
+    (`context.interactionEvent`, Logto ≥ 1.4x : l'expérience le refuse dans une autre
+    interaction, ex. `ForgotPassword`). Absent pour les invitations, qui peuvent créer
+    le compte."""
     import requests
     if expires_in is None:
         expires_in = config.invitation_ttl_hours() * 3600
+    corps: dict = {"email": email, "expiresIn": int(expires_in)}
+    if interaction_event:
+        corps["context"] = {"interactionEvent": interaction_event}
     try:
         base, tok = _logto_base(), _mgmt_token()
         r = requests.post(
             f"{base}/api/one-time-tokens",
-            json={"email": email, "expiresIn": int(expires_in)},
+            json=corps,
             headers={"Authorization": f"Bearer {tok}", "User-Agent": _UA,
                      "Content-Type": "application/json"},
             timeout=15,

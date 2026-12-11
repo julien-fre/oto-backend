@@ -814,6 +814,13 @@ _REGLAGES: tuple[Variable, ...] = (
              "Durée de vie (s) du one-time token d'annuaire minté à l'échange du code "
              "d'un client de bureau.",
              ("oto_mcp/desktop_handoff.py:79",)),
+    Variable("OTO_DESKTOP_HANDOFF_CLIENT_IDS", Classe.REGLAGE, "",
+             "Ids d'application Logto (claim `azp`/`client_id` du JWT), séparés par des "
+             "virgules, dont la session peut approuver la connexion d'un client de bureau "
+             "(`POST /api/desktop/handoff`) : le SPA du tableau de bord de l'instance, et "
+             "lui seul. Vide = toute demande refusée (`403 client_forbidden`), la "
+             "connexion par le navigateur est alors fermée.",
+             ("oto_mcp/desktop_handoff.py:89",)),
     Variable("OTO_ANON_RATE_PER_MIN", Classe.REGLAGE, "120",
              "Débit anonyme (req/min) par endpoint de projet publié.",
              ("oto_mcp/subdomain_project.py:132",)),

@@ -79,6 +79,23 @@ def ttl_ott() -> int:
     return _entier_positif("OTO_DESKTOP_OTT_TTL_S", _TTL_OTT_DEFAUT)
 
 
+def clients_autorises() -> frozenset[str]:
+    """Les applications OAuth CLIENTES (`azp` / `client_id` du JWT) dont une session peut
+    approuver la connexion d'un client de bureau : `OTO_DESKTOP_HANDOFF_CLIENT_IDS`, ids
+    d'application Logto séparés par des virgules — le SPA du tableau de bord de
+    l'instance, et lui seul. VIDE par défaut, et vide = TOUT refuser : un client MCP
+    inscrit par DCR, ou un jeton volé à une autre application, rapporterait sinon une
+    session complète qui survit à la révocation de son grant. Relu à chaque appel."""
+    brut = os.environ.get("OTO_DESKTOP_HANDOFF_CLIENT_IDS") or ""
+    return frozenset(c.strip() for c in brut.split(",") if c.strip())
+
+
+def client_autorise(client_id) -> bool:
+    """`client_id` (celui de la session, `None` s'il n'en porte pas) est-il sur la liste
+    positive ? Une liste vide, un client absent ou non textuel : refusé."""
+    return isinstance(client_id, str) and client_id in clients_autorises()
+
+
 def _entier_positif(nom: str, defaut: int) -> int:
     brut = (os.environ.get(nom) or "").strip()
     if not brut:

@@ -19,8 +19,17 @@ Réponses — une seule forme d'échec de code, pour ne servir d'oracle à perso
 
 Le code est CONSOMMÉ avant le moindre jugement qui peut échouer : un échec, quel qu'il
 soit après la signature, le brûle.
+
+Le one-time token est borné à l'interaction `SignIn` (`context.interactionEvent`) : il
+ouvre une connexion, rien d'autre (pas un `ForgotPassword`). Et chaque échange réussi
+envoie à la personne un avis « app de bureau connectée » (quand, d'où, quel navigateur),
+en tâche de fond : un envoi lent ou en échec ne change jamais la réponse.
 """
 from __future__ import annotations
+
+import logging
+import threading
+from datetime import datetime, timezone
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -31,6 +40,26 @@ from ..json_body import InvalidJsonBody, read_json_body
 
 _CHAMPS = frozenset({"code", "code_verifier", "state", "redirect_uri"})
 _SANS_CACHE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+_log = logging.getLogger(__name__)
+
+
+def _avertir(sub: str, email: str, ip: str | None, ua: str | None) -> None:
+    """L'avis de connexion du client de bureau à la personne. Ne lève jamais."""
+    from .. import email_templates
+    try:
+        locale = (db.get_user(sub) or {}).get("locale")
+        quand = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        if not email_templates.send_desktop_signin_email(email, quand=quand, ip=ip,
+                                                         user_agent=ua, locale=locale):
+            _log.warning("desktop : avis de connexion non parti pour %s", sub)
+    except Exception as e:  # noqa: SILENT — best-effort, journalisé ; la connexion est faite
+        _log.warning("desktop : avis de connexion en échec pour %s : %s", sub,
+                     type(e).__name__)
+
+
+def _lancer(fonction, *args) -> None:
+    """Hors du chemin de la réponse (un fil démon) ; remplacé par un appel direct au banc."""
+    threading.Thread(target=fonction, args=args, daemon=True).start()
 
 
 def _reponse(payload: dict, status: int, **entetes) -> JSONResponse:
@@ -72,11 +101,12 @@ def _echanger(corps: dict, ip: str | None, ua: str | None) -> JSONResponse:
                           user_agent=ua)
         return _reponse({"error": "ott_mint_failed"}, 503)
     ttl = noyau.ttl_ott()
-    jeton = annuaire.mint_one_time_token(email, expires_in=ttl)
+    jeton = annuaire.mint_one_time_token(email, expires_in=ttl, interaction_event="SignIn")
     if not jeton:
         noyau.journaliser("exchange", "ott_mint_failed:mint", sub=sub, ip=ip, user_agent=ua)
         return _reponse({"error": "ott_mint_failed"}, 503)
     noyau.journaliser("exchange", "ok", sub=sub, ip=ip, user_agent=ua)
+    _lancer(_avertir, sub, email, ip, ua)
     return _reponse({"one_time_token": jeton, "login_hint": email, "expires_in": ttl}, 200)
 
 
