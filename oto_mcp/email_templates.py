@@ -751,8 +751,10 @@ def send_org_erasure_done_email(to: str, *, org_name: str | None, brand: str | N
 def send_desktop_signin_email(to: str, *, quand: str, ip: str | None,
                               user_agent: str | None, locale: str | None = None) -> bool:
     """L'avis d'une connexion du client de bureau par le navigateur
-    (`api/desktop.py`, à l'échange réussi du code) : quand, d'où, avec quel navigateur,
-    et le geste à faire si ce n'est pas la personne. Ni code, ni jeton."""
+    (`api/desktop.py`, à l'échange réussi du code) : quand, d'où, quelle app,
+    et le geste à faire si ce n'est pas la personne. `ip` / `user_agent` : ceux de la
+    requête d'ÉCHANGE, donc du poste et de l'app qui se sont connectés (pas du navigateur
+    qui a approuvé). Ni code, ni jeton."""
     m = _charte.marque(None)
     locale = locale or m.langue or None
     ou = _email._esc(ip or "?")
@@ -762,16 +764,16 @@ def send_desktop_signin_email(to: str, *, quand: str, ip: str | None,
         subject = f"{m.nom} desktop signed in on a new computer"
         contenu = (f'<p style="{_charte.PARA}">the {_email._esc(m.nom)} desktop app was just '
                    "signed in to your account through your web browser.</p>"
-                   f'<p style="{_charte.PARA}">when: {q}<br>approved from: {ou}<br>'
-                   f"browser: {avec}</p>"
+                   f'<p style="{_charte.PARA}">when: {q}<br>from the address: {ou}<br>'
+                   f"app: {avec}</p>"
                    f'<p style="{_charte.PARA}">if this was not you, change your password '
                    "now and sign out of all your sessions from your account settings.</p>")
     else:
         subject = f"{m.nom} desktop connecté sur un nouvel ordinateur"
         contenu = (f'<p style="{_charte.PARA}">l\'app de bureau {_email._esc(m.nom)} vient '
                    "d'être connectée à votre compte depuis votre navigateur.</p>"
-                   f'<p style="{_charte.PARA}">quand : {q}<br>approuvée depuis : {ou}<br>'
-                   f"navigateur : {avec}</p>"
+                   f'<p style="{_charte.PARA}">quand : {q}<br>depuis l\'adresse : {ou}<br>'
+                   f"app : {avec}</p>"
                    f'<p style="{_charte.PARA}">si ce n\'est pas vous, changez votre mot de '
                    "passe tout de suite et fermez toutes vos sessions depuis les réglages "
                    "de votre compte.</p>")

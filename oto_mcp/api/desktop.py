@@ -22,7 +22,8 @@ soit après la signature, le brûle.
 
 Le one-time token est borné à l'interaction `SignIn` (`context.interactionEvent`) : il
 ouvre une connexion, rien d'autre (pas un `ForgotPassword`). Et chaque échange réussi
-envoie à la personne un avis « app de bureau connectée » (quand, d'où, quel navigateur),
+envoie à la personne un avis « app de bureau connectée » (quand, adresse et user-agent de
+l'app qui échange),
 en tâche de fond : un envoi lent ou en échec ne change jamais la réponse.
 """
 from __future__ import annotations
