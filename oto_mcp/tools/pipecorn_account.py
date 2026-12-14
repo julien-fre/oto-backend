@@ -1,26 +1,34 @@
 """The account's searches, company lists and personas at Pipecorn — read by `pipecorn`, written by
-`pipecorn_act` — and the people search by the full set of database filters (`advanced_search`).
+`pipecorn_act` — and the people search by the full set of database filters (`create_search`,
+Pipecorn's advanced search).
 
 **Reads, on `pipecorn`** (`READS`): `searches` (the account's searches, newest first, paged),
-`lists` (its company lists), `personas`, `persona` (one), and `advanced_search`, which creates a
-people search like `people` (`tools/pipecorn_searches.py`) and is read back with `people_result`.
+`lists` (its company lists), `personas`, `persona` (one).
 
 **Writes, on `pipecorn_act`** (`lecture.ACTE`, the tool an MCP client asks to confirm,
-`tests/test_convention_act.py`; each op classed in `tools/effets.py`): `update_lead_status`
-(qualify or disqualify leads of a search), `delete_search`, `create_list`, `update_list` (append
-companies), `create_persona`, `update_persona`, `delete_persona`.
+`tests/test_convention_act.py`; each op classed in `tools/effets.py`): `create_search`,
+`update_lead_status` (qualify or disqualify leads of a search), `delete_search`, `create_list`,
+`update_list` (append companies), `create_persona`, `update_persona`, `delete_persona`.
+
+**`create_search` is an act, not a read.** Each call CREATES a search on the customer's
+Pipecorn account and draws one unit of the plan's daily profile-extraction quota per person
+(docs.pipecorn.com, "Credits vs limits": "search leads by filters" is named there). A read
+replayed by a recipe would create a new search each time, uncounted: on `pipecorn_act` it is
+declared (`tools/effets.py`) and its `limit` is capped (`ADVANCED_LIMIT_MAX`), refused above
+before anything is sent.
 
 **The caller's own key, always.** A search, a list or a persona belongs to the ACCOUNT behind the
 key: on the shared key an index would list every org's, and a delete would remove another org's.
 So every op here is refused, BEFORE anything is sent, on any key that is not the caller's own
 (`_OWN_KEY`) — whatever the instance opens on the shared key (`platform.ops` never names them).
 
-**No credit.** An index, a persona, a status, a deletion draw on nothing; a list's matching and
-`advanced_search` draw on the plan's import and extraction limits, not on the enrichment balance.
+**No credit.** An index, a persona, a status, a deletion draw on nothing (Pipecorn: "costs no
+credits or quota" for a status); a list's matching and `create_search` draw on the plan's import
+and extraction limits, not on the enrichment balance.
 Every call traces `quantity` 0 and `provider_credits` 0 — measured, never absent.
 
-**Database only.** The library sends `live: false` on a list and on `advanced_search` (Pipecorn's own
-default would also write a Sales Navigator list or search live). `advanced_search` requires a
+**Database only.** The library sends `live: false` on a list and on `create_search` (Pipecorn's own
+default would also write a Sales Navigator list or search live). `create_search` requires a
 `webhook_url`: the address is generated on the instance's own host and only acknowledges
 (`pipecorn_receiver.py`) — the leads are read back with `people_result`.
 
@@ -39,7 +47,7 @@ from .lecture import ACTE
 
 _NAME = "pipecorn"
 
-#: The filters of `advanced_search` (beyond those `people` shares).
+#: The filters of `create_search` (beyond those `people` shares).
 ADVANCED = ("keyword", "persona_id", "job_titles", "excluded_job_titles", "firstname", "lastname",
             "included_locations", "excluded_locations", "included_industries", "excluded_industries",
             "included_companies", "excluded_companies", "functions", "seniority_levels",
@@ -48,23 +56,26 @@ ADVANCED = ("keyword", "persona_id", "job_titles", "excluded_job_titles", "first
 READS = {"searches": {"enriched", "page", "per_page", "cursor"},
          "lists": {"page", "per_page", "cursor"},
          "personas": set(),
-         "persona": {"persona_id"},
-         "advanced_search": {*ADVANCED, "limit"}}
+         "persona": {"persona_id"}}
 #: What a persona carries, on create and update.
 PERSONA = ("name", "description", "job_titles", "excluded_job_titles", "ai_expand_job_titles",
            "job_title_languages", "included_industries", "excluded_industries", "included_locations",
            "excluded_locations", "company_size")
 #: The ops of `pipecorn_act`, and the arguments each takes (beyond `op`).
-ACTS = {"update_lead_status": {"search_id", "lead_ids", "status", "reason"},
+ACTS = {"create_search": {*ADVANCED, "limit"},
+        "update_lead_status": {"search_id", "lead_ids", "status", "reason"},
         "delete_search": {"search_id"},
         "create_list": {"name", "companies"},
         "update_list": {"list_id", "companies"},
         "create_persona": set(PERSONA),
         "update_persona": {"persona_id", *PERSONA},
         "delete_persona": {"persona_id"}}
-#: How many people `advanced_search` extracts when `limit` is not given (Pipecorn's own default is
+#: How many people `create_search` extracts when `limit` is not given (Pipecorn's own default is
 #: the whole estimated size, up to 2500 — the plan's extraction limit drained by one call).
 DEFAULT_LIMIT = 25
+#: The most people one `create_search` extracts: a hard cap, refused above before anything is
+#: sent (Pipecorn takes up to 2500, a whole day's quota on most plans).
+ADVANCED_LIMIT_MAX = 500
 
 
 def _bad(msg: str) -> McpError:
@@ -125,16 +136,29 @@ def read(op: str, given: dict) -> dict:
         if not given.get("persona_id"):
             raise _bad("op='persona' needs the `persona_id` (op='personas' lists them). Nothing was done.")
         return _send(lambda: client.get_persona(given["persona_id"]))
-    return _advanced(client, given)
+    raise _bad(f"op={op!r} is not a read of the account. Nothing was done.")
 
 
-def _advanced(client, given: dict) -> dict:
+def _advanced_limit(given: dict) -> int:
+    """The `limit` of a `create_search`, or a refusal before anything is sent."""
+    if not any(given.get(k) not in (None, "", []) for k in ADVANCED):
+        raise _bad("op='create_search' needs one filter at least (`keyword`, `persona_id`, "
+                   "`job_titles`…). Nothing was done.")
+    wanted = DEFAULT_LIMIT if given.get("limit") is None else given["limit"]
+    if isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= ADVANCED_LIMIT_MAX:
+        raise _bad(f"op='create_search' extracts 1 to {ADVANCED_LIMIT_MAX} people (`limit`); got "
+                   f"{wanted!r}. Each person draws on your plan's daily extraction quota. "
+                   "Nothing was done.")
+    return wanted
+
+
+def _advanced(client, given: dict, limit: int) -> dict:
     from .. import pipecorn_receiver
     filters = {k: given.get(k) for k in ADVANCED if k not in ("firstname", "lastname")}
     answer = _send(lambda: client.advanced_search(
         webhook_url=pipecorn_receiver.url_de_reception(), name="Advanced search",
         first_name=given.get("firstname"), last_name=given.get("lastname"),
-        limit=DEFAULT_LIMIT if given.get("limit") is None else given["limit"], **filters))
+        limit=limit, **filters))
     message = answer.get("message") if isinstance(answer, dict) else None
     search_id = message.get("id") if isinstance(message, dict) else None
     if not search_id:
@@ -151,6 +175,9 @@ def _advanced(client, given: dict) -> dict:
 
 def act(op: str, given: dict) -> dict:
     """One op of `pipecorn_act`, on the caller's own key."""
+    if op == "create_search":
+        limit = _advanced_limit(given)
+        return _advanced(_client(op), given, limit)
     needs = {"update_lead_status": ("search_id", "lead_ids", "status"), "delete_search": ("search_id",),
              "create_list": ("name", "companies"), "update_list": ("list_id", "companies"),
              "create_persona": ("name", "job_titles"), "update_persona": ("persona_id",),
@@ -181,8 +208,8 @@ def act(op: str, given: dict) -> dict:
 def register_act(mcp: FastMCP) -> None:
     @mcp.tool(name="pipecorn_act", annotations=ACTE)
     def pipecorn_act(
-        op: Literal["update_lead_status", "delete_search", "create_list", "update_list",
-                    "create_persona", "update_persona", "delete_persona"],
+        op: Literal["create_search", "update_lead_status", "delete_search", "create_list",
+                    "update_list", "create_persona", "update_persona", "delete_persona"],
         search_id: Optional[str] = None,
         lead_ids: Optional[list[str]] = None,
         status: Optional[Literal["qualified", "disqualified"]] = None,
@@ -201,9 +228,31 @@ def register_act(mcp: FastMCP) -> None:
         included_locations: Optional[list[str]] = None,
         excluded_locations: Optional[list[str]] = None,
         company_size: Optional[list[str]] = None,
+        keyword: Optional[str] = None,
+        firstname: Optional[str] = None,
+        lastname: Optional[str] = None,
+        included_companies: Optional[list[str]] = None,
+        excluded_companies: Optional[list[str]] = None,
+        functions: Optional[list[str]] = None,
+        seniority_levels: Optional[list[str]] = None,
+        years_at_current_company: Optional[list[str]] = None,
+        years_in_current_position: Optional[list[str]] = None,
+        limit: Optional[int] = None,
     ) -> dict:
         """Pipecorn — change the searches, company lists and personas of YOUR Pipecorn account
         (your own key only). No credit.
+
+        op="create_search" — a people search by the full set of database filters. Each call
+          CREATES a search on YOUR Pipecorn account and draws on your plan's daily extraction
+          quota, one per person: `keyword`, `persona_id` (a persona's titles; not with
+          `job_titles`), `job_titles`, `excluded_job_titles`, `firstname`, `lastname`,
+          `included_locations` / `excluded_locations` ("country:fr"), `included_industries` /
+          `excluded_industries`, `included_companies` / `excluded_companies` (numeric LinkedIn
+          ids), `functions`, `seniority_levels`, `years_at_current_company` /
+          `years_in_current_position` ("1"-"8"), `company_size` — one at least. `limit`
+          default 25, at most 500 (refused above). Check the count first with
+          pipecorn(op='people_preview'), free. Answers `search_id`; read with
+          pipecorn(op='people_result').
 
         op="update_lead_status" — mark leads of a search `qualified` or `disqualified`:
           `search_id`, `lead_ids` (the `lead_id` pipecorn(op='people_result') returns, 1 to
@@ -221,8 +270,8 @@ def register_act(mcp: FastMCP) -> None:
           `included_locations` / `excluded_locations` (location ids), `company_size`
           ("Self-employed", "1-10", "11-50", "51-200", "201-500", "501-1000", "1001-5000",
           "5001-10000", "10001+"), `description`; `ai_expand_job_titles=True` adds title
-          variations, in `job_title_languages`. Its `uuid` feeds pipecorn(op='advanced_search',
-          persona_id=…).
+          variations, in `job_title_languages`. Its `uuid` feeds op='create_search'
+          (`persona_id`).
         op="update_persona" — `persona_id` and the fields to change: each REPLACES the current
           value (a list whole; [] empties an exclusion or a filter); the rest is kept.
         op="delete_persona" — delete a persona, for good: `persona_id`.
@@ -237,7 +286,12 @@ def register_act(mcp: FastMCP) -> None:
                  "included_industries": included_industries,
                  "excluded_industries": excluded_industries,
                  "included_locations": included_locations, "excluded_locations": excluded_locations,
-                 "company_size": company_size}
+                 "company_size": company_size, "keyword": keyword, "firstname": firstname,
+                 "lastname": lastname, "included_companies": included_companies,
+                 "excluded_companies": excluded_companies, "functions": functions,
+                 "seniority_levels": seniority_levels,
+                 "years_at_current_company": years_at_current_company,
+                 "years_in_current_position": years_in_current_position, "limit": limit}
         stray = sorted(k for k, v in given.items() if v is not None and k not in ACTS[op])
         if stray:
             raise _bad(f"op='{op}' does not take {', '.join(f'`{k}`' for k in stray)}. "

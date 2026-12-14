@@ -1,12 +1,15 @@
 """Les recherches, listes et personas du compte Pipecorn (`tools/pipecorn_account.py`).
 
 Ce fichier verrouille :
-- les lectures sur `pipecorn` (`searches`, `lists`, `personas`, `persona`, `advanced_search`), les
-  écritures sur `pipecorn_act` (ACTE) ;
-- la clé PROPRE de l'appelant, toujours : sur la clé partagée, refus AVANT tout envoi, même pour une
-  lecture (les objets sont ceux du compte derrière la clé) et même si l'instance ouvre d'autres ops ;
+- les lectures sur `pipecorn` (`searches`, `lists`, `personas`, `persona`), les écritures sur
+  `pipecorn_act` (ACTE), `create_search` compris : elle crée une recherche sur le compte et tire sur
+  le quota d'extraction du plan ;
+- la clé PROPRE de l'appelant, toujours : sur la clé partagée, CHAQUE op (lectures comprises) est
+  refusée AVANT que le client soit construit — aucun envoi —, même si l'instance ouvre d'autres ops ;
+  une clé posée au niveau de l'org est acceptée ;
 - aucun crédit : `quantity` 0 et `provider_credits` 0 tracés à chaque appel ;
-- `advanced_search` : webhook généré sur l'hôte de l'instance, limite par défaut bornée, relevé par
+- `create_search` : webhook généré sur l'hôte de l'instance, limite 25 par défaut, 500 au plus
+  (refus avant tout envoi au-delà), relevé par
   `people_result`, dont chaque piste porte son `lead_id` (ce que `update_lead_status` attend).
 
 Porte `exige_pin_oto_core` : les méthodes viennent de la bibliothèque des connecteurs. Valeurs factices.
@@ -57,30 +60,36 @@ def trace(monkeypatch):
 
 
 @pytest.fixture()
-def client(monkeypatch):
+def classe(monkeypatch):
+    """The client CLASS, patched: never constructed means nothing was sent."""
     monkeypatch.setattr("oto_mcp.pipecorn_receiver.url_de_reception",
                         lambda: "https://mcp.example/api/receivers/pipecorn/accounts/" + "a" * 43)
     with patch("oto.tools.pipecorn.PipecornClient") as cls:
-        c = cls.return_value
-        c.list_searches.return_value = {"searches": [{"id": SEARCH, "name": "x", "leads_count": 3}],
-                                        "pagination": {"page": 1, "per_page": 100, "total_count": 1,
-                                                       "has_more": False}}
-        c.list_lists.return_value = {"lists": [], "pagination": {"has_more": False}}
-        c.list_personas.return_value = {"personas": [{"uuid": PERSONA, "name": "VP"}]}
-        c.get_persona.return_value = {"uuid": PERSONA, "name": "VP"}
-        c.advanced_search.return_value = {"message": {"id": SEARCH, "expected_profiles_count": 40}}
-        c.update_search_lead_status.return_value = {"search_id": SEARCH, "updated": 1}
-        c.delete_search.return_value = {"message": "Search deleted successfully"}
-        c.create_list.return_value = {"id": SEARCH, "status": "NOT_STARTED"}
-        c.update_list.return_value = {"id": SEARCH, "status": "ONGOING"}
-        c.create_persona.return_value = {"uuid": PERSONA}
-        c.update_persona.return_value = {"uuid": PERSONA}
-        c.delete_persona.return_value = {"message": "Persona deleted successfully"}
-        c.get_search.return_value = {
-            "search": {"status": "finished", "results_ready": True},
-            "leads": [{"lead": {"id": LEAD, "first_name": "Jane", "email": "j@acme.example"},
-                       "company": {"name": "Acme"}}]}
-        yield c
+        yield cls
+
+
+@pytest.fixture()
+def client(classe):
+    c = classe.return_value
+    c.list_searches.return_value = {"searches": [{"id": SEARCH, "name": "x", "leads_count": 3}],
+                                    "pagination": {"page": 1, "per_page": 100, "total_count": 1,
+                                                   "has_more": False}}
+    c.list_lists.return_value = {"lists": [], "pagination": {"has_more": False}}
+    c.list_personas.return_value = {"personas": [{"uuid": PERSONA, "name": "VP"}]}
+    c.get_persona.return_value = {"uuid": PERSONA, "name": "VP"}
+    c.advanced_search.return_value = {"message": {"id": SEARCH, "expected_profiles_count": 40}}
+    c.update_search_lead_status.return_value = {"search_id": SEARCH, "updated": 1}
+    c.delete_search.return_value = {"message": "Search deleted successfully"}
+    c.create_list.return_value = {"id": SEARCH, "status": "NOT_STARTED"}
+    c.update_list.return_value = {"id": SEARCH, "status": "ONGOING"}
+    c.create_persona.return_value = {"uuid": PERSONA}
+    c.update_persona.return_value = {"uuid": PERSONA}
+    c.delete_persona.return_value = {"message": "Persona deleted successfully"}
+    c.get_search.return_value = {
+        "search": {"status": "finished", "results_ready": True},
+        "leads": [{"lead": {"id": LEAD, "first_name": "Jane", "email": "j@acme.example"},
+                   "company": {"name": "Acme"}}]}
+    yield c
 
 
 def _tools():
@@ -103,9 +112,10 @@ def _act(**kw):
 def test_les_ops_et_les_annotations():
     tools = _tools()
     reads = set(tools["pipecorn"].parameters["properties"]["op"]["enum"])
-    assert {"searches", "lists", "personas", "persona", "advanced_search"} <= reads
+    assert {"searches", "lists", "personas", "persona"} <= reads
+    assert "advanced_search" not in reads and "create_search" not in reads
     assert set(tools["pipecorn_act"].parameters["properties"]["op"]["enum"]) == {
-        "update_lead_status", "delete_search", "create_list", "update_list", "create_persona",
+        "create_search", "update_lead_status", "delete_search", "create_list", "update_list", "create_persona",
         "update_persona", "delete_persona"}
     assert tools["pipecorn_act"].annotations.destructive_hint is True
 
@@ -124,7 +134,7 @@ def test_les_lectures(key, trace, client, op, kw, method):
 
 
 def test_advanced_search_sur_la_base_avec_une_limite_bornee(key, trace, client):
-    out = _read(op="advanced_search", persona_id=PERSONA, included_locations=["country:fr"],
+    out = _act(op="create_search", persona_id=PERSONA, included_locations=["country:fr"],
                 firstname="Jane")
     assert out["search_id"] == SEARCH and out["expected_count"] == 40 and out["pipecorn_credits"] == 0
     kw = client.advanced_search.call_args.kwargs
@@ -163,16 +173,56 @@ def test_update_persona_envoie_une_liste_vide(key, trace, client):
     assert args == (PERSONA,) and kw["excluded_job_titles"] == [] and kw["name"] is None
 
 
-@pytest.mark.parametrize("call", [
-    lambda: _read(op="searches"),
-    lambda: _read(op="advanced_search", keyword="saas"),
-    lambda: _act(op="delete_persona", persona_id=PERSONA),
-])
-def test_la_cle_partagee_ne_sert_rien_ici(key, client, call):
+@pytest.mark.parametrize("limit", [0, 501, 2500, True])
+def test_advanced_search_au_dela_du_plafond_est_refusee_avant_tout_envoi(key, classe, limit):
+    with pytest.raises(McpError, match="1 to 500 people"):
+        _act(op="create_search", keyword="saas", limit=limit)
+    assert not classe.called
+
+
+def test_advanced_search_sans_filtre_est_refusee_avant_tout_envoi(key, classe):
+    with pytest.raises(McpError, match="one filter at least"):
+        _act(op="create_search", limit=10)
+    assert not classe.called
+
+
+#: Every new op, with COMPLETE valid arguments: the refusal seen is the key's, not a missing argument's.
+TOUTES = [
+    (_read, "searches", {}),
+    (_read, "lists", {}),
+    (_read, "personas", {}),
+    (_read, "persona", {"persona_id": PERSONA}),
+    (_act, "create_search", {"keyword": "saas", "limit": 10}),
+    (_act, "update_lead_status", {"search_id": SEARCH, "lead_ids": [LEAD], "status": "qualified"}),
+    (_act, "delete_search", {"search_id": SEARCH}),
+    (_act, "create_list", {"name": "T", "companies": [{"name": "Acme"}]}),
+    (_act, "update_list", {"list_id": SEARCH, "companies": [{"name": "Acme"}]}),
+    (_act, "create_persona", {"name": "VP", "job_titles": ["VP Sales"]}),
+    (_act, "update_persona", {"persona_id": PERSONA, "name": "VP"}),
+    (_act, "delete_persona", {"persona_id": PERSONA}),
+]
+
+
+@pytest.mark.parametrize("tool, op, kw", TOUTES, ids=[t[1] for t in TOUTES])
+def test_la_cle_partagee_est_refusee_avant_tout_envoi(key, classe, client, trace, tool, op, kw):
     key["mode"] = "platform"
     with pytest.raises(McpError, match="your own Pipecorn key"):
-        call()
+        tool(op=op, **kw)
+    assert not classe.called, "the client was built: something could have been sent"
     assert not client.method_calls
+    assert trace == {}
+
+
+@pytest.mark.parametrize("tool, op, kw", TOUTES, ids=[t[1] for t in TOUTES])
+def test_une_cle_posee_au_niveau_de_l_org_est_acceptee(key, classe, client, trace, tool, op, kw):
+    from oto_mcp.waterfall.ordre import _OWN_KEY
+
+    key["mode"] = "org"
+    assert "org" in _OWN_KEY
+    tool(op=op, **kw)
+    classe.assert_called_once_with(api_key="pc_test_fake")
+    assert client.method_calls
+    assert trace == {"quantity": 0, "provider_credits": 0}
 
 
 def test_un_argument_etranger_est_refuse_avant_tout(key, client):

@@ -258,7 +258,7 @@ def register(mcp: FastMCP) -> None:
     def pipecorn(
         op: Literal["enrich", "result", "person", "company", "stack", "jobs", "people",
                     "people_result", "people_preview", "companies", "companies_result",
-                    "companies_preview", "advanced_search", "searches", "lists", "personas",
+                    "companies_preview", "searches", "lists", "personas",
                     "persona", "credits", "account"] = "enrich",
         find: Optional[list[Literal["phone", "email", "personal_email"]]] = None,
         linkedin_url: Optional[str] = None,
@@ -301,9 +301,6 @@ def register(mcp: FastMCP) -> None:
         max_year_founded: Optional[int] = None,
         naf_codes: Optional[list[str]] = None,
         persona_id: Optional[str] = None,
-        excluded_companies: Optional[list[str]] = None,
-        years_at_current_company: Optional[list[str]] = None,
-        years_in_current_position: Optional[list[str]] = None,
         enriched: Optional[bool] = None,
         cursor: Optional[str] = None,
     ) -> dict:
@@ -355,7 +352,7 @@ def register(mcp: FastMCP) -> None:
         op="people_result" — `search_id`; `done: false` while it runs (reads are free).
           Done: `people` [{lead_id, full_name, title, linkedin_url, location, company…}],
           `pagination` (`page`, `per_page` ≤ 500); `full=True` each lead whole. Never
-          any email or phone. Also reads a search op="advanced_search" made.
+          any email or phone. Also reads a search pipecorn_act(op="create_search") made.
         op="people_preview" — how many match (`total_count`) and 25 of them, at once,
           free: the same filters, `included_companies` (numeric LinkedIn ids), `keyword`.
         op="companies" — the companies matching filters, from Pipecorn's companies
@@ -367,14 +364,6 @@ def register(mcp: FastMCP) -> None:
           (`done: false` while it imports; then `companies` [{name, website, domain,
           linkedin_url, industry, location, employees…}], whole). op="companies_preview":
           the count and 25 of them, at once, free.
-        op="advanced_search" — a people search by the full set of database filters, NO
-          credit, YOUR key only: `keyword`, `persona_id` (a persona's titles; not with
-          `job_titles`), `job_titles`, `excluded_job_titles`, `firstname`, `lastname`,
-          `included_locations` / `excluded_locations` ("country:fr"), `included_industries` /
-          `excluded_industries`, `included_companies` / `excluded_companies` (numeric
-          LinkedIn ids), `functions`, `seniority_levels`, `years_at_current_company` /
-          `years_in_current_position` ("1"-"8"), `company_size` — one at least. `limit`
-          default 25, at most 2500. Answers `search_id`; read with op="people_result".
         op="searches" / "lists" / "personas" — YOUR account's searches (`enriched=False`:
           all of them), company lists, personas; `page`, `per_page` (≤ 500), `cursor`
           (`pagination.next_cursor`). op="persona": one, by `persona_id`. Free. Change them
@@ -413,9 +402,6 @@ def register(mcp: FastMCP) -> None:
                  "min_headcount": min_headcount, "max_headcount": max_headcount,
                  "min_year_founded": min_year_founded, "max_year_founded": max_year_founded,
                  "naf_codes": naf_codes, "persona_id": persona_id,
-                 "excluded_companies": excluded_companies,
-                 "years_at_current_company": years_at_current_company,
-                 "years_in_current_position": years_in_current_position,
                  "enriched": enriched, "cursor": cursor}
         company = {"domain", "company_name", "company_linkedin_url", "timeout_s"}
         takes = {"enrich": {"find", "linkedin_url", "firstname", "lastname", "domain",
