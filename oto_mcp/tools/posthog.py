@@ -139,16 +139,19 @@ def _verify(fields: dict, config: dict | None = None,
     """
     from oto.tools.posthog.client import PostHogClient
     from ..auth import posthog as posthog_auth
-    if posthog_auth.is_oauth(fields) and not fields.get("api_key"):
-        # A "Connect with PostHog" row carries a refresh token, not a key: it is
-        # renewed and checked on the tools' own path (`_client`), never here.
-        raise RuntimeError("This PostHog connection is a sign-in (Connect with PostHog), "
-                           "not a pasted key: it is checked at the first PostHog call.")
     cfg = config or {}
+    cle = fields.get("api_key")
+    if posthog_auth.is_oauth(fields):
+        # A "Connect with PostHog" row: renewed on the very row tested (`instance`),
+        # then probed like a key — a dead sign-in fails here as it should.
+        if instance is None:
+            raise RuntimeError("A PostHog sign-in can only be tested once saved.")
+        cle = posthog_auth.access_token_for(tuple(instance), fields)
+        cfg = {**cfg, "host": fields.get("host"), "project_id": fields.get("project_id")}
     titulaire = egress.titulaire_d_instance(instance)
     _check_host(cfg.get("host"), titulaire=titulaire)
     client = egress_transport.pinned(
-        PostHogClient(fields["api_key"], host=cfg.get("host") or None,
+        PostHogClient(cle, host=cfg.get("host") or None,
                       project_id=cfg.get("project_id") or None),
         connector="posthog", field="host", titulaire=titulaire)
     client.current_user()

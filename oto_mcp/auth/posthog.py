@@ -19,7 +19,8 @@ the READ scopes the `posthog_*` tools use — PostHog caps every grant to that l
    front completes with its own token (`auth/flow.complete`);
 3. the code becomes a grant; the access token introspects ITSELF
    (`/oauth/introspect/`, allowed without the `introspection` scope) to learn the
-   projects the person consented to — exactly one pins `project_id`;
+   projects the person consented to — a narrowed consent pins `project_id`
+   (`projet_par_defaut`);
 4. the vault row is the connector's usual MEMBER `fields` row: `refresh_token` +
    `host` (the region's fixed address) + `project_id`, `meta.auth = "oauth"`. A
    pasted `phx_` key lives in the same row shape with `api_key` instead: the tools
@@ -257,9 +258,10 @@ def _token_request(region: str, data: dict) -> dict:
     return body
 
 
-def _projets_consentis(region: str, access_token: str) -> list[int]:
+def _projets_consentis(region: str, access_token: str) -> tuple[list[int], Optional[int]]:
     """The projects the person consented to — self-introspection of the access token
-    (`scoped_teams`; empty = not narrowed). Best effort: [] on any failure."""
+    (`scoped_teams`; empty = not narrowed) — and their current project
+    (`current_team_id`). Best effort: `([], None)` on any failure."""
     try:
         r = requests.post(f"{REGIONS[region]}/oauth/introspect/",
                           data={"token": access_token}, timeout=_TIMEOUT,
@@ -268,9 +270,23 @@ def _projets_consentis(region: str, access_token: str) -> list[int]:
                                    "Accept": "application/json"})
         body = r.json() if r.status_code == 200 else {}
     except (requests.RequestException, ValueError):
-        return []
-    equipes = body.get("scoped_teams") if isinstance(body, dict) else None
-    return [int(t) for t in equipes if isinstance(t, int)] if isinstance(equipes, list) else []
+        return [], None
+    if not isinstance(body, dict):
+        return [], None
+    equipes = body.get("scoped_teams")
+    courant = body.get("current_team_id")
+    return ([int(t) for t in equipes if isinstance(t, int)] if isinstance(equipes, list)
+            else [], courant if isinstance(courant, int) else None)
+
+
+def projet_par_defaut(projets: list[int], courant: Optional[int]) -> Optional[int]:
+    """The project to pin. A token narrowed to projects (`scoped_teams`) is refused on
+    any other one, and the lib's own default (the first project of the person's
+    organization) may be outside the consent: pin the current project when it was
+    consented, else the first consented. Not narrowed: pin nothing."""
+    if not projets:
+        return None
+    return courant if courant in projets else projets[0]
 
 
 # --- the vault ----------------------------------------------------------------
@@ -336,11 +352,11 @@ def exchange_and_persist(d: dict, code: str) -> dict:
         "client_id": d["cid"], "code_verifier": d["v"]})
     if not grant.get("refresh_token"):
         raise RuntimeError("PostHog did not issue a refresh token: nothing was saved.")
-    projets = _projets_consentis(region, grant["access_token"])
+    projets, courant = _projets_consentis(region, grant["access_token"])
     fields = {"refresh_token": grant["refresh_token"], "host": REGIONS[region],
               "client_id": d["cid"]}
-    if len(projets) == 1:
-        fields["project_id"] = str(projets[0])
+    if (projet := projet_par_defaut(projets, courant)) is not None:
+        fields["project_id"] = str(projet)
     meta = {"auth": "oauth", "region": region, "scopes": grant.get("scope") or "",
             "scoped_teams": projets, "connected_at": _iso(datetime.now(timezone.utc))}
     ligne = (credentials_store.MEMBER, credentials_store.member_id(org_id, sub), "")

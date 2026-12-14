@@ -208,8 +208,22 @@ def test_retour_echange_sans_secret_et_range_les_champs(env):
     assert len([a for a in env.serveur.appels if a[0].endswith("/token/")]) == 1
 
 
-def test_plusieurs_projets_consentis_ne_figent_rien(env):
-    env.serveur.intro = _Reponse(200, {"active": True, "scoped_teams": [1, 2]})
+def test_plusieurs_projets_consentis_figent_le_courant(env):
+    env.serveur.intro = _Reponse(200, {"active": True, "scoped_teams": [1, 2],
+                                       "current_team_id": 2})
+    _, q = _depart(env, "us")
+    assert _terminer({"code": "c", "state": q["state"]})[0] == "connected"
+    assert env.coffre.champs()["project_id"] == "2"
+
+
+def test_projet_par_defaut(env):
+    f = env.auth.projet_par_defaut
+    assert f([], 5) is None
+    assert f([3, 4], 9) == 3 and f([3, 4], 4) == 4
+
+
+def test_consentement_non_restreint_ne_fige_rien(env):
+    env.serveur.intro = _Reponse(200, {"active": True, "scoped_teams": []})
     _, q = _depart(env, "us")
     assert _terminer({"code": "c", "state": q["state"]})[0] == "connected"
     assert "project_id" not in env.coffre.champs()
@@ -313,3 +327,41 @@ def test_connexion_oauth_sert_le_jeton(env, monkeypatch):
     cls = _outil(monkeypatch, _CHAMPS)
     assert cls.call_args.args == ("pha_2",)
     assert cls.call_args.kwargs == {"host": "https://us.posthog.com", "project_id": "7"}
+
+
+def test_sonde_teste_une_connexion_oauth_sur_sa_ligne(env):
+    from oto_mcp.tools import posthog as tools
+
+    env.coffre.poser(_CHAMPS)
+    with patch("oto.tools.posthog.client.PostHogClient") as cls:
+        tools._verify(dict(_CHAMPS), {"host": "https://us.posthog.com"}, instance=LIGNE)
+    assert cls.call_args.args == ("pha_2",)
+    assert cls.call_args.kwargs["project_id"] == "7"
+
+
+def test_sonde_cle_collee_inchangee(env):
+    from oto_mcp.tools import posthog as tools
+
+    with patch("oto.tools.posthog.client.PostHogClient") as cls:
+        tools._verify({"api_key": "phx_k"}, {"host": "https://eu.posthog.com"})
+    assert cls.call_args.args == ("phx_k",)
+    assert not env.serveur.appels
+
+
+def test_le_catalogue_sert_le_geste_alternatif():
+    from oto_mcp import providers
+
+    carte = next(c for c in providers.public_catalog() if c["name"] == CONNECTEUR)
+    assert carte["connect"]["alternative"] is True
+    assert carte["connect"]["label"] == "Connect with PostHog"
+    autres = [c["connect"] for c in providers.public_catalog()
+              if c["connect"] and c["name"] != CONNECTEUR]
+    assert autres and not any(c["alternative"] for c in autres)
+
+
+def test_la_query_du_retour_est_masquee_au_journal_d_acces():
+    from oto_mcp import journal_secrets
+
+    ligne = journal_secrets.chemin_pour_journal_acces(
+        "/api/posthog/oauth/callback?code=c-secret&state=s-secret")
+    assert "c-secret" not in ligne and "s-secret" not in ligne
