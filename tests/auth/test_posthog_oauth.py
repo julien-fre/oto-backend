@@ -158,6 +158,7 @@ def test_flux_declare_pret_sans_reglage_et_alternatif(env):
     assert d["alternative"] is True
     assert [o["value"] for o in d["params"][0]["options"]] == ["us", "eu"]
     assert connector_flow.app_ready(CONNECTEUR, SUB) is True
+    assert connector_flow.readiness(CONNECTEUR, SUB)[1] == ["member"]
     assert connector_flow.callback_url(CONNECTEUR) == _RETOUR
 
 

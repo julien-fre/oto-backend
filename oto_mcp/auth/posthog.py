@@ -218,8 +218,10 @@ connector_flow.declare(
         help="where your PostHog account lives: us.posthog.com or eu.posthog.com"),),
     label="Connect with PostHog",
     callback_path=CALLBACK_PATH,
-    # Public client with a metadata document: nothing for an operator to set.
+    # Public client with a metadata document: nothing for an operator to set. The
+    # sign-in is the PERSON's (member row): the Org/Team tabs keep the pasted key.
     app_ready=lambda sub: True,
+    app_ready_scopes=lambda sub: ["member"],
     # The pasted personal key stays a complete credential on its own.
     alternative=True,
 )
