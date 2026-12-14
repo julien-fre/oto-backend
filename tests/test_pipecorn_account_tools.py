@@ -176,13 +176,13 @@ def test_update_persona_envoie_une_liste_vide(key, trace, client):
 @pytest.mark.parametrize("limit", [0, 501, 2500, True])
 def test_advanced_search_au_dela_du_plafond_est_refusee_avant_tout_envoi(key, classe, limit):
     with pytest.raises(McpError, match="1 to 500 people"):
-        _act(op="create_search", keyword="saas", limit=limit)
+        _act(op="create_search", keyword="saas", max_people=limit)
     assert not classe.called
 
 
 def test_advanced_search_sans_filtre_est_refusee_avant_tout_envoi(key, classe):
     with pytest.raises(McpError, match="one filter at least"):
-        _act(op="create_search", limit=10)
+        _act(op="create_search", max_people=10)
     assert not classe.called
 
 
@@ -192,7 +192,7 @@ TOUTES = [
     (_read, "lists", {}),
     (_read, "personas", {}),
     (_read, "persona", {"persona_id": PERSONA}),
-    (_act, "create_search", {"keyword": "saas", "limit": 10}),
+    (_act, "create_search", {"keyword": "saas", "max_people": 10}),
     (_act, "update_lead_status", {"search_id": SEARCH, "lead_ids": [LEAD], "status": "qualified"}),
     (_act, "delete_search", {"search_id": SEARCH}),
     (_act, "create_list", {"name": "T", "companies": [{"name": "Acme"}]}),

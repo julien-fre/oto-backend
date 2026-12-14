@@ -14,8 +14,8 @@ Pipecorn's advanced search).
 Pipecorn account and draws one unit of the plan's daily profile-extraction quota per person
 (docs.pipecorn.com, "Credits vs limits": "search leads by filters" is named there). A read
 replayed by a recipe would create a new search each time, uncounted: on `pipecorn_act` it is
-declared (`tools/effets.py`) and its `limit` is capped (`ADVANCED_LIMIT_MAX`), refused above
-before anything is sent.
+declared (`tools/effets.py`) and its `max_people` (Pipecorn's `limit`) is capped
+(`ADVANCED_LIMIT_MAX`), refused above before anything is sent.
 
 **The caller's own key, always.** A search, a list or a persona belongs to the ACCOUNT behind the
 key: on the shared key an index would list every org's, and a delete would remove another org's.
@@ -62,7 +62,7 @@ PERSONA = ("name", "description", "job_titles", "excluded_job_titles", "ai_expan
            "job_title_languages", "included_industries", "excluded_industries", "included_locations",
            "excluded_locations", "company_size")
 #: The ops of `pipecorn_act`, and the arguments each takes (beyond `op`).
-ACTS = {"create_search": {*ADVANCED, "limit"},
+ACTS = {"create_search": {*ADVANCED, "max_people"},
         "update_lead_status": {"search_id", "lead_ids", "status", "reason"},
         "delete_search": {"search_id"},
         "create_list": {"name", "companies"},
@@ -70,7 +70,7 @@ ACTS = {"create_search": {*ADVANCED, "limit"},
         "create_persona": set(PERSONA),
         "update_persona": {"persona_id", *PERSONA},
         "delete_persona": {"persona_id"}}
-#: How many people `create_search` extracts when `limit` is not given (Pipecorn's own default is
+#: How many people `create_search` extracts when `max_people` is not given (Pipecorn's own default is
 #: the whole estimated size, up to 2500 — the plan's extraction limit drained by one call).
 DEFAULT_LIMIT = 25
 #: The most people one `create_search` extracts: a hard cap, refused above before anything is
@@ -140,13 +140,13 @@ def read(op: str, given: dict) -> dict:
 
 
 def _advanced_limit(given: dict) -> int:
-    """The `limit` of a `create_search`, or a refusal before anything is sent."""
+    """The `max_people` of a `create_search`, or a refusal before anything is sent."""
     if not any(given.get(k) not in (None, "", []) for k in ADVANCED):
         raise _bad("op='create_search' needs one filter at least (`keyword`, `persona_id`, "
                    "`job_titles`…). Nothing was done.")
-    wanted = DEFAULT_LIMIT if given.get("limit") is None else given["limit"]
+    wanted = DEFAULT_LIMIT if given.get("max_people") is None else given["max_people"]
     if isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= ADVANCED_LIMIT_MAX:
-        raise _bad(f"op='create_search' extracts 1 to {ADVANCED_LIMIT_MAX} people (`limit`); got "
+        raise _bad(f"op='create_search' extracts 1 to {ADVANCED_LIMIT_MAX} people (`max_people`); got "
                    f"{wanted!r}. Each person draws on your plan's daily extraction quota. "
                    "Nothing was done.")
     return wanted
@@ -237,7 +237,7 @@ def register_act(mcp: FastMCP) -> None:
         seniority_levels: Optional[list[str]] = None,
         years_at_current_company: Optional[list[str]] = None,
         years_in_current_position: Optional[list[str]] = None,
-        limit: Optional[int] = None,
+        max_people: Optional[int] = None,
     ) -> dict:
         """Pipecorn — change the searches, company lists and personas of YOUR Pipecorn account
         (your own key only). No credit.
@@ -249,8 +249,8 @@ def register_act(mcp: FastMCP) -> None:
           `included_locations` / `excluded_locations` ("country:fr"), `included_industries` /
           `excluded_industries`, `included_companies` / `excluded_companies` (numeric LinkedIn
           ids), `functions`, `seniority_levels`, `years_at_current_company` /
-          `years_in_current_position` ("1"-"8"), `company_size` — one at least. `limit`
-          default 25, at most 500 (refused above). Check the count first with
+          `years_in_current_position` ("1"-"8"), `company_size` — one at least. `max_people`
+          (Pipecorn's `limit`): default 25, at most 500 (refused above). Check the count first with
           pipecorn(op='people_preview'), free. Answers `search_id`; read with
           pipecorn(op='people_result').
 
@@ -291,7 +291,7 @@ def register_act(mcp: FastMCP) -> None:
                  "excluded_companies": excluded_companies, "functions": functions,
                  "seniority_levels": seniority_levels,
                  "years_at_current_company": years_at_current_company,
-                 "years_in_current_position": years_in_current_position, "limit": limit}
+                 "years_in_current_position": years_in_current_position, "max_people": max_people}
         stray = sorted(k for k, v in given.items() if v is not None and k not in ACTS[op])
         if stray:
             raise _bad(f"op='{op}' does not take {', '.join(f'`{k}`' for k in stray)}. "
