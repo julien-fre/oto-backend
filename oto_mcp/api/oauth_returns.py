@@ -36,7 +36,7 @@ async def custom_api_client_document(request: Request) -> Response:
     """Our Client ID Metadata Document, for the MCP servers a Custom API signs in to
     (`auth/mcp_discovery.py`): public, no secret — its URL IS the client id."""
     from starlette.responses import JSONResponse
-    from ..auth import mcp_discovery, posthog
+    from ..auth import mcp_discovery
     return JSONResponse(mcp_discovery.client_document(),
                         headers={"Cache-Control": "public, max-age=300"})
 
