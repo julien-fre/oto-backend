@@ -1482,4 +1482,5 @@ ownership.register_kind(APP_RTYPE, ownership.ResourceKind(
     owner_getter=_proprietaire,
     reparent=_reparenter,
     context_org=_org_de_rangement,
+    org_admin_governs_personal=True,
 ))
