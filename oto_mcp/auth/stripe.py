@@ -20,12 +20,17 @@ sending `Stripe-Account` with it would ask for a Connect sub-account of THAT acc
 
 **The app is the instance's** (docs.stripe.com/stripe-apps/api-authentication/oauth):
 its `client_id` (`ca_…`, the app's OAuth client) at PLATFORM scope of
-`connector_settings`, and the app developer account's **live secret key** (or a restricted
+`connector_settings`, and the app developer account's **secret key** (or a restricted
 key with Write on "Connect OAuth") as `client_secret` in the vault, encrypted
 (`auth/app_instance`). Stripe authenticates the token endpoint with THAT key (HTTP
 Basic), not with a client secret. Missing, "Connect" is not offered (`app_ready`) and a
-start refuses `503 oauth_misconfigured` naming what is missing. Live mode only: a
-test-mode install needs the matching test key (not wired).
+start refuses `503 oauth_misconfigured` naming what is missing.
+
+**Mode = the key's.** An instance runs ONE mode, read from its key (`key_mode`):
+`sk_test_`/`rk_test_` = test (a preprod set up with the app's TEST `client_id` and the
+External test link), anything else = live. The grant's `livemode` must match it — a
+test install is refused on a live instance and vice versa — and the state carries the
+mode of its start, so a key swapped during the consent is refused too.
 
 **Renewal** (the `hubspot`/`jefacture` pattern). Access tokens live 1 h; refresh tokens
 1 year and ROTATE on every use (the previous one dies at once). Renewal therefore runs
@@ -45,7 +50,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator, Optional
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 import requests
 
@@ -66,8 +71,8 @@ _TIMEOUT = 20
 #: Stripe's token answer carries no `expires_in`: access tokens live one hour (docs).
 ACCESS_TTL_S = 3600
 
-#: `client_id` is public, `client_secret` (the app developer account's live secret key)
-#: is a vault secret.
+#: `client_id` is public, `client_secret` (the app developer account's secret key, live
+#: or test: it sets the instance's mode, `key_mode`) is a vault secret.
 _SETTINGS = ("client_id", "client_secret")
 #: Optional, public: the install link to use instead of `AUTHORIZE_URL` — the public
 #: link only works once the app is PUBLISHED; before that, the "External test" link of
@@ -115,6 +120,14 @@ def app() -> tuple[str, str]:
     return poses["client_id"], poses["client_secret"]
 
 
+_TEST_PREFIXES = ("sk_test_", "rk_test_")
+
+
+def key_mode(secret_key: str) -> str:
+    """`"test"` for a test-mode key (`sk_test_…`/`rk_test_…`), else `"live"`."""
+    return "test" if (secret_key or "").strip().startswith(_TEST_PREFIXES) else "live"
+
+
 def app_ready_scopes(sub: str) -> list[str]:
     """The levels "Connect with Stripe" is offered on: all, once the app is set."""
     del sub
@@ -134,12 +147,12 @@ def app_ready(sub: str) -> bool:
 # --- the signed state --------------------------------------------------------
 
 def make_state(sub: str, org_id: int, scope: str, group_id: Optional[int] = None,
-               return_app: str = "") -> str:
+               return_app: str = "", mode: str = "live") -> str:
     """Bound to the `stripe` audience and single-use (`jti`): the return WRITES a
     credential, a replayed state must not write it twice. `mode` = the link type
     (Stripe asks for it in the state: the code is exchanged with that mode's key)."""
     payload = {"sub": sub, "org": org_id, "scope": scope, "app": return_app,
-               "mode": "live", "jti": oauth_flow.new_jti()}
+               "mode": mode, "jti": oauth_flow.new_jti()}
     if group_id is not None:
         payload["group"] = group_id
     return oauth_flow.sign_state(AUD, payload)
@@ -152,7 +165,7 @@ def read_state(state: Optional[str]) -> Optional[dict]:
     if (not isinstance(data.get("sub"), str) or not isinstance(data.get("org"), int)
             or data.get("scope") not in ("member", "org", "group")
             or not isinstance(data.get("jti"), str) or not data["jti"]
-            or data.get("mode") != "live"):
+            or data.get("mode") not in ("live", "test")):
         return None
     if data["scope"] == "group" and not isinstance(data.get("group"), int):
         return None
@@ -212,15 +225,26 @@ def build_auth_url(sub: str, scope: str = "member", return_app: str = "") -> str
         raise PermissionError(
             f"Only {who} can connect Stripe on behalf of the whole "
             f"{'org' if scope == 'org' else 'team'}.")
-    client_id, _ = app()
-    base = authorize_url()
+    client_id, secret_key = app()
     params = {
         "client_id": client_id,
         "redirect_uri": oauth_flow.redirect_uri(CALLBACK_PATH),
         "state": make_state(sub, org_id, scope, group_id,
-                            oauth_flow.resolve_return_app(return_app)),
+                            oauth_flow.resolve_return_app(return_app),
+                            key_mode(secret_key)),
     }
-    return f"{base}{'&' if '?' in base else '?'}{urlencode(params)}"
+    return _with_params(authorize_url(), params)
+
+
+def _with_params(base: str, params: dict) -> str:
+    """`base` (e.g. the External test link `…/oauth/v2/chnlink_…/authorize?client_id=…
+    &redirect_uri=…`) with OUR `params`: its path and other parameters kept, any
+    `client_id` / `redirect_uri` / `state` already in it replaced."""
+    parts = urlsplit(base)
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k not in params]
+    return urlunsplit(parts._replace(query=urlencode(kept + list(params.items())),
+                                     fragment=""))
 
 
 def _start_flow(ctx, values: dict) -> "connector_flow.FlowStart":
@@ -274,11 +298,16 @@ def _body(r: requests.Response) -> dict:
     return body if isinstance(body, dict) else {}
 
 
-def exchange_code(code: str) -> dict:
+def exchange_code(code: str, mode: Optional[str] = None) -> dict:
     """The code (5 min, single use) → `{access_token, refresh_token, stripe_user_id,
     livemode, scope}`. A refusal by Stripe stays `OAuthExchangeRefused`: the callback
-    tells it apart from a fault of ours."""
+    tells it apart from a fault of ours. `mode` (the state's): the instance's key must
+    still be of that mode, else nothing is exchanged."""
     _, secret_key = app()
+    if mode is not None and key_mode(secret_key) != mode:
+        raise StripeOAuthError(
+            f"The instance's Stripe key changed mode during the connection (started in "
+            f"{mode} mode): nothing was saved, restart the connection.")
     r = _post({"grant_type": "authorization_code", "code": code}, secret_key)
     body = _body(r)
     if r.status_code >= 400 or "error" in body or not body.get("access_token"):
@@ -337,19 +366,22 @@ def _iso_now() -> str:
 
 
 def persist(sub: str, org_id: int, scope: str, group_id: Optional[int],
-            tokens: dict) -> dict:
-    """Writes the grant at the requested level. Returns what a log may say — never a
-    token."""
+            tokens: dict, mode: str = "live") -> dict:
+    """Writes the grant at the requested level, if its `livemode` matches the
+    instance's `mode`. Returns what a log may say — never a token."""
     refresh_tok = tokens.get("refresh_token")
     account = tokens.get("stripe_user_id")
     if not refresh_tok or not account:
         raise StripeOAuthError("Stripe did not return a refresh token and an account: "
                                "nothing was saved, restart the connection.")
-    if tokens.get("livemode") is False:
-        raise StripeOAuthError("Stripe connected a TEST-mode install: only live mode is "
-                               "supported here — nothing was saved.")
-    meta = {"auth": AUTH_OAUTH, "stripe_user_id": account,
-            "livemode": bool(tokens.get("livemode", True)),
+    livemode = tokens.get("livemode")
+    if not isinstance(livemode, bool) or livemode != (mode == "live"):
+        got = ("a TEST-mode" if livemode is False else "a LIVE-mode" if livemode is True
+               else "an install of unknown mode")
+        raise StripeOAuthError(
+            f"Stripe connected {got} install, but this instance's Stripe app runs in "
+            f"{mode} mode — nothing was saved.")
+    meta = {"auth": AUTH_OAUTH, "stripe_user_id": account, "livemode": livemode,
             "scope": tokens.get("scope") or "", "installed_by": sub,
             "connected_at": _iso_now()}
     entity_type, entity_id = credentials_store.entity_for_scope(
@@ -482,7 +514,8 @@ def _finish_return(d: dict, code: str) -> dict:
     if not can_write(sub, org_id, scope, group_id):
         oauth_flow.not_allowed("You no longer have the right to connect Stripe at this "
                                "level.")
-    result = persist(sub, org_id, scope, group_id, exchange_code(code))
+    mode = d.get("mode") or "live"
+    result = persist(sub, org_id, scope, group_id, exchange_code(code, mode), mode)
     logger.info("stripe: account connected (scope=%s, org=%s)", scope, org_id)
     return {"account": None, "scope": result["scope"]}
 

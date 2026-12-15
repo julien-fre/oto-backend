@@ -227,6 +227,50 @@ def test_une_installation_en_mode_test_n_est_pas_rangee(env):
     assert issue != "connected" and not env.coffre.lignes
 
 
+def _cle_de_test(monkeypatch):
+    _reglages(monkeypatch, client_id="ca_test", client_secret="rk_test_instance")
+
+
+def test_avec_une_cle_de_test_l_installation_de_test_est_rangee(env, monkeypatch):
+    _cle_de_test(monkeypatch)
+    url = urlparse(env.st.build_auth_url(SUB, "member"))
+    state = parse_qs(url.query)["state"][0]
+    assert env.st.read_state(state)["mode"] == "test"
+    env.reponses.append(_grant(livemode=False))
+    issue, _ = _callback({"code": "c", "state": state})
+    assert issue == "connected"
+    assert env.appels[0][1] == "rk_test_instance"   # exchanged with the TEST key
+    assert env.coffre.lignes[("member", MEMBRE, "")]["meta"]["livemode"] is False
+
+
+def test_avec_une_cle_de_test_une_installation_live_est_refusee(env, monkeypatch):
+    _cle_de_test(monkeypatch)
+    env.reponses.append(_grant(livemode=True))
+    state = env.st.make_state(SUB, ORG, "member", mode="test")
+    issue, _ = _callback({"code": "c", "state": state})
+    assert issue != "connected" and not env.coffre.lignes
+
+
+def test_une_installation_sans_livemode_n_est_pas_rangee(env):
+    env.reponses.append(_Reponse(200, {"access_token": "at", "refresh_token": "rt",
+                                       "stripe_user_id": "acct_1"}))
+    issue, _ = _callback({"code": "c", "state": env.st.make_state(SUB, ORG, "member")})
+    assert issue != "connected" and not env.coffre.lignes
+
+
+def test_une_cle_changee_de_mode_pendant_le_consentement_n_echange_rien(env, monkeypatch):
+    state = env.st.make_state(SUB, ORG, "member", mode="live")
+    _cle_de_test(monkeypatch)
+    issue, _ = _callback({"code": "c", "state": state})
+    assert issue != "connected" and not env.coffre.lignes and not env.appels
+
+
+def test_le_mode_se_lit_sur_la_cle(env):
+    for cle, mode in (("sk_test_x", "test"), ("rk_test_x", "test"), ("sk_live_x", "live"),
+                      ("rk_live_x", "live")):
+        assert env.st.key_mode(cle) == mode
+
+
 # ── Renewal ─────────────────────────────────────────────────────────────────
 
 def _rc(rt="rt-1"):
@@ -430,6 +474,21 @@ def test_le_lien_d_installation_peut_etre_remplace_par_un_lien_stripe(env, monke
     url = urlparse(env.st.build_auth_url(SUB, "member"))
     assert url.path == "/oauth/v2/test-link/authorize"
     assert parse_qs(url.query)["client_id"] == ["ca_test"]
+
+
+def test_le_lien_external_test_garde_son_chemin_et_prend_nos_parametres(env, monkeypatch):
+    lien = ("https://marketplace.stripe.com/oauth/v2/chnlink_61VwI73OtZZijLtIw413ChDK7U9Mu1A8"
+            "/authorize?client_id=ca_autre&redirect_uri=https%3A%2F%2Failleurs.test%2Fcb"
+            "&state=vieux")
+    _reglages(monkeypatch, client_id="ca_VoJJ52q7", client_secret="sk_test_instance",
+              authorize_url=lien)
+    url = urlparse(env.st.build_auth_url(SUB, "member"))
+    q = parse_qs(url.query)
+    assert url.netloc == "marketplace.stripe.com"
+    assert url.path == "/oauth/v2/chnlink_61VwI73OtZZijLtIw413ChDK7U9Mu1A8/authorize"
+    assert q["client_id"] == ["ca_VoJJ52q7"]
+    assert q["redirect_uri"] == ["https://mcp.exemple.test/api/stripe/oauth/callback"]
+    assert len(q["state"]) == 1 and env.st.read_state(q["state"][0])["mode"] == "test"
 
 
 def test_un_lien_d_installation_hors_stripe_est_refuse(env, monkeypatch):
