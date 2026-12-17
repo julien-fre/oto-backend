@@ -1550,6 +1550,8 @@ PAS_UN_LOT: dict[str, str] = {
     # the conflict columns of an upsert, the conditions of a filter
     "supabase_act": "on_conflict where",
     "affinity_entity": "fields",
+    # the columns a public form shows, not rows written
+    "data_form": "fields",
     "affinity_list_entry": "fields",
     "affinity_note": "person_ids company_ids opportunity_ids",
     "ahrefs_batch_analysis": "targets select order_by",

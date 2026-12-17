@@ -29,6 +29,8 @@ from . import formulaires as fm
 from .errors import (BusinessKeyExists, BusinessKeyRequired, DatastoreNotFound,
                      DatastoreReadOnly, RowNotFound)
 
+from ..journal_erreurs import type_de
+
 logger = logging.getLogger(__name__)
 
 INTROUVABLE = "This form link is not valid."
@@ -143,7 +145,7 @@ def _ecrire(form_id: int, org_id: int, ns_id: int, row_id: Optional[str],
         # Le format déclaré a refusé (type, motif, borne) : le message du store est
         # écrit pour un agent et peut citer d'autres colonnes — on ne le sert pas.
         logger.info("formulaire %s : réponse refusée par le schéma (%s)", form_id,
-                    str(e)[:300])
+                    type_de(e))
         raise fm.FormRefus(400, "invalid_fields",
                            "Some answers are not in the expected format.") from None
     return str((out or {}).get("_id") or row_id or "")
@@ -159,9 +161,16 @@ def _prevenir(lien: dict, row_id: str) -> None:
             logger.warning("formulaire %s : agent %s introuvable ou pas un webhook",
                            lien["id"], lien["trigger_id"])
             return
+        corps = {"event": "form.submitted", "form_id": int(lien["id"]),
+                 "datastore": int(lien["ns_id"]), "row_id": row_id}
+        # La référence est écrite PAR NOUS (des numéros, aucune réponse) : elle est
+        # jointe quel que soit le `payload_mode` de l'agent — en `ignore`, il ne
+        # saurait pas quelle ligne lire.
+        entree = runner_hook.instruction_augmentee(t.get("input") or "", corps,
+                                                   runner_hook.INLINE, None,
+                                                   trigger_id=int(t["id"]))
         runner_hook.enfiler(t, f"form:{lien['id']}:{row_id}"[:200], "form",
-                            corps={"event": "form.submitted", "form_id": int(lien["id"]),
-                                   "datastore": int(lien["ns_id"]), "row_id": row_id})
+                            corps=corps, entree=entree)
     except Exception as e:  # noqa: BLE001 — journalisé ; la ligne est écrite
         logger.warning("formulaire %s : agent %s non prévenu (%s)", lien["id"],
                        lien.get("trigger_id"), type(e).__name__)

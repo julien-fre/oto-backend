@@ -316,14 +316,14 @@ def test_l_agent_webhook_est_enfile_avec_une_reference_seulement(banc):
 
 
 def test_un_formulaire_ou_un_lien_expire_est_ferme(banc):
-    from oto_mcp.db._conn import _connect
+    import psycopg
+    from oto_mcp.db import _conn
     client, org = banc
     ns_id = _tableau(org)
     f = _creer(client, org, ns_id)
     jeton = _jeton(f["public_url"])
-    with _connect() as conn:
-        conn.execute("UPDATE datastore_forms SET expires_at = NOW() - interval '1 minute' "
-                     "WHERE id = %s", (f["id"],))
+    r = _op(client, org, op="update", form=f["id"], expires_at="2020-01-01T00:00:00Z")
+    assert r.status_code == 200, r.text
     assert client.get(f"/f/{jeton}").status_code == 410
     assert client.post(f"/f/{jeton}", json={"nom": "x"}).json()["error"] == "form_closed"
 
@@ -331,7 +331,7 @@ def test_un_formulaire_ou_un_lien_expire_est_ferme(banc):
     rid = client.post(f"/api/datastores/{ns_id}/rows", headers=_h(org),
                       json={"nom": "D"}).json()["_id"]
     lien = _op(client, org, op="link", form=f2["id"], row_id=rid).json()["link"]
-    with _connect() as conn:
+    with psycopg.connect(_conn._database_url(), autocommit=True) as conn:
         conn.execute("UPDATE datastore_form_links SET expires_at = NOW() - interval '1 minute' "
                      "WHERE id = %s", (lien["id"],))
     assert client.get(f"/f/{_jeton(lien['url'])}").status_code == 410
