@@ -18,7 +18,6 @@ L'ordre est le contrat, et chaque étape a une raison :
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 from typing import Any, Optional
 
 from .. import geste
@@ -36,15 +35,6 @@ logger = logging.getLogger(__name__)
 INTROUVABLE = "This form link is not valid."
 
 
-def _passe(v) -> bool:
-    if v is None:
-        return False
-    if isinstance(v, datetime):
-        v = v if v.tzinfo else v.replace(tzinfo=timezone.utc)
-        return v <= datetime.now(timezone.utc)
-    return False
-
-
 def _resoudre(jeton: str) -> dict:
     """Le lien et son formulaire, ouverts — ou `FormRefus`."""
     if not jeton or len(jeton) > 200:
@@ -52,8 +42,8 @@ def _resoudre(jeton: str) -> dict:
     lien = dbf.par_empreinte(jetons_de_lien.empreinte(jeton))
     if lien is None or lien.get("revoked_at") is not None:
         raise fm.FormRefus(404, "form_not_found", INTROUVABLE)
-    if lien.get("closed_at") is not None or _passe(lien.get("expires_at")) \
-            or _passe(lien.get("link_expires_at")):
+    if lien.get("closed_at") is not None or lien.get("form_expired") \
+            or lien.get("link_expired"):
         raise fm.FormRefus(410, "form_closed", "This form is closed.")
     if lien.get("single_use") and lien.get("used_at") is not None:
         raise fm.FormRefus(410, "link_used", "This link has already been used.")

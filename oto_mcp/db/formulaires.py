@@ -151,7 +151,12 @@ def par_empreinte(token_hash: str) -> Optional[dict]:
             "SELECT l.id AS link_id, l.row_id, l.single_use, l.expires_at AS link_expires_at, "
             "l.used_at, l.revoked_at, f.id, f.org_id, f.ns_id, f.title, f.intro, f.fields, "
             "f.hidden, f.success_message, f.trigger_id, f.daily_cap, f.expires_at, "
-            "f.closed_at, f.created_by FROM datastore_form_links l "
+            "f.closed_at, f.created_by, "
+            # Échu, jugé par la BASE : les dates sortent du pool en texte nu
+            # (`_conn._str_dict_row`), une comparaison en Python se tromperait.
+            "(f.expires_at IS NOT NULL AND f.expires_at <= now()) AS form_expired, "
+            "(l.expires_at IS NOT NULL AND l.expires_at <= now()) AS link_expired "
+            "FROM datastore_form_links l "
             "JOIN datastore_forms f ON f.id = l.form_id WHERE l.token_hash = %s",
             (token_hash,)).fetchone()
         return dict(r) if r else None
