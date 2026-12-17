@@ -848,6 +848,8 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   grâce** (`APP_ROW_FILES_GRACE_JOURS`). Supprimer une ligne ne retire donc rien sur le
   coup ; une fusion de doublons qui supprime la ligne perdante laisse ses fichiers
   orphelins, purgés de même (ils ne suivent pas la ligne gardée).
+  Un `_id` de ligne est un uuid7 tiré par le serveur (`datastore/outils._new_id`) :
+  aucune ligne neuve n'hérite des fichiers d'une ligne supprimée.
 - **Hors phase 1** : un agent ne lit ni ne joint encore ces fichiers (`read_file`,
   `put_file`, `start_agent.files` restent ceux du lecteur) ; l'export de périmètre les
   classe avec leur tableau (`app_row_files.s3_key`), mais la purge de tenant ne retire par

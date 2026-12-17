@@ -1122,7 +1122,7 @@ def _roles(sub: str, row: dict, inp: AppInput) -> dict:
                 # la lecture de `vivants`, et rien ne s'écrit alors.
                 _require(db.apps.grant_through_app(
                     int(row["id"]), int(ns), inp.principal_type, str(inp.principal_id),
-                    "write" if (t.get("set") or t.get("add")) else "read", sub),
+                    "write" if (t.get("set") or t.get("add") or t.get("files")) else "read", sub),
                     "not_shared", "This app isn't shared with them: share it first.", 404)
     if inp.op == "set_role":
         # Changer le rôle de qui tient des tableaux PAR L'APP, c'est changer ce qu'il en
