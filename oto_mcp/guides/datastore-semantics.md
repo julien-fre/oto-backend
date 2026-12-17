@@ -724,3 +724,26 @@ data_write(datastore=…, id=…, via="apollo_match_person", row={"email": "…"
 - `via` counts only for a tool that SUCCEEDED in the same run (`run_start`, then `_run_id=` on every call). Otherwise the write still happens, unattributed, and the reply says why (`via_dropped`). It never blocks a write.
 - Never a platform tool (`data_*`, `oto_*`, `run_*`). Omit it when you established the value yourself.
 - Without `via`, the cell counts as "other".
+
+## 11. Collect answers from people WITHOUT an account: `data_form`
+
+To have clients, prospects or candidates fill a table themselves (questionnaire, onboarding
+form, document checklist), create a **public form** rather than wiring Tally or Typeform to
+a webhook agent:
+
+1. Declare the columns first (§4 sexies bis). A form fills only **declared top-level
+   columns** of type text, number, date, datetime, bool, url, email, phone or enum (choices
+   = the column's `options`). Never readonly or formula columns, never layers.
+2. `data_form op=create datastore=<number> title=… fields=["name", {"key": "email",
+   "required": true}] hidden={"source": "website"}` → `public_url`. Each answer is a
+   **new row**. The table must belong to the **org** and you must govern it.
+3. For a questionnaire about ONE existing record: `data_form op=link form=<id>
+   row_id=<_id>` → a URL that fills **only that row**, once (`single_use`), for 30 days
+   (`expires_in_days`). It is shown once: write it into the row or send it right away.
+4. To react to answers, pass `trigger_id=<webhook agent>`: it starts with
+   `{form_id, datastore, row_id}` (a reference, never the answers — read the row).
+   `daily_cap` (default 200/day) bounds answers, and so the agent runs.
+
+The form writes nothing but its own fields and `hidden` values; row history credits
+`service:form:<id>`. `op=close` / `op=reopen`, `op=revoke_link`, `op=list`, `op=get`.
+No file upload, signature or booking: keep SignWell/Yousign and cal.com for those.

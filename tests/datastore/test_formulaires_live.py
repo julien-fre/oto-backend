@@ -1,0 +1,268 @@
+"""Les formulaires publics par les VRAIES routes sur une VRAIE base.
+
+1. gérer (`POST /api/me/forms`, l'outil `data_form`) : il faut GOUVERNER un tableau de
+   l'ORG ; le lien public naît avec le formulaire et se relit ;
+2. répondre (`/f/{token}`) sans aucun jeton : une ligne neuve, signée
+   `service:form:<id>` au journal, rien hors des champs du formulaire ;
+3. le lien d'une LIGNE ne remplit qu'elle, une fois ; une réponse à corriger ne le
+   brûle pas ;
+4. les portes : fermé, révoqué, plafond du jour, pot de miel, clé métier (refus neutre),
+   tableau fermé aux lignes neuves, org suspendue.
+"""
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+ADMIN = "sub-formulaires-admin"
+MEMBRE = "sub-formulaires-membre"
+
+
+class _Claims:
+    def __init__(self, sub: str):
+        self.claims = {"sub": sub, "email": f"{sub}@formulaires.invalid", "name": sub}
+
+
+class _Verifier:
+    async def verify_token(self, token: str):
+        return _Claims(token)
+
+
+@pytest.fixture(scope="module")
+def banc(live):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from oto_mcp import db, org_store
+    from oto_mcp.api import routes as api_routes
+    for sub in (ADMIN, MEMBRE):
+        db.upsert_user(sub, email=f"{sub}@formulaires.invalid", name=sub)
+    org = org_store.create_org(f"Formulaires {uuid.uuid4().hex[:6]}", created_by=ADMIN)
+    org_store.add_org_member(org, ADMIN, "org_admin")
+    org_store.add_org_member(org, MEMBRE)
+    app = Starlette(routes=api_routes.make_routes(_Verifier(), mcp_instance=None))
+    return TestClient(api_routes.RestCallLogger(app)), org
+
+
+@pytest.fixture(autouse=True)
+def _cle(cle_maitre):
+    return cle_maitre
+
+
+def _h(org: int, sub: str = ADMIN) -> dict:
+    return {"Authorization": f"Bearer {sub}", "X-Oto-Org": str(org)}
+
+
+def _tableau(org: int, schema: dict | None = None) -> int:
+    from oto_mcp import db
+    ns_id = db.create_datastore("org", str(org), f"form-{uuid.uuid4().hex[:6]}")
+    db.set_datastore_schema(ns_id, schema or {"fields": [
+        {"key": "nom", "type": "text"}, {"key": "email", "type": "email"},
+        {"key": "source", "type": "text"}, {"key": "statut", "type": "text"}]})
+    return ns_id
+
+
+def _op(client, org, sub=ADMIN, **corps):
+    return client.post("/api/me/forms", headers=_h(org, sub), json=corps)
+
+
+def _creer(client, org, ns_id, **extra):
+    r = _op(client, org, op="create", datastore=str(ns_id), title="Questionnaire",
+            fields=[{"key": "nom", "required": True}, "email"],
+            hidden={"source": "formulaire"}, **extra)
+    assert r.status_code == 200, r.text
+    return r.json()["form"]
+
+
+def _jeton(url: str) -> str:
+    return url.rsplit("/f/", 1)[1]
+
+
+def _lignes(ns_id: int) -> list[dict]:
+    from oto_mcp.db._conn import _connect
+    with _connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT row_id, data FROM datastore_rows WHERE ns_id = %s ORDER BY row_id",
+            (ns_id,)).fetchall()]
+
+
+# ── 1. gérer ───────────────────────────────────────────────────────────────────
+
+def test_il_faut_gouverner_un_tableau_de_l_org(banc):
+    from oto_mcp import db
+    client, org = banc
+    ns_id = _tableau(org)
+    r = _op(client, org, MEMBRE, op="create", datastore=str(ns_id), title="x",
+            fields=["nom"])
+    assert r.status_code == 403, r.text
+    perso = db.create_datastore("user", ADMIN, f"perso-{uuid.uuid4().hex[:6]}")
+    db.set_datastore_schema(perso, {"fields": [{"key": "nom", "type": "text"}]})
+    r = _op(client, org, op="create", datastore=str(perso), title="x", fields=["nom"])
+    assert r.status_code == 400 and r.json()["error"] == "not_an_org_table", r.text
+
+
+def test_creer_rend_un_lien_public_qui_se_relit(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    f = _creer(client, org, ns_id)
+    assert f["public_url"] and "/f/" in f["public_url"]
+    r = _op(client, org, op="get", form=f["id"])
+    assert r.json()["form"]["public_url"] == f["public_url"]
+    assert [x["id"] for x in _op(client, org, op="list").json()["forms"]].count(f["id"]) == 1
+    # Un membre qui ne gouverne pas le tableau ne le voit ni ne le lit.
+    assert f["id"] not in [x["id"] for x in
+                           _op(client, org, MEMBRE, op="list").json()["forms"]]
+    assert _op(client, org, MEMBRE, op="get", form=f["id"]).status_code == 403
+
+
+# ── 2. répondre ────────────────────────────────────────────────────────────────
+
+def test_repondre_sans_compte_ecrit_une_ligne_signee_par_le_formulaire(banc):
+    from oto_mcp.db import historique
+    client, org = banc
+    ns_id = _tableau(org)
+    f = _creer(client, org, ns_id, success_message="Bien reçu")
+    jeton = _jeton(f["public_url"])
+    page = client.get(f"/f/{jeton}")
+    assert page.status_code == 200 and "Questionnaire" in page.text
+    assert "<script" not in page.text
+    assert page.headers["cache-control"] == "no-store"
+    assert "script-src" not in page.headers["content-security-policy"]
+    apercu = client.get(f"/f/{jeton}", headers={"Accept": "application/json"}).json()
+    assert [c["key"] for c in apercu["fields"]] == ["nom", "email"]
+
+    r = client.post(f"/f/{jeton}", json={"nom": "Ada", "email": "ada@exemple.fr"})
+    assert r.status_code == 200 and r.json() == {"ok": True, "message": "Bien reçu"}, r.text
+    # Formulaire HTML natif.
+    r = client.post(f"/f/{jeton}", data={"nom": "Bob", "email": ""})
+    assert r.status_code == 200 and "Bien reçu" in r.text
+    lignes = _lignes(ns_id)
+    assert len(lignes) == 2
+    ada = next(l for l in lignes if l["data"].get("nom") == "Ada")
+    assert ada["data"]["source"] == "formulaire" and "statut" not in ada["data"]
+    revs = historique.revisions_de_ligne(ns_id, ada["row_id"])
+    assert revs and revs[-1]["acteur"] == f"service:form:{f['id']}"
+    assert revs[-1]["source"] == "system"
+
+
+def test_une_cle_hors_formulaire_n_ecrit_rien(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    jeton = _jeton(_creer(client, org, ns_id)["public_url"])
+    for extra in ({"_id": "x"}, {"statut": "payé"}, {"nom.comment": "x"}):
+        r = client.post(f"/f/{jeton}", json={"nom": "Eve", **extra})
+        assert r.status_code == 400 and r.json()["error"] == "unknown_field", r.text
+    # Le formulaire natif réaffiché : la faute en face du champ, la valeur gardée.
+    r = client.post(f"/f/{jeton}", data={"nom": "", "email": "<b>"})
+    assert r.status_code == 400 and "obligatoire" in r.text and "&lt;b&gt;" in r.text
+    assert _lignes(ns_id) == []
+
+
+def test_pot_de_miel_accepte_en_silence_sans_rien_ecrire(banc):
+    from oto_mcp.datastore import formulaires as fm
+    client, org = banc
+    ns_id = _tableau(org)
+    jeton = _jeton(_creer(client, org, ns_id)["public_url"])
+    r = client.post(f"/f/{jeton}", json={"nom": "Robot", fm.HONEYPOT: "http://spam"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert _lignes(ns_id) == []
+
+
+# ── 3. lien d'une ligne ────────────────────────────────────────────────────────
+
+def test_le_lien_d_une_ligne_ne_remplit_qu_elle_et_une_fois(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    r = client.post(f"/api/datastores/{ns_id}/rows", headers=_h(org),
+                    json={"nom": "Dossier 1", "statut": "ouvert"})
+    assert r.status_code == 201, r.text
+    rid = r.json()["_id"]
+    f = _creer(client, org, ns_id)
+    r = _op(client, org, op="link", form=f["id"], row_id=rid)
+    assert r.status_code == 200, r.text
+    lien = r.json()["link"]
+    jeton = _jeton(lien["url"])
+    # Une réponse à corriger ne brûle pas le lien.
+    r = client.post(f"/f/{jeton}", json={"nom": "", "email": "pas-un-email"})
+    assert r.status_code == 400
+    r = client.post(f"/f/{jeton}", json={"nom": "Dossier 1 bis", "email": "c@exemple.fr"})
+    assert r.status_code == 200, r.text
+    lignes = _lignes(ns_id)
+    assert len(lignes) == 1 and lignes[0]["data"]["email"] == "c@exemple.fr"
+    assert lignes[0]["data"]["statut"] == "ouvert"
+    r = client.post(f"/f/{jeton}", json={"nom": "encore"})
+    assert r.status_code == 410 and r.json()["error"] == "link_used"
+    # Le lien d'une ligne n'est montré qu'une fois.
+    liens = _op(client, org, op="get", form=f["id"]).json()["links"]
+    assert all("url" not in l for l in liens if l["row_id"] == rid)
+
+
+def test_lien_sur_une_ligne_inconnue_refuse(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    f = _creer(client, org, ns_id)
+    r = _op(client, org, op="link", form=f["id"], row_id="inconnue")
+    assert r.status_code == 404
+
+
+# ── 4. les portes ──────────────────────────────────────────────────────────────
+
+def test_ferme_revoque_et_inconnu(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    f = _creer(client, org, ns_id)
+    jeton = _jeton(f["public_url"])
+    assert _op(client, org, op="close", form=f["id"]).json()["form"]["closed"] is True
+    r = client.post(f"/f/{jeton}", json={"nom": "x"})
+    assert r.status_code == 410 and r.json()["error"] == "form_closed"
+    assert client.get(f"/f/{jeton}").status_code == 410
+    _op(client, org, op="reopen", form=f["id"])
+    assert client.post(f"/f/{jeton}", json={"nom": "x"}).status_code == 200
+    lien_id = _op(client, org, op="get", form=f["id"]).json()["links"][0]["id"]
+    assert _op(client, org, op="revoke_link", form=f["id"], link_id=lien_id).status_code == 200
+    assert client.post(f"/f/{jeton}", json={"nom": "x"}).status_code == 404
+    assert client.get("/f/pas-un-jeton").status_code == 404
+
+
+def test_plafond_du_jour(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    f = _creer(client, org, ns_id, daily_cap=1)
+    jeton = _jeton(f["public_url"])
+    assert client.post(f"/f/{jeton}", json={"nom": "un"}).status_code == 200
+    r = client.post(f"/f/{jeton}", json={"nom": "deux"})
+    assert r.status_code == 429 and r.json()["error"] == "form_daily_cap"
+    assert len(_lignes(ns_id)) == 1
+
+
+def test_cle_metier_refus_neutre_et_tableau_ferme_sans_lien_public(banc):
+    client, org = banc
+    ns_id = _tableau(org, {"key": "email", "fields": [
+        {"key": "nom", "type": "text"}, {"key": "email", "type": "email"},
+        {"key": "source", "type": "text"}]})
+    jeton = _jeton(_creer(client, org, ns_id)["public_url"])
+    assert client.post(f"/f/{jeton}", json={"nom": "a", "email": "a@x.fr"}).status_code == 200
+    r = client.post(f"/f/{jeton}", json={"nom": "b", "email": "a@x.fr"})
+    assert r.status_code == 409 and r.json()["error"] == "duplicate_answer"
+    assert "_id" not in r.text and "details" not in r.json()
+    assert [l["data"]["nom"] for l in _lignes(ns_id)] == ["a"]
+
+    ferme = _tableau(org, {"key": "email", "new_rows": "reject", "fields": [
+        {"key": "nom", "type": "text"}, {"key": "email", "type": "email"},
+        {"key": "source", "type": "text"}]})
+    r = _op(client, org, op="create", datastore=str(ferme), title="x", fields=["nom"])
+    assert r.status_code == 200 and r.json()["form"]["public_url"] is None
+    assert "per-row" in r.json()["note"]
+
+
+def test_org_suspendue_ferme_le_formulaire(banc, monkeypatch):
+    from oto_mcp import org_suspension
+    client, org = banc
+    ns_id = _tableau(org)
+    jeton = _jeton(_creer(client, org, ns_id)["public_url"])
+    monkeypatch.setattr(org_suspension, "refus",
+                        lambda org_id, *a, **k: "suspendue" if org_id == org else None)
+    r = client.post(f"/f/{jeton}", json={"nom": "x"})
+    assert r.status_code == 403 and r.json()["error"] == org_suspension.CODE
+    assert _lignes(ns_id) == []

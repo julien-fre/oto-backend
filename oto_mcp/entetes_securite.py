@@ -57,6 +57,13 @@ CSP_PROJET_PUBLIE = _politique(**_POLICES, img_src=_IMAGES,
                                script_src="'unsafe-inline'", form_action="'none'")
 
 
+# Formulaire PUBLIC (`/f/<jeton>`, `api/formulaire_page`) : AUCUN script — le formulaire
+# se poste nativement vers la même adresse (`form-action 'self'`) ; le logo de l'org est
+# une image https.
+CSP_FORMULAIRE = _politique(style_src="'unsafe-inline'", img_src="https: data:",
+                            form_action="'self'")
+
+
 def csp_upload_large(script: str, origines: list[str]) -> str:
     """Formulaire d'un GROS fichier : comme `csp_upload`, plus les origines du stockage
     où le script envoie chaque partie (URL présignées)."""

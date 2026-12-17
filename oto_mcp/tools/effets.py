@@ -1226,6 +1226,9 @@ EFFETS: dict[str, Union[str, dict[str, str]]] = {
     "data_rows": "lire",
     # replaces the whole schema
     "data_set_schema": "detruire",
+    # create/link open a table to answers from people without an account: a link that
+    # leaves towards a third party; close and revoke_link cut it (reopen undoes close)
+    "data_form": {"lire": "list get", "ecrire": "update reopen", "envoyer": "create link", "detruire": "close revoke_link"},
     "data_share": "envoyer",
     # updates every row a filter matches: no batch can bound it
     "data_update_where": "detruire",
