@@ -315,18 +315,24 @@ def test_l_agent_webhook_est_enfile_avec_une_reference_seulement(banc):
     assert "Secret Ada" not in charge   # une référence, jamais les réponses
 
 
-def test_un_formulaire_ou_un_lien_expire_est_ferme(banc):
-    import psycopg
-    from oto_mcp.db import _conn
+def test_un_formulaire_expire_est_ferme(banc):
     client, org = banc
     ns_id = _tableau(org)
     f = _creer(client, org, ns_id)
     jeton = _jeton(f["public_url"])
     r = _op(client, org, op="update", form=f["id"], expires_at="2020-01-01T00:00:00Z")
     assert r.status_code == 200, r.text
-    assert client.get(f"/f/{jeton}").status_code == 410
+    assert (r.json()["form"]["expires_at"] or "").startswith("2020-01-01"), r.text
+    g = client.get(f"/f/{jeton}", headers={"Accept": "application/json"})
+    assert g.status_code == 410, g.text
     assert client.post(f"/f/{jeton}", json={"nom": "x"}).json()["error"] == "form_closed"
 
+
+def test_un_lien_de_ligne_expire_est_ferme(banc):
+    import psycopg
+    from oto_mcp.db import _conn
+    client, org = banc
+    ns_id = _tableau(org)
     f2 = _creer(client, org, ns_id)
     rid = client.post(f"/api/datastores/{ns_id}/rows", headers=_h(org),
                       json={"nom": "D"}).json()["_id"]
