@@ -4,7 +4,8 @@
    type saisissable entrent ; les valeurs cachées aussi ;
 2. `juger` : la ligne est CONSTRUITE depuis les champs du formulaire — une clé reçue
    hors formulaire (`_id`, une couche, une autre colonne) est refusée, jamais transmise ;
-3. la page : aucun script, tout échappé ;
+3. la page : celle de l'auteur, enveloppée — sa politique et le pont D'ABORD, le
+   jeton jamais dans le cadre, la CSP de l'hôte n'appelle que l'adresse du formulaire ;
 4. le seau par adresse refuse au-delà de sa rafale.
 """
 from __future__ import annotations
@@ -36,8 +37,7 @@ def _form(fields, hidden=None):
 def test_definir_normalise_les_champs_et_reprend_le_libelle_de_la_colonne():
     champs, caches = fm.definir(SCHEMA, ["nom", {"key": "email", "required": True}],
                                 {"source": "site"})
-    assert champs[0] == {"key": "nom", "label": "Nom complet", "required": False,
-                         "help": None, "multiline": False}
+    assert champs[0] == {"key": "nom", "label": "Nom complet", "required": False}
     assert champs[1]["required"] is True and champs[1]["label"] == "email"
     assert caches == {"source": "site"}
 
@@ -51,6 +51,9 @@ def test_definir_normalise_les_champs_et_reprend_le_libelle_de_la_colonne():
     (["nom.comment"], "layer"),
     (["nom", "nom"], "twice"),
     ([{"key": "nom", "script": 1}], "Unknown field attribute"),
+    ([{"key": "nom", "min": 1}], "number column"),
+    ([{"key": "ca", "max_length": 3}], "text column"),
+    ([{"key": "ca", "min": "1"}], "must be a number"),
 ])
 def test_definir_refuse_ce_qu_un_formulaire_ne_doit_pas_remplir(fields, motif):
     with pytest.raises(ValueError, match=motif):
@@ -64,6 +67,23 @@ def test_une_valeur_cachee_suit_les_memes_regles():
         fm.definir(SCHEMA, ["nom"], {"nom": "x"})
     with pytest.raises(ValueError, match="scalar"):
         fm.definir(SCHEMA, ["nom"], {"source": {"a": 1}})
+
+
+def test_la_page_est_exigee_et_bornee():
+    for v in (None, "", "   ", 3):
+        with pytest.raises(ValueError, match="required"):
+            fm.page(v)
+    with pytest.raises(ValueError, match="longer"):
+        fm.page("x" * (fm.MAX_PAGE + 1))
+    assert fm.page("<h1>Libre</h1>") == "<h1>Libre</h1>"
+
+
+def test_les_regles_par_champ_sont_rejugees():
+    f = _form([{"key": "ca", "min": 0, "max": 100}, {"key": "nom", "max_length": 3}])
+    with pytest.raises(fm.FormRefus) as e:
+        fm.juger(f, SCHEMA, {"ca": "101", "nom": "Ada Lovelace"})
+    assert e.value.champs == {"ca": "more than 100", "nom": "longer than 3 characters"}
+    assert fm.juger(f, SCHEMA, {"ca": 5, "nom": "Ada"}) == {"ca": 5, "nom": "Ada"}
 
 
 def test_plafond_borne():
@@ -129,18 +149,23 @@ def test_les_options_sont_relues_au_schema_du_moment():
 
 # ── 3. la page ─────────────────────────────────────────────────────────────────
 
-def test_la_page_n_a_aucun_script_et_echappe_tout():
+def test_l_hote_enveloppe_la_page_de_l_auteur_sans_lui_donner_le_jeton():
+    import json as _json
     from oto_mcp.api import formulaire_page as page
-    from oto_mcp.entetes_securite import CSP_FORMULAIRE
-    apercu = {"title": "<script>x</script>", "intro": "a & b", "org_name": "<b>Org</b>",
-              "org_logo_url": "javascript:alert(1)",
-              "fields": [{"key": 'k"><x', "label": "<i>L</i>", "type": "text",
-                          "required": True}]}
-    out = page.formulaire(apercu, "fr", valeurs={'k"><x': "</textarea><script>"})
-    assert "<script" not in out and "javascript:" not in out
-    assert "&lt;script&gt;x&lt;/script&gt;" in out and "&lt;b&gt;Org" in out
-    assert fm.HONEYPOT in out
-    assert "script-src" not in CSP_FORMULAIRE and "form-action 'self'" in CSP_FORMULAIRE
+    url = "https://instance.invalid/f/SECRET-TOKEN"
+    out = page.hote({"title": "<b>T</b>", "page": "<script>alert('</script>')</script>"},
+                    url, "fr", 65536)
+    # La page de l'auteur n'est jamais du HTML de l'hôte : une chaîne JS sans `<` brut.
+    assert "</script>')" not in out and "&lt;b&gt;T" in out
+    assert out.count("<script>") == 1
+    doc = page.srcdoc("<p>libre</p>")
+    assert doc.index("Content-Security-Policy") < doc.index("window.oto") < doc.index("libre")
+    assert "SECRET-TOKEN" not in doc
+    csp = page.csp_hote(url)
+    assert f"connect-src {url}" in csp and "frame-src 'none'" in csp
+    assert "form-action 'none'" in csp and "frame-ancestors 'none'" in csp
+    assert "connect-src &#x27;none&#x27;" in doc
+    assert _json.loads(page._js("a</script>b")) == "a</script>b"
 
 
 # ── 4. débit ───────────────────────────────────────────────────────────────────

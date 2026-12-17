@@ -4062,6 +4062,12 @@ Une personne **sans compte** remplit une ligne d'un tableau par un lien : questi
 client, formulaire d'entrée, liste de pièces. Avant : un Tally/Typeform branché sur un agent
 webhook. Signature et prise de rendez-vous restent hors du sujet (outils tiers).
 
+**Aucun gabarit.** La page est le HTML LIBRE que l'auteur (un agent) écrit — mise en page,
+étapes, conditions, validation à lui, CSS/JS, CDN publics — comme une page d'app. Un
+formulaire sans page n'existe pas (`invalid_form`). Le serveur n'en rend rien lui-même : il
+l'ENTOURE (cadre isolé + pont) et rejuge chaque réponse. La frontière de sécurité est la
+réception, jamais la page.
+
 **Gérer** — `data_form` (MCP) = `POST /api/me/forms` (REST), une capacité à `op`
 (`me.datastore.form`, `capabilities/datastore/forms.py`) : `create`, `list`, `get`,
 `update`, `close`, `reopen`, `link`, `revoke_link`.
@@ -4071,11 +4077,16 @@ webhook. Signature et prise de rendez-vous restent hors du sujet (outils tiers).
 - **Sur quoi** : un tableau possédé par l'**org** de l'appel (`not_an_org_table` sinon).
   La réception écrit sous l'autorité de l'org (`make_org_store`, portée dure sur ce seul
   tableau), jamais sous le compte du créateur : il peut partir, le formulaire reste.
-- **Les champs** (`datastore/formulaires.definir`) : colonnes **déclarées**, de premier
-  niveau, ni `readonly` ni `formula`, ni couche ni clé réservée, d'un type saisissable
-  (`text`, `number`, `date`, `datetime`, `bool`, `url`, `email`, `phone`, `enum`). Les
-  `options` sont relues au schéma à chaque affichage. `hidden` = valeurs posées sur chaque
-  ligne, jamais montrées.
+- **La page** (`page`, ≤ 1 000 000 caractères comme une app, `page_rev` +1 à chaque
+  remplacement ; `op=get` seul la rend, jamais une liste).
+- **Les champs** (`fields`, `datastore/formulaires.definir`) = la LISTE BLANCHE de ce que
+  la page peut envoyer : colonnes **déclarées**, de premier niveau, ni `readonly` ni
+  `formula`, ni couche ni clé réservée, d'un type saisissable (`text`, `number`, `date`,
+  `datetime`, `bool`, `url`, `email`, `phone`, `enum`), avec des règles facultatives
+  (`required`, `min`/`max` pour un nombre, `max_length` pour un texte). Les `options` sont
+  relues au schéma. `hidden` = valeurs posées sur chaque ligne, jamais envoyées à la page.
+- **`prefill`** : sur un lien de LIGNE seulement, `oto.load()` rend les valeurs actuelles des
+  seuls `fields` de SA ligne (ni `hidden`, ni autre colonne). Jamais sur le lien public.
 - **Les liens** (`datastore_form_links`) : le lien PUBLIC (`row_id` NULL) crée une ligne
   par réponse, un seul vivant par formulaire, réaffichable (jeton scellé `token_enc`,
   `jetons_de_lien.aad_formulaire`) ; il n'existe pas sur un tableau `new_rows: "reject"`
@@ -4089,11 +4100,29 @@ webhook. Signature et prise de rendez-vous restent hors du sujet (outils tiers).
   prévient à chaque fois). Son refus ne fait pas échouer la réception. `daily_cap` borne
   ses lancements.
 
-**Répondre** — `GET|POST /f/{token}` (`api/formulaires.py`, route écrite à la main : sans
-jeton, corps de formulaire natif, réponse HTML). La page n'a **aucun script**
-(`CSP_FORMULAIRE` : style en ligne, images https, `form-action 'self'`), tout y est échappé,
-`no-store`, `no-referrer`, `noindex`. `Accept: application/json` → l'aperçu en JSON ; un
-POST JSON → une réponse JSON. La décision vit dans `datastore/reception_formulaire.py` :
+**La page servie** — `GET /f/{token}` (`api/formulaire_page.hote`) : un document à nous,
+sans contenu, qui pose la page de l'auteur dans un cadre `srcdoc`
+`sandbox="allow-scripts allow-forms"` (origine opaque), le modèle des pages d'app du front
+(`tulina-page.ts`, page-guard) :
+
+- la CSP de l'hôte = celle d'une page d'app (scripts en ligne, CDN cdnjs/jsdelivr/unpkg,
+  Google Fonts, images `https:`) + `connect-src` = **l'URL exacte du formulaire**, seule
+  adresse appelable, `frame-src 'none'` (toute navigation du cadre est refusée — une page
+  ne part pas avec des données dans l'URL ; le `srcdoc` charge quand même), `form-action
+  'none'`, `frame-ancestors 'none'`. Le cadre hérite de cette politique ET reçoit en tête
+  la sienne (`connect-src 'none'`) : la page n'appelle RIEN elle-même ;
+- le pont, injecté avant toute ligne de l'auteur : `oto.submit(values)` → `{ok: true}` ou
+  une erreur portant `code` et `fields` ; `oto.load()` → `{title, fields, values}`. Aucun
+  autre appel, aucune identité, aucune lecture au-delà. L'hôte relaie (`postMessage`, source
+  vérifiée), un envoi à la fois, au plus 64 Ko ; un cadre qui se recharge (tentative de
+  départ) est retiré ;
+- le jeton n'entre jamais dans le cadre.
+
+**Répondre** — `POST /f/{token}` (`api/formulaires.py`, route écrite à la main : sans
+jeton, le secret est dans le chemin), **JSON seul** (`415` sinon) — ce qu'envoie
+`oto.submit`. `GET` avec `Accept: application/json` = `oto.load()`. Tout est `no-store`,
+`no-referrer`, `noindex` ; les refus `GET` sont une page sans script (`CSP_DOC_PUBLIC`).
+La décision vit dans `datastore/reception_formulaire.py` :
 
 1. le lien par empreinte ; fermé / expiré (échéance jugée en SQL : les dates sortent du
    pool en texte nu) → `410 form_closed`, servi → `410 link_used`,

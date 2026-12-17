@@ -729,21 +729,36 @@ data_write(datastore=…, id=…, via="apollo_match_person", row={"email": "…"
 
 To have clients, prospects or candidates fill a table themselves (questionnaire, onboarding
 form, document checklist), create a **public form** rather than wiring Tally or Typeform to
-a webhook agent:
+a webhook agent. **There is no template: you write the page.**
 
 1. Declare the columns first (§4 sexies bis). A form fills only **declared top-level
    columns** of type text, number, date, datetime, bool, url, email, phone or enum (choices
    = the column's `options`). Never readonly or formula columns, never layers.
-2. `data_form op=create datastore=<number> title=… fields=["name", {"key": "email",
-   "required": true}] hidden={"source": "website"}` → `public_url`. Each answer is a
-   **new row**. The table must belong to the **org** and you must govern it.
-3. For a questionnaire about ONE existing record: `data_form op=link form=<id>
+2. Write the page: one full HTML document, any design — steps, conditional questions,
+   your own validation and messages, CSS/JS, libraries from cdnjs/jsdelivr/unpkg, Google
+   Fonts. It runs sandboxed with **no network**; its only bridge:
+   - `await oto.submit({column: value, …})` → `{ok: true}`, or throws an Error with
+     `code` (`invalid_fields`, `unknown_field`, `duplicate_answer`, `rate_limited`,
+     `form_daily_cap`, `link_used`…) and `fields` `{column: reason}` — show them yourself;
+   - `await oto.load()` → `{title, fields, values}` (`fields` = what you may send, with
+     type and options; `values` = the row's current answers on a per-row link with
+     `prefill: true`, else `null`).
+   Draw your own thank-you screen after `submit` resolves.
+3. `data_form op=create datastore=<number> title=… page="<!doctype html>…" fields=["name",
+   {"key": "email", "required": true}, {"key": "revenue", "min": 0}] hidden={"source":
+   "website"}` → `public_url`. `fields` is the **allowlist**: the server rejects any other
+   key and re-checks every value against the column type and your rules — never rely on
+   the page's own checks. Each answer on the public link is a **new row**. The table must
+   belong to the **org** and you must govern it.
+4. For a questionnaire about ONE existing record: `data_form op=link form=<id>
    row_id=<_id>` → a URL that fills **only that row**, once (`single_use`), for 30 days
    (`expires_in_days`). It is shown once: write it into the row or send it right away.
-4. To react to answers, pass `trigger_id=<webhook agent>`: it starts with
+   Set `prefill: true` on the form if the page should show the row's current answers.
+5. To react to answers, pass `trigger_id=<webhook agent>`: it starts with
    `{form_id, datastore, row_id}` (a reference, never the answers — read the row).
    `daily_cap` (default 200/day) bounds answers, and so the agent runs.
 
-The form writes nothing but its own fields and `hidden` values; row history credits
-`service:form:<id>`. `op=close` / `op=reopen`, `op=revoke_link`, `op=list`, `op=get`.
-No file upload, signature or booking: keep SignWell/Yousign and cal.com for those.
+Change the page with `op=update page=…` (`page_rev` counts versions; `op=get` returns the
+source). Row history credits `service:form:<id>`. `op=close` / `op=reopen`,
+`op=revoke_link`, `op=list`. No file upload, signature or booking: keep SignWell/Yousign
+and cal.com for those.

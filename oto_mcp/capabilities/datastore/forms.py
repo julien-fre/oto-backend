@@ -13,6 +13,12 @@ survivrait à un retrait de droit. **Sur quoi.** Un tableau de l'ORG de l'appel
 seulement (pas un tableau personnel ni d'équipe) : la réception écrit sous l'autorité de
 l'org (`make_org_store`), sans personne derrière.
 
+**La page.** Aucun gabarit : `page` est le HTML LIBRE de l'auteur (mise en page,
+étapes, conditions, validation, CSS/JS), servi dans un cadre isolé avec un seul pont,
+`oto.submit(values)` / `oto.load()`. `fields` est la LISTE BLANCHE de la réception —
+ce que la page peut envoyer — et le serveur rejuge tout ce qu'elle envoie. Un formulaire
+sans page n'existe pas. `page_rev` compte ses versions.
+
 **Les liens.** Le lien PUBLIC (`row_id` absent) crée une ligne par réponse ; il naît avec
 le formulaire et se relit (`op=get`), sauf sur un tableau fermé aux lignes neuves
 (`new_rows: "reject"`). Le lien d'UNE LIGNE (`op=link row_id=…`) ne remplit qu'elle —
@@ -52,15 +58,26 @@ class FormInput(BaseModel):
         "optional filter."))
     form: Optional[int] = Field(default=None, description="The form id (all ops but "
                                 "create/list).")
-    title: Optional[str] = None
-    intro: Optional[str] = Field(default=None, description="Text shown above the fields.")
+    title: Optional[str] = Field(default=None, description=(
+        "The browser tab title and the name in lists."))
+    page: Optional[str] = Field(default=None, description=(
+        "create (required) / update: the FULL HTML of the form page, written by you — any "
+        "layout, steps, conditional logic, validation, CSS/JS, public CDNs (cdnjs, "
+        "jsdelivr, unpkg, Google Fonts). No template is added. Its only bridge: "
+        "`await oto.submit(values)` → `{ok: true}` or throws an Error with `code` and "
+        "`fields` {key: reason}; `await oto.load()` → `{title, fields, values}` (`values` "
+        "= this row's allowed fields, on a per-row link with `prefill`). No network, no "
+        f"other call. At most {fm.MAX_PAGE} characters."))
     fields: Optional[list[Any]] = Field(default=None, description=(
-        "Columns shown, in order: `[\"key\", …]` or `[{key, label, required, help, "
-        "multiline}]`. Declared top-level columns of type text, number, date, datetime, "
-        "bool, url, email, phone or enum only; choices come from the column's `options`."))
+        "The ALLOWLIST of columns the page may send: `[\"key\", …]` or `[{key, "
+        "required, min, max, max_length}]`. Declared top-level columns of type text, "
+        "number, date, datetime, bool, url, email, phone or enum only (choices = the "
+        "column's `options`). Anything else the page sends is refused."))
     hidden: Optional[dict[str, Any]] = Field(default=None, description=(
-        "{column: value} written on every answer, never shown (e.g. a source)."))
-    success_message: Optional[str] = None
+        "{column: value} written on every answer, never sent to the page (e.g. a source)."))
+    prefill: Optional[bool] = Field(default=None, description=(
+        "Per-row links: `oto.load()` returns the row's current values of `fields` (never "
+        "hidden or other columns). Default false."))
     trigger_id: Optional[int] = Field(default=None, description=(
         "Optional: a webhook agent of the org started on each answer, with {form_id, "
         "datastore, row_id} — never the answers themselves. 0 removes it."))
@@ -134,9 +151,9 @@ def _tableau_de_l_org(ctx: ResolvedCtx, datastore: Optional[str]) -> dict:
     return ns
 
 
-def _form(ctx: ResolvedCtx, form_id: Optional[int]) -> dict:
+def _form(ctx: ResolvedCtx, form_id: Optional[int], *, avec_page: bool = False) -> dict:
     org_id = _exiger_org(ctx)
-    f = dbf.lire(int(form_id)) if form_id else None
+    f = dbf.lire(int(form_id), avec_page=avec_page) if form_id else None
     if f is None or int(f["org_id"]) != org_id:
         raise AuthzDenied(404, "form_not_found", f"Form {form_id} not found in this org.")
     _gouverner(ctx, int(f["ns_id"]))
@@ -168,12 +185,14 @@ def _lien_vue(l: dict, jeton: Optional[str] = None) -> dict:
 
 
 def _vue(f: dict, *, avec_lien: bool = True) -> dict:
-    v = {"id": f["id"], "datastore": f["ns_id"], "title": f["title"], "intro": f.get("intro"),
-         "fields": f.get("fields"), "hidden": f.get("hidden"),
-         "success_message": f.get("success_message"), "trigger_id": f.get("trigger_id"),
+    v = {"id": f["id"], "datastore": f["ns_id"], "title": f["title"],
+         "page_rev": f.get("page_rev"), "fields": f.get("fields"), "hidden": f.get("hidden"),
+         "prefill": bool(f.get("prefill")), "trigger_id": f.get("trigger_id"),
          "daily_cap": f.get("daily_cap"), "expires_at": _iso(f.get("expires_at")),
          "closed": f.get("closed_at") is not None, "created_by": f.get("created_by"),
          "created_at": _iso(f.get("created_at"))}
+    if "page" in f:
+        v["page"] = f["page"]
     if avec_lien:
         pub = dbf.lien_public(int(f["id"]))
         v["public_url"] = _lien_vue(pub).get("url") if pub else None
@@ -208,9 +227,17 @@ def _texte(v: Optional[str], borne: int, quoi: str) -> Optional[str]:
         raise AuthzDenied(400, "invalid_form", str(e))
 
 
+def _page(v) -> str:
+    try:
+        return fm.page(v)
+    except ValueError as e:
+        raise AuthzDenied(400, "invalid_form", str(e))
+
+
 def _create(ctx: ResolvedCtx, inp: FormInput) -> dict:
     ns = _tableau_de_l_org(ctx, inp.datastore)
     champs, caches = _definir(ns, inp)
+    page = _page(inp.page)
     title = _texte(inp.title, fm.MAX_LIBELLE, "title")
     if not title:
         raise AuthzDenied(400, "invalid_form", "`title` is required.")
@@ -218,11 +245,8 @@ def _create(ctx: ResolvedCtx, inp: FormInput) -> dict:
         cap = fm.borne_du_plafond(inp.daily_cap)
     except ValueError as e:
         raise AuthzDenied(400, "invalid_form", str(e))
-    f = dbf.creer(org_id=int(ctx.org_id), ns_id=int(ns["id"]), title=title,
-                  intro=_texte(inp.intro, fm.MAX_TEXTE, "intro"), fields=champs,
-                  hidden=caches,
-                  success_message=_texte(inp.success_message, fm.MAX_TEXTE,
-                                         "success_message"),
+    f = dbf.creer(org_id=int(ctx.org_id), ns_id=int(ns["id"]), title=title, page=page,
+                  fields=champs, hidden=caches, prefill=bool(inp.prefill),
                   trigger_id=_verifier_agent(ctx, inp.trigger_id), daily_cap=cap,
                   expires_at=_date(inp.expires_at), created_by=ctx.sub)
     note = None
@@ -240,11 +264,12 @@ def _update(ctx: ResolvedCtx, inp: FormInput) -> dict:
     if inp.fields is not None or inp.hidden is not None:
         ns = db.get_datastore_by_id(int(f["ns_id"])) or {}
         changes["fields"], changes["hidden"] = _definir(ns, inp, f)
-    for k, borne in (("title", fm.MAX_LIBELLE), ("intro", fm.MAX_TEXTE),
-                     ("success_message", fm.MAX_TEXTE)):
-        v = getattr(inp, k)
-        if v is not None:
-            changes[k] = _texte(v, borne, k)
+    if inp.title is not None:
+        changes["title"] = _texte(inp.title, fm.MAX_LIBELLE, "title")
+    if inp.page is not None:
+        changes["page"] = _page(inp.page)
+    if inp.prefill is not None:
+        changes["prefill"] = bool(inp.prefill)
     if changes.get("title", 1) is None:
         raise AuthzDenied(400, "invalid_form", "`title` cannot be empty.")
     if inp.trigger_id is not None:
@@ -300,7 +325,7 @@ def _dispatch(ctx: ResolvedCtx, inp: FormInput) -> dict:
                  if ownership.can_govern(ctx.sub, "datastore_namespace", str(f["ns_id"]))]
         return {"forms": [_vue(f) for f in forms]}
     if inp.op == "get":
-        f = _form(ctx, inp.form)
+        f = _form(ctx, inp.form, avec_page=True)
         return {"form": _vue(f), "links": [_lien_vue(l) for l in dbf.liens(int(f["id"]))]}
     if inp.op == "update":
         return _update(ctx, inp)
@@ -323,16 +348,20 @@ CAPABILITIES += [
         description=(
             "PUBLIC FORMS: collect answers from people WITHOUT an account into an org "
             "table, through a link (client questionnaire, onboarding form, document "
-            "request). op=create (datastore = table number you govern, title, fields, "
-            "optional intro, hidden {column: value}, success_message, trigger_id = webhook "
-            "agent started on each answer, daily_cap, expires_at) → form with public_url "
+            "request). The page is YOURS: free HTML/CSS/JS (any layout, steps, logic), "
+            "served sandboxed, whose only bridge is `oto.submit(values)` / `oto.load()`; "
+            "the server re-checks every answer against `fields`. op=create (datastore = "
+            "table number you govern, title, page = full HTML, fields = allowlist of "
+            "columns the page sends, optional hidden {column: value}, prefill, trigger_id "
+            "= webhook agent started on each answer, daily_cap, expires_at) → form with "
+            "public_url "
             "(each answer = a new row) · op=link (form, row_id, single_use=true, "
             "expires_in_days=30) → a URL that fills ONLY that row, shown once — put it in "
             "an email to the person concerned · op=link without row_id → the public URL "
             "· op=list (optional datastore) · op=get (form) → form + links · op=update · "
-            "op=close / op=reopen · op=revoke_link (form, link_id). Only the form's "
-            "fields are ever written, never other columns. No file upload, signature or "
-            "booking."),
+            "op=close / op=reopen · op=revoke_link (form, link_id). op=get returns "
+            "the page source. Only the form's fields are ever written, never other "
+            "columns. No file upload, signature or booking."),
         mcp="data_form",
         rest=RestBinding(verb="POST", path="/api/me/forms", provisoire=True),
         errors=(
@@ -341,7 +370,7 @@ CAPABILITIES += [
             DeclaredError(400, "not_an_org_table", "the table is personal or a team's: "
                           "a form fills an org table"),
             DeclaredError(400, "invalid_form", "a field is not a fillable declared "
-                          "column, or a text is too long"),
+                          "column, the page is missing or too long, or a text is too long"),
         ),
     ),
 ]

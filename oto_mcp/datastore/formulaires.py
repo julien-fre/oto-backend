@@ -1,9 +1,18 @@
 """Les FORMULAIRES PUBLICS d'un tableau : une personne SANS compte remplit une ligne par
 un lien (`docs/datastore.md` §Formulaires publics).
 
-Ce module porte la décision, sans HTTP : la forme d'un formulaire (`definir`), ce qu'en
-voit la page (`vue_publique`), le jugement d'une réponse (`juger`) et la RÉCEPTION
-(`recevoir`) — que la route (`api/formulaires.py`) appelle hors de la boucle.
+Ce module porte la décision, sans HTTP : la forme d'un formulaire (`definir`, `page`),
+ce qu'en voit la page (`vue_publique`) et le jugement d'une réponse (`juger`). La
+RÉCEPTION vit dans `reception_formulaire.py`, que la route (`api/formulaires.py`) appelle
+hors de la boucle.
+
+## La page est LIBRE, le serveur reste la frontière
+
+Aucun gabarit : la page est le HTML que l'auteur (un agent) écrit — mise en page, étapes,
+conditions, validation à lui, CSS/JS, comme une page d'app. Elle tourne dans un cadre
+isolé et n'a qu'un pont : `oto.submit(values)` (et `oto.load()` pour relire SA ligne,
+si `prefill`). Tout ce qu'elle juge, elle peut le mal juger : ce module rejuge chaque
+réponse contre les champs DÉCLARÉS du formulaire et le type de leur colonne.
 
 ## Ce que la réception n'ouvre jamais
 
@@ -51,7 +60,8 @@ MAX_CHAMPS = 40
 MAX_CACHES = 20
 MAX_VALEUR = 5000           # caractères par champ reçu
 MAX_LIBELLE = 200
-MAX_TEXTE = 2000            # titre, intro, message de fin, aide
+#: La page d'un formulaire : la borne d'une page d'app (`capabilities/apps.MAX_HTML`).
+MAX_PAGE = 1_000_000
 PLAFOND_DEFAUT = 200        # réceptions par jour et par formulaire
 PLAFOND_MAX = 2000
 #: Le champ piège : invisible pour une personne, rempli par un robot naïf.
@@ -103,21 +113,48 @@ def _colonne_ecrivable(schema: Optional[dict], key: Any, quoi: str) -> dict:
     return col
 
 
+def page(v: Any) -> str:
+    """Le HTML de la page, borné, ou `ValueError`. Un formulaire SANS page n'existe pas :
+    il n'y a pas de gabarit de repli."""
+    if not isinstance(v, str) or not v.strip():
+        raise ValueError("`page` is required: the full HTML of the form page (any layout; "
+                         "it calls `oto.submit(values)`).")
+    if len(v) > MAX_PAGE:
+        raise ValueError(f"`page` is longer than {MAX_PAGE} characters.")
+    if "\x00" in v:
+        raise ValueError("`page` contains a NUL character.")
+    return v
+
+
+def _borne(f: dict, nom: str, entier: bool = False) -> Optional[float]:
+    v = f.get(nom)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ValueError(f"Field `{f.get('key')}`: `{nom}` must be a number.")
+    if entier and (int(v) != v or v < 1 or v > MAX_VALEUR):
+        raise ValueError(f"Field `{f.get('key')}`: `{nom}` is a whole number between 1 "
+                         f"and {MAX_VALEUR}.")
+    return int(v) if entier else v
+
+
 def definir(schema: Optional[dict], fields: Any, hidden: Any = None) -> tuple[list, dict]:
     """`(champs, cachés)` normalisés, ou `ValueError` qui nomme le champ fautif.
 
-    `fields` = `[{key, label?, required?, help?, multiline?}]` (ou `["clé", …]`) ;
-    `hidden` = `{clé: valeur}` posé sur chaque ligne reçue, jamais montré."""
+    `fields` = les colonnes que la page peut envoyer, `[{key, required?, label?, min?,
+    max?, max_length?}]` (ou `["clé", …]`) — la LISTE BLANCHE de la réception ; `hidden`
+    = `{clé: valeur}` posé sur chaque ligne reçue, jamais montré."""
     if not isinstance(fields, list) or not fields:
-        raise ValueError("`fields` must be a non-empty list of columns to show.")
+        raise ValueError("`fields` must be a non-empty list of the columns the page sends.")
     if len(fields) > MAX_CHAMPS:
         raise ValueError(f"A form shows at most {MAX_CHAMPS} fields.")
     champs, vus = [], set()
     for f in fields:
         f = {"key": f} if isinstance(f, str) else f
         if not isinstance(f, dict):
-            raise ValueError("Each field is a column key or {key, label, required, help}.")
-        inconnus = set(f) - {"key", "label", "required", "help", "multiline"}
+            raise ValueError("Each field is a column key or {key, required, min, max, "
+                             "max_length}.")
+        inconnus = set(f) - {"key", "label", "required", "min", "max", "max_length"}
         if inconnus:
             raise ValueError(f"Unknown field attribute(s): {sorted(inconnus)}.")
         col = _colonne_ecrivable(schema, f.get("key"), "Field")
@@ -129,14 +166,24 @@ def definir(schema: Optional[dict], fields: Any, hidden: Any = None) -> tuple[li
         if t not in TYPES:
             raise ValueError(f"Field `{key}` is of type `{t}`: a public form only fills "
                              f"{', '.join(TYPES)}.")
-        champs.append({
+        champ = {
             "key": key,
             "label": _texte(f.get("label"), MAX_LIBELLE, "label")
             or _texte(col.get("label") or col.get("title"), MAX_LIBELLE, "label") or key,
             "required": bool(f.get("required")),
-            "help": _texte(f.get("help"), MAX_TEXTE, "help"),
-            "multiline": bool(f.get("multiline")) and t == "text",
-        })
+        }
+        for nom in ("min", "max"):
+            b = _borne(f, nom)
+            if b is not None:
+                if t != "number":
+                    raise ValueError(f"Field `{key}`: `{nom}` applies to a number column.")
+                champ[nom] = b
+        lg = _borne(f, "max_length", entier=True)
+        if lg is not None:
+            if t not in ("text", "url", "email", "phone"):
+                raise ValueError(f"Field `{key}`: `max_length` applies to a text column.")
+            champ["max_length"] = lg
+        champs.append(champ)
     caches: dict = {}
     if hidden is not None:
         if not isinstance(hidden, dict):
@@ -167,9 +214,9 @@ def borne_du_plafond(v: Any) -> int:
 # ── Ce que la page voit ────────────────────────────────────────────────────────────
 
 def vue_publique(form: dict, schema: Optional[dict]) -> list[dict]:
-    """Les champs à rendre, TYPE et OPTIONS relus au schéma du moment (une option
-    ajoutée au tableau apparaît dans le formulaire). Un champ dont la colonne a disparu
-    n'est plus servi."""
+    """Les champs que la page peut envoyer, TYPE et OPTIONS relus au schéma du moment
+    (servis à la page par `oto.load()`, et la base du jugement). Un champ dont la
+    colonne a disparu n'est plus accepté."""
     out = []
     for c in form.get("fields") or []:
         col = decl.champ_declare(schema, c.get("key"))
@@ -177,10 +224,9 @@ def vue_publique(form: dict, schema: Optional[dict]) -> list[dict]:
             continue
         v = {"key": c["key"], "label": c.get("label") or c["key"], "type": _type(col),
              "required": bool(c.get("required"))}
-        if c.get("help"):
-            v["help"] = c["help"]
-        if c.get("multiline"):
-            v["multiline"] = True
+        for nom in ("min", "max", "max_length"):
+            if c.get(nom) is not None:
+                v[nom] = c[nom]
         opts = [str(o) for o in (col.get("options") or [])]
         if opts:
             v["options"] = opts
@@ -218,7 +264,13 @@ def _valeur(v: Any, champ: dict) -> tuple[Any, Optional[str]]:
             return None, "not a number"
         if not math.isfinite(n):
             return None, "not a number"
+        if champ.get("min") is not None and n < champ["min"]:
+            return None, f"less than {champ['min']}"
+        if champ.get("max") is not None and n > champ["max"]:
+            return None, f"more than {champ['max']}"
         return (int(n) if n.is_integer() else n), None
+    if champ.get("max_length") is not None and len(s) > champ["max_length"]:
+        return None, f"longer than {champ['max_length']} characters"
     if t == "email" and not _EMAIL.match(s):
         return None, "not an email address"
     if champ.get("options") and s not in champ["options"]:

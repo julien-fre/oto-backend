@@ -1,140 +1,181 @@
-"""La PAGE d'un formulaire public (`/f/{token}`) — rendue par le serveur, SANS script.
+"""Les pages d'un formulaire public (`/f/{token}`) — `docs/datastore.md` §Formulaires
+publics.
 
-Le formulaire se poste nativement (`application/x-www-form-urlencoded`) vers la même
-adresse ; la réponse est une autre page de ce module (merci, ou le formulaire réaffiché
-avec ses fautes et les valeurs saisies). Aucun script, donc aucune empreinte à tenir :
-la CSP (`entetes_securite.CSP_FORMULAIRE`) n'autorise que le style en ligne, les images
-(le logo de l'org) et `form-action 'self'`.
+**Aucun gabarit.** La page d'un formulaire est le HTML LIBRE que son auteur a écrit
+(mise en page, étapes, conditions, validation, CSS/JS). Ce module ne fait que l'ENTOURER :
 
-Tout ce qui vient de l'org ou du répondant passe par `html.escape`. Le pot de miel
-(`formulaires.HONEYPOT`) est un champ hors écran, sans libellé lisible.
+- `hote` : un document à nous, sans contenu, qui pose la page de l'auteur dans un cadre
+  isolé (`srcdoc`, `sandbox="allow-scripts allow-forms"`, sans `allow-same-origin` :
+  origine opaque) et relaie les deux seuls appels du pont, `oto.submit(values)` et
+  `oto.load()`, vers l'adresse du formulaire — la seule que sa CSP laisse appeler
+  (`connect-src` = cette URL exacte). Le modèle est celui des pages d'app (front,
+  `tulina-page.ts`) : un cadre isolé sous un document dont la CSP borne tout ce que la
+  page peut charger ou atteindre ; `frame-src 'none'` refuse toute navigation du cadre
+  (une page qui voudrait partir avec des données dans l'URL), le `srcdoc` charge quand
+  même. Le cadre hérite de cette politique, ET reçoit en tête la sienne (`connect-src
+  'none'`, `form-action 'none'`) : la page n'appelle rien elle-même, elle passe par
+  l'hôte.
+- `message` : la page de refus (lien invalide, fermé, plafond…) — sans script.
+
+Le jeton n'entre jamais dans le cadre : la page de l'auteur ne connaît que `oto`.
 """
 from __future__ import annotations
 
 import html
+import json
 from typing import Optional
 
-from ..datastore import formulaires as fm
+#: Les CDN et polices qu'une page d'app peut charger (front, `tulina-page.ts::CDNS`) :
+#: même ouverture bornée — une requête vers eux peut porter des données, vers eux seuls.
+CDNS = "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com"
+FONTS_CSS = "https://fonts.googleapis.com"
+FONTS = "https://fonts.gstatic.com"
+
+_CADRE = [
+    "default-src 'none'",
+    f"script-src 'unsafe-inline' 'unsafe-eval' {CDNS}",
+    f"style-src 'unsafe-inline' {CDNS} {FONTS_CSS}",
+    "img-src data: blob: https:",
+    f"font-src data: {CDNS} {FONTS}",
+    "webrtc 'block'",
+    "worker-src 'none'",
+    "child-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+]
+
+
+def csp_hote(url_envoi: str) -> str:
+    """La politique de l'hôte : celle du cadre, plus l'adresse du formulaire SEULE en
+    `connect-src`, aucune navigation de cadre (`frame-src 'none'`), jamais embarqué."""
+    return "; ".join([*_CADRE, f"connect-src {url_envoi}", "frame-src 'none'",
+                      "frame-ancestors 'none'"])
+
+
+#: En tête de la page de l'auteur : sa propre politique (rien à appeler), puis le pont.
+_CSP_CADRE = "; ".join([*_CADRE, "connect-src 'none'"])
+
+PONT = """(function () {
+  ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel"].forEach(function (k) {
+    try { delete window[k]; window[k] = undefined; } catch (e) {}
+  });
+  var n = 0, attente = {};
+  function appel(methode, args) {
+    return new Promise(function (ok, ko) {
+      var id = ++n;
+      attente[id] = [ok, ko];
+      window.parent.postMessage({ otoForm: 1, id: id, method: methode, args: args }, "*");
+    });
+  }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.otoForm !== 1 || !attente[m.id]) return;
+    var p = attente[m.id];
+    delete attente[m.id];
+    if (m.ok) { p[0](m.result); return; }
+    var r = m.result || {};
+    var err = new Error(r.detail || r.error || "error");
+    err.code = r.error; err.fields = r.fields || null; err.status = m.status || 0;
+    p[1](err);
+  });
+  window.oto = Object.freeze({
+    submit: function (values) { return appel("submit", values || {}); },
+    load: function () { return appel("load"); }
+  });
+})();"""
+
+_HOTE_JS = """(function () {
+  var URL_ENVOI = %(url)s, SRCDOC = %(srcdoc)s;
+  var cadre = document.getElementById("p"), chargements = 0, occupe = false;
+  cadre.onload = function () {
+    if (++chargements > 1) { cadre.remove(); document.body.textContent = %(parti)s; }
+  };
+  function rendre(id, ok, statut, resultat) {
+    if (cadre.contentWindow) cadre.contentWindow.postMessage(
+      { otoForm: 1, id: id, ok: ok, status: statut, result: resultat }, "*");
+  }
+  function aller(id, init) {
+    init.credentials = "omit"; init.cache = "no-store"; init.redirect = "error";
+    fetch(URL_ENVOI, init).then(function (r) {
+      return r.json().then(function (j) { rendre(id, r.ok, r.status, j); },
+                           function () { rendre(id, false, r.status, { error: "bad_response" }); });
+    }, function () { rendre(id, false, 0, { error: "network" }); })
+      .then(function () { occupe = false; });
+  }
+  window.addEventListener("message", function (e) {
+    if (e.source !== cadre.contentWindow) return;
+    var m = e.data;
+    if (!m || m.otoForm !== 1 || typeof m.id !== "number") return;
+    if (m.method === "load") {
+      aller(m.id, { headers: { Accept: "application/json" } });
+    } else if (m.method === "submit") {
+      if (occupe) { rendre(m.id, false, 429, { error: "busy" }); return; }
+      var corps;
+      try { corps = JSON.stringify(m.args); } catch (x) { corps = null; }
+      if (!corps || corps.length > %(max)d || corps.charAt(0) !== "{") {
+        rendre(m.id, false, 400, { error: "invalid_body" }); return;
+      }
+      occupe = true;
+      aller(m.id, { method: "POST", body: corps,
+                    headers: { "Content-Type": "application/json", Accept: "application/json" } });
+    } else {
+      rendre(m.id, false, 400, { error: "unknown_method" });
+    }
+  });
+  cadre.srcdoc = SRCDOC;
+})();"""
 
 _T = {
-    "fr": {"send": "Envoyer", "required": "obligatoire", "yes": "Oui",
-           "choose": "Choisir…", "fix": "Merci de corriger les champs indiqués.",
-           "thanks": "Merci", "closed": "Formulaire fermé", "gone": "Lien invalide",
-           "busy": "Réessayez plus tard", "never_pw": "Ne saisissez jamais de mot de passe "
-           "dans ce formulaire.", "by": "Formulaire envoyé à",
-           "reasons": {"required": "obligatoire", "not a number": "un nombre est attendu",
-                       "not an email address": "adresse e-mail invalide",
-                       "not one of the proposed choices": "choix non proposé",
-                       "not a web address": "adresse web invalide",
-                       "not a yes/no value": "oui ou non",
-                       "not a text value": "valeur invalide"}},
-    "en": {"send": "Send", "required": "required", "yes": "Yes", "choose": "Choose…",
-           "fix": "Please correct the highlighted fields.", "thanks": "Thank you",
-           "closed": "Form closed", "gone": "Invalid link", "busy": "Try again later",
-           "never_pw": "Never enter a password in this form.", "by": "Form sent to",
-           "reasons": {}},
+    "fr": {"closed": "Formulaire fermé", "gone": "Lien invalide", "busy": "Réessayez plus tard",
+           "left": "Cette page a tenté de quitter le formulaire."},
+    "en": {"closed": "Form closed", "gone": "Invalid link", "busy": "Try again later",
+           "left": "This page tried to leave the form."},
 }
 
-_INPUT = {"number": "text", "date": "date", "datetime": "datetime-local", "url": "url",
-          "email": "email", "phone": "tel", "text": "text", "enum": "text"}
-
-_STYLE = """
-*{box-sizing:border-box}body{margin:0;background:#f6f6f4;color:#1c1c1a;
-font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5}
-.wrap{max-width:640px;margin:0 auto;padding:32px 18px 48px}
-.org{display:flex;align-items:center;gap:10px;color:#666;font-size:14px;font-weight:600}
-.org img{width:32px;height:32px;border-radius:8px;object-fit:cover}
-h1{font-size:26px;line-height:1.2;margin:14px 0 6px}.intro{color:#444;white-space:pre-line}
-.card{background:#fff;border:1px solid #e4e4df;border-radius:14px;padding:22px;margin-top:18px}
-label{display:block;font-weight:600;font-size:15px;margin:16px 0 6px}
-label:first-child{margin-top:0}.req{color:#b42318;font-weight:400;font-size:13px}
-.help{color:#666;font-size:13px;margin:-2px 0 6px}
-input,select,textarea{width:100%;font:inherit;padding:10px 12px;border:1px solid #cfcfc8;
-border-radius:9px;background:#fff}textarea{min-height:110px}
-input[type=checkbox]{width:auto;margin-right:8px}.chk{font-weight:400;display:flex;align-items:center}
-.err{color:#b42318;font-size:13px;margin-top:4px}.bad input,.bad select,.bad textarea{border-color:#b42318}
-.alert{background:#fef3f2;color:#b42318;border-radius:9px;padding:10px 12px;margin-bottom:8px}
-button{margin-top:22px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;
-border-radius:10px;background:#1c1c1a;color:#fff;cursor:pointer}
-.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
-footer{margin-top:22px;color:#888;font-size:12px}
-"""
+_STYLE_MESSAGE = (
+    "body{margin:0;background:#f6f6f4;color:#1c1c1a;font-family:system-ui,-apple-system,"
+    "Segoe UI,Roboto,sans-serif;line-height:1.5}.w{max-width:560px;margin:0 auto;"
+    "padding:48px 18px}h1{font-size:24px;margin:0 0 8px}")
 
 
 def langue(accept_language: Optional[str]) -> str:
     return "fr" if (accept_language or "fr").strip().lower()[:2] != "en" else "en"
 
 
-def _shell(lang: str, titre: str, corps: str, org_name: Optional[str] = None,
-           logo: Optional[str] = None) -> str:
+def _js(v) -> str:
+    """Une valeur JS sûre DANS un `<script>` : aucun `<` brut (ni `</script>`, ni
+    `<!--`), ni séparateur de ligne Unicode."""
+    return (json.dumps(v, ensure_ascii=False).replace("<", "\\u003c")
+            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
+def srcdoc(page: str) -> str:
+    """Le document du cadre : SA politique et le pont D'ABORD — rien de l'auteur ne
+    s'exécute avant — puis la page telle qu'écrite."""
+    return (f'<meta http-equiv="Content-Security-Policy" content="{html.escape(_CSP_CADRE)}">'
+            f"<script>{PONT}</script>{page}")
+
+
+def hote(servie: dict, url_envoi: str, lang: str, corps_max: int) -> str:
     e = html.escape
-    tete = ""
-    if org_name:
-        img = (f'<img src="{e(logo)}" alt="">' if logo and logo.startswith("https://")
-               else "")
-        tete = f'<div class=org>{img}<span>{e(org_name)}</span></div>'
+    js = _HOTE_JS % {"url": _js(url_envoi), "srcdoc": _js(srcdoc(servie["page"])),
+                     "parti": _js(_T[lang]["left"]), "max": corps_max}
+    return (f"<!DOCTYPE html><html lang={lang}><head><meta charset=utf-8>"
+            '<meta name=viewport content="width=device-width, initial-scale=1">'
+            f"<meta name=robots content=noindex><title>{e(servie.get('title') or '')}</title>"
+            "<style>html,body{margin:0;height:100%}iframe{border:0;display:block;"
+            "width:100%;height:100%}</style></head><body>"
+            '<iframe id=p sandbox="allow-scripts allow-forms" referrerpolicy=no-referrer '
+            f'title="{e(servie.get("title") or "Form")}"></iframe>'
+            f"<script>{js}</script></body></html>")
+
+
+def message(lang: str, titre_cle: str, texte: str) -> str:
+    e = html.escape
+    titre = _T[lang].get(titre_cle, titre_cle)
     return (f"<!DOCTYPE html><html lang={lang}><head><meta charset=utf-8>"
             '<meta name=viewport content="width=device-width, initial-scale=1">'
             f"<meta name=robots content=noindex><title>{e(titre)}</title>"
-            f"<style>{_STYLE}</style></head><body><div class=wrap>{tete}{corps}"
-            f"<footer>{e(_T[lang]['never_pw'])}</footer></div></body></html>")
-
-
-def _champ(c: dict, valeur, faute: Optional[str], t: dict) -> str:
-    e = html.escape
-    key, typ = c["key"], c["type"]
-    nom = e(key)
-    req = " required" if c.get("required") else ""
-    marque = f' <span class=req>({t["required"]})</span>' if c.get("required") else ""
-    aide = f'<div class=help>{e(c["help"])}</div>' if c.get("help") else ""
-    v = "" if valeur is None else str(valeur)
-    if typ == "bool":
-        coche = " checked" if v.lower() in ("on", "true", "1", "yes", "oui") else ""
-        ctrl = (f'<label class=chk><input type=checkbox name="{nom}"{coche}{req}>'
-                f'{e(c["label"])}{marque}</label>')
-        lib = ""
-    else:
-        lib = f'<label for="f-{nom}">{e(c["label"])}{marque}</label>'
-        if c.get("options"):
-            opts = "".join(
-                f'<option value="{e(o)}"{" selected" if o == v else ""}>{e(o)}</option>'
-                for o in c["options"])
-            ctrl = (f'<select id="f-{nom}" name="{nom}"{req}><option value="">'
-                    f'{e(t["choose"])}</option>{opts}</select>')
-        elif c.get("multiline"):
-            ctrl = (f'<textarea id="f-{nom}" name="{nom}" maxlength={fm.MAX_VALEUR}{req}>'
-                    f'{e(v)}</textarea>')
-        else:
-            mode = ' inputmode=decimal' if typ == "number" else ""
-            ctrl = (f'<input id="f-{nom}" name="{nom}" type={_INPUT.get(typ, "text")}{mode} '
-                    f'maxlength={fm.MAX_VALEUR} value="{e(v)}"{req}>')
-    err = ""
-    if faute:
-        err = f'<div class=err>{e(t["reasons"].get(faute, faute))}</div>'
-    classe = ' class=bad' if faute else ""
-    return f"<div{classe}>{lib}{aide}{ctrl}{err}</div>"
-
-
-def formulaire(apercu: dict, lang: str, *, valeurs: Optional[dict] = None,
-               fautes: Optional[dict] = None, alerte: Optional[str] = None) -> str:
-    t, e = _T[lang], html.escape
-    valeurs, fautes = valeurs or {}, fautes or {}
-    champs = "".join(_champ(c, valeurs.get(c["key"]), fautes.get(c["key"]), t)
-                     for c in apercu["fields"])
-    tete = f'<div class=alert>{e(alerte)}</div>' if alerte else ""
-    intro = f'<p class=intro>{e(apercu["intro"])}</p>' if apercu.get("intro") else ""
-    pot = (f'<div class=hp aria-hidden=true><input name="{fm.HONEYPOT}" tabindex=-1 '
-           'autocomplete=off></div>')
-    corps = (f"<h1>{e(apercu['title'])}</h1>{intro}<form class=card method=post "
-             f'accept-charset=utf-8>{tete}{champs}{pot}<button type=submit>{e(t["send"])}'
-             "</button></form>")
-    return _shell(lang, apercu["title"], corps, apercu.get("org_name"),
-                  apercu.get("org_logo_url"))
-
-
-def message(lang: str, titre_cle: str, texte: str, apercu: Optional[dict] = None) -> str:
-    t, e = _T[lang], html.escape
-    titre = t.get(titre_cle, titre_cle)
-    corps = f'<h1>{e(titre)}</h1><div class=card><p>{e(texte)}</p></div>'
-    return _shell(lang, titre, corps, (apercu or {}).get("org_name"),
-                  (apercu or {}).get("org_logo_url"))
+            f"<style>{_STYLE_MESSAGE}</style></head><body><div class=w><h1>{e(titre)}</h1>"
+            f"<p>{e(texte)}</p></div></body></html>")

@@ -17,14 +17,15 @@ from typing import Optional
 
 from ._conn import _connect
 
-_FORM = ("id, org_id, ns_id, title, intro, fields, hidden, success_message, trigger_id, "
+#: Sans la `page` (jusqu'à un million de caractères) : une liste ne la porte jamais.
+_FORM = ("id, org_id, ns_id, title, page_rev, fields, hidden, prefill, trigger_id, "
          "daily_cap, day_start, day_count, expires_at, closed_at, created_by, created_at, "
          "updated_at")
 _LIEN = ("id, form_id, row_id, token_enc, single_use, expires_at, used_at, submissions, "
          "revoked_at, created_by, created_at")
 
 #: Les colonnes qu'une mise à jour peut toucher — rien d'autre (jamais `org_id`, `ns_id`).
-MODIFIABLES = ("title", "intro", "fields", "hidden", "success_message", "trigger_id",
+MODIFIABLES = ("title", "page", "fields", "hidden", "prefill", "trigger_id",
                "daily_cap", "expires_at")
 _JSON = ("fields", "hidden")
 
@@ -33,21 +34,23 @@ def _val(col: str, v):
     return json.dumps(v) if col in _JSON and v is not None else v
 
 
-def creer(*, org_id: int, ns_id: int, title: str, intro: Optional[str], fields: list,
-          hidden: dict, success_message: Optional[str], trigger_id: Optional[int],
+def creer(*, org_id: int, ns_id: int, title: str, page: str, fields: list,
+          hidden: dict, prefill: bool, trigger_id: Optional[int],
           daily_cap: int, expires_at, created_by: str) -> dict:
     with _connect() as conn:
         return dict(conn.execute(
-            f"INSERT INTO datastore_forms (org_id, ns_id, title, intro, fields, hidden, "
-            f"success_message, trigger_id, daily_cap, expires_at, created_by) "
+            f"INSERT INTO datastore_forms (org_id, ns_id, title, page, fields, hidden, "
+            f"prefill, trigger_id, daily_cap, expires_at, created_by) "
             f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {_FORM}",
-            (int(org_id), int(ns_id), title, intro, json.dumps(fields), json.dumps(hidden),
-             success_message, trigger_id, int(daily_cap), expires_at, created_by)).fetchone())
+            (int(org_id), int(ns_id), title, page, json.dumps(fields), json.dumps(hidden),
+             bool(prefill), trigger_id, int(daily_cap), expires_at,
+             created_by)).fetchone())
 
 
-def lire(form_id: int) -> Optional[dict]:
+def lire(form_id: int, *, avec_page: bool = False) -> Optional[dict]:
+    cols = _FORM + (", page" if avec_page else "")
     with _connect() as conn:
-        r = conn.execute(f"SELECT {_FORM} FROM datastore_forms WHERE id = %s",
+        r = conn.execute(f"SELECT {cols} FROM datastore_forms WHERE id = %s",
                          (int(form_id),)).fetchone()
         return dict(r) if r else None
 
@@ -68,6 +71,9 @@ def modifier(form_id: int, changes: dict) -> Optional[dict]:
     if not cols:
         return lire(form_id)
     sets = ", ".join(f"{c} = %s" for c in cols)
+    if "page" in cols:
+        # Une version de plus : la page servie se date par son numéro.
+        sets += ", page_rev = page_rev + 1"
     with _connect() as conn:
         r = conn.execute(
             f"UPDATE datastore_forms SET {sets}, updated_at = now() WHERE id = %s "
@@ -144,14 +150,16 @@ def liens(form_id: int) -> list[dict]:
             "ORDER BY id DESC LIMIT 500", (int(form_id),)).fetchall()]
 
 
-def par_empreinte(token_hash: str) -> Optional[dict]:
-    """Le lien ET son formulaire, ou None. Révoqué compris : l'appelant dit pourquoi."""
+def par_empreinte(token_hash: str, *, avec_page: bool = False) -> Optional[dict]:
+    """Le lien ET son formulaire, ou None. Révoqué compris : l'appelant dit pourquoi.
+    La `page` seulement si on la sert."""
     with _connect() as conn:
         r = conn.execute(
             "SELECT l.id AS link_id, l.row_id, l.single_use, l.expires_at AS link_expires_at, "
-            "l.used_at, l.revoked_at, f.id, f.org_id, f.ns_id, f.title, f.intro, f.fields, "
-            "f.hidden, f.success_message, f.trigger_id, f.daily_cap, f.expires_at, "
-            "f.closed_at, f.created_by, "
+            "l.used_at, l.revoked_at, f.id, f.org_id, f.ns_id, f.title, f.fields, "
+            "f.hidden, f.prefill, f.trigger_id, f.daily_cap, f.expires_at, "
+            "f.closed_at, f.created_by, f.page_rev, "
+            + ("f.page, " if avec_page else "") +
             # Échu, jugé par la BASE : les dates sortent du pool en texte nu
             # (`_conn._str_dict_row`), une comparaison en Python se tromperait.
             "(f.expires_at IS NOT NULL AND f.expires_at <= now()) AS form_expired, "

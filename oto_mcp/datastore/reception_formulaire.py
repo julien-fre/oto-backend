@@ -35,11 +35,11 @@ logger = logging.getLogger(__name__)
 INTROUVABLE = "This form link is not valid."
 
 
-def _resoudre(jeton: str) -> dict:
+def _resoudre(jeton: str, *, avec_page: bool = False) -> dict:
     """Le lien et son formulaire, ouverts — ou `FormRefus`."""
     if not jeton or len(jeton) > 200:
         raise fm.FormRefus(404, "form_not_found", INTROUVABLE)
-    lien = dbf.par_empreinte(jetons_de_lien.empreinte(jeton))
+    lien = dbf.par_empreinte(jetons_de_lien.empreinte(jeton), avec_page=avec_page)
     if lien is None or lien.get("revoked_at") is not None:
         raise fm.FormRefus(404, "form_not_found", INTROUVABLE)
     if lien.get("closed_at") is not None or lien.get("form_expired") \
@@ -62,21 +62,43 @@ def _schema(ns_id: int) -> Optional[dict]:
 
 
 def apercu(jeton: str) -> dict:
-    """Ce que la page montre : titre, intro, champs, et l'org qui demande."""
+    """Ce que `oto.load()` rend à la page : le titre, les champs qu'elle peut envoyer
+    (type et options relus au schéma), et — lien d'une ligne, `prefill` posé — les
+    valeurs de CES champs dans SA ligne, rien d'autre (ni valeurs cachées, ni colonnes
+    hors formulaire)."""
     lien = _resoudre(jeton)
+    schema = _schema(lien["ns_id"])
+    champs = fm.vue_publique(lien, schema)
+    out = {"title": lien["title"], "fields": champs, "values": None}
+    if lien.get("prefill") and lien.get("row_id"):
+        out["values"] = _valeurs_de_la_ligne(lien, [c["key"] for c in champs])
+    return out
+
+
+def page_servie(jeton: str) -> dict:
+    """La page à servir (le HTML de l'auteur) et ce que l'hôte en affiche : titre, org."""
+    lien = _resoudre(jeton, avec_page=True)
     from .. import org_store
     org = org_store.get_org(int(lien["org_id"])) or {}
-    logo = org_store.effective_logo_url(org) if org else None
-    return {"title": lien["title"], "intro": lien.get("intro"),
-            "fields": fm.vue_publique(lien, _schema(lien["ns_id"])),
-            "org_name": org.get("name"), "org_logo_url": logo,
-            "honeypot": fm.HONEYPOT}
+    return {"title": lien["title"], "page": lien.get("page") or "",
+            "page_rev": lien.get("page_rev"), "org_name": org.get("name")}
+
+
+def _valeurs_de_la_ligne(lien: dict, cles: list[str]) -> dict:
+    from .core import make_org_store
+    store = make_org_store(int(lien["org_id"]), allowed_ns_ids={int(lien["ns_id"])})
+    try:
+        ligne = store.get_row(str(lien["ns_id"]), str(lien["row_id"]))
+    except (RowNotFound, DatastoreNotFound):
+        raise fm.FormRefus(410, "form_closed", "This form is closed.") from None
+    return {k: ligne.get(k) for k in cles
+            if isinstance(ligne.get(k), (str, int, float, bool))}
 
 
 def recevoir(jeton: str, data: Any, ip: Optional[str]) -> dict:
     lien = _resoudre(jeton)
     form_id, ns_id, org_id = int(lien["id"]), int(lien["ns_id"]), int(lien["org_id"])
-    succes = {"ok": True, "message": lien.get("success_message")}
+    succes = {"ok": True}
     if isinstance(data, dict) and str(data.get(fm.HONEYPOT) or "").strip():
         logger.info("formulaire %s : pot de miel rempli, rien d'écrit", form_id)
         return succes
