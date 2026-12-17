@@ -80,11 +80,13 @@ def recevoir(jeton: str, data: Any, ip: Optional[str]) -> dict:
     if isinstance(data, dict) and str(data.get(fm.HONEYPOT) or "").strip():
         logger.info("formulaire %s : pot de miel rempli, rien d'écrit", form_id)
         return succes
+    schema = _schema(ns_id)
+    ligne = fm.juger(lien, schema, data)
+    # Le débit borne les ÉCRITURES : pris après le jugement, une réponse à corriger
+    # ne coûte rien à qui la corrige (une adresse de bureau, trois fautes de saisie).
     if not fm.debit_ok(ip, form_id):
         raise fm.FormRefus(429, "rate_limited", "Too many answers from this connection. "
                            "Try again in a few minutes.")
-    schema = _schema(ns_id)
-    ligne = fm.juger(lien, schema, data)
     row_id = lien.get("row_id")
     if row_id is None and decl.creation_refusee(schema):
         # Ce tableau n'accepte pas de ligne neuve : son append MODIFIERAIT une ligne.
@@ -159,7 +161,10 @@ def _prevenir(lien: dict, row_id: str) -> None:
         entree = runner_hook.instruction_augmentee(t.get("input") or "", corps,
                                                    runner_hook.INLINE, None,
                                                    trigger_id=int(t["id"]))
-        runner_hook.enfiler(t, f"form:{lien['id']}:{row_id}"[:200], "form",
+        # Une marque par RÉPONSE : un lien de ligne réutilisable écrit la même ligne
+        # plusieurs fois, et `enfiler` écarte une marque déjà acceptée.
+        externe = f"form:{lien['id']}:{row_id}:{fm.nouvelle_soumission()}"
+        runner_hook.enfiler(t, externe[:200], "form",
                             corps=corps, entree=entree)
     except Exception as e:  # noqa: BLE001 — journalisé ; la ligne est écrite
         logger.warning("formulaire %s : agent %s non prévenu (%s)", lien["id"],

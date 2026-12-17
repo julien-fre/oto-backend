@@ -4083,8 +4083,11 @@ webhook. Signature et prise de rendez-vous restent hors du sujet (outils tiers).
   qu'elle, à usage unique par défaut, 30 jours ; montré une fois (empreinte seule).
 - **L'agent prévenu** (`trigger_id`, optionnel) : un agent `webhook` de l'org, dont la
   personne est propriétaire ou admin de l'org ; enfilé par `runner_hook.enfiler` avec une
-  RÉFÉRENCE `{event, form_id, datastore, row_id}`, jamais les réponses. Son refus ne fait
-  pas échouer la réception. `daily_cap` borne ses lancements.
+  RÉFÉRENCE `{event, form_id, datastore, row_id}`, jamais les réponses — jointe en ligne
+  quel que soit son `payload_mode` (des numéros écrits par nous ; en `ignore` il ne saurait
+  pas quelle ligne lire), sous une marque par réponse (un lien de ligne réutilisable le
+  prévient à chaque fois). Son refus ne fait pas échouer la réception. `daily_cap` borne
+  ses lancements.
 
 **Répondre** — `GET|POST /f/{token}` (`api/formulaires.py`, route écrite à la main : sans
 jeton, corps de formulaire natif, réponse HTML). La page n'a **aucun script**
@@ -4092,15 +4095,19 @@ jeton, corps de formulaire natif, réponse HTML). La page n'a **aucun script**
 `no-store`, `no-referrer`, `noindex`. `Accept: application/json` → l'aperçu en JSON ; un
 POST JSON → une réponse JSON. La décision vit dans `datastore/reception_formulaire.py` :
 
-1. le lien par empreinte ; fermé / expiré → `410 form_closed`, servi → `410 link_used`,
+1. le lien par empreinte ; fermé / expiré (échéance jugée en SQL : les dates sortent du
+   pool en texte nu) → `410 form_closed`, servi → `410 link_used`,
    inconnu ou révoqué → `404 form_not_found` ;
 2. l'org n'est pas suspendue (`403 org_suspended`, `docs/orgs-suspendues.md`) ;
 3. le pot de miel (`website_url_confirm`) : accepté en silence, rien d'écrit ;
-4. le débit par adresse (seaux en mémoire : 20/h tous formulaires, 10/h par formulaire,
-   `429 rate_limited`), en plus de la classe `sensible` de `limite_debit` (`/f/`) ;
-5. le jugement : la ligne est CONSTRUITE depuis les champs du formulaire — une clé reçue
+4. le jugement : la ligne est CONSTRUITE depuis les champs du formulaire — une clé reçue
    hors formulaire (`_id`, une couche, une autre colonne) est `400 unknown_field`, jamais
-   transmise ; fautes par champ `400 invalid_fields` ;
+   transmise ; fautes par champ `400 invalid_fields` ; un champ laissé vide n'est pas
+   écrit (il ne vide pas la valeur portée) ;
+5. le débit par adresse, APRÈS le jugement (il borne les écritures ; corriger une faute ne
+   coûte rien) : seaux en mémoire, 20/h tous formulaires (rafale 5), 10/h par formulaire
+   (rafale 3), `429 rate_limited` ; l'adresse est celle de `client_trace.pick_ip` (en-têtes
+   lus des seuls proxys déclarés), en plus de la classe `sensible` de `limite_debit` (`/f/`) ;
 6. la place du jour (`429 form_daily_cap`, un `UPDATE … RETURNING`, multi-processus), puis
    l'usage unique — **les deux rendus si l'écriture échoue** : une réponse à corriger ne
    brûle pas un lien ;

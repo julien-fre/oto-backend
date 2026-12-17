@@ -284,6 +284,19 @@ def test_le_debit_par_adresse_refuse_sans_ecrire(banc, monkeypatch):
     assert len(_lignes(ns_id)) == 2
 
 
+def test_des_fautes_corrigees_ne_coutent_pas_le_debit(banc, monkeypatch):
+    from oto_mcp.datastore import formulaires as fm
+    client, org = banc
+    # Les seaux de PRODUCTION : trois réponses à corriger, puis la bonne passe.
+    monkeypatch.setattr(fm, "_PAR_ADRESSE", fm._Seau(20, 5))
+    monkeypatch.setattr(fm, "_PAR_ADRESSE_FORM", fm._Seau(10, 3))
+    ns_id = _tableau(org)
+    jeton = _jeton(_creer(client, org, ns_id)["public_url"])
+    for _ in range(3):
+        assert client.post(f"/f/{jeton}", json={"nom": "", "email": "x"}).status_code == 400
+    assert client.post(f"/f/{jeton}", json={"nom": "Ada"}).status_code == 200
+
+
 # ── 5. l'agent prévenu, l'expiration, la mise à jour, le filtre ─────────────────
 
 def _jobs(org: int) -> list[dict]:
@@ -353,9 +366,29 @@ def test_un_lien_de_ligne_reutilisable_accepte_plusieurs_reponses(banc):
     lien = _op(client, org, op="link", form=f["id"], row_id=rid,
                single_use=False).json()["link"]
     jeton = _jeton(lien["url"])
-    assert client.post(f"/f/{jeton}", json={"nom": "un"}).status_code == 200
-    assert client.post(f"/f/{jeton}", json={"nom": "deux"}).status_code == 200
-    assert [l["data"]["nom"] for l in _lignes(ns_id)] == ["deux"]
+    assert client.post(f"/f/{jeton}", json={"nom": "un", "email": "u@x.fr"}).status_code == 200
+    # Un champ facultatif laissé vide ne vide pas la valeur déjà portée.
+    assert client.post(f"/f/{jeton}", json={"nom": "deux", "email": ""}).status_code == 200
+    lignes = _lignes(ns_id)
+    assert [l["data"]["nom"] for l in lignes] == ["deux"]
+    assert lignes[0]["data"]["email"] == "u@x.fr"
+
+
+def test_chaque_reponse_d_un_lien_reutilisable_previent_l_agent(banc):
+    from oto_mcp import db
+    client, org = banc
+    ns_id = _tableau(org)
+    agent = db.create_trigger(org, ADMIN, procedure="p", tz="UTC", model="claude-sonnet-5",
+                              tools=["a"], kind="webhook")
+    f = _creer(client, org, ns_id, trigger_id=agent["id"])
+    rid = client.post(f"/api/datastores/{ns_id}/rows", headers=_h(org),
+                      json={"nom": "D"}).json()["_id"]
+    lien = _op(client, org, op="link", form=f["id"], row_id=rid,
+               single_use=False).json()["link"]
+    avant = len(_jobs(org))
+    for nom in ("un", "deux"):
+        assert client.post(f"/f/{_jeton(lien['url'])}", json={"nom": nom}).status_code == 200
+    assert len(_jobs(org)) == avant + 2
 
 
 def test_update_rejuge_les_champs_et_la_page_suit(banc):
