@@ -282,3 +282,98 @@ def test_le_debit_par_adresse_refuse_sans_ecrire(banc, monkeypatch):
     codes = [client.post(f"/f/{jeton}", json={"nom": str(i)}).status_code for i in range(3)]
     assert codes == [200, 200, 429]
     assert len(_lignes(ns_id)) == 2
+
+
+# ── 5. l'agent prévenu, l'expiration, la mise à jour, le filtre ─────────────────
+
+def _jobs(org: int) -> list[dict]:
+    from oto_mcp.db._conn import _connect
+    with _connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT payload FROM runner_jobs WHERE org_id = %s ORDER BY id", (org,)).fetchall()]
+
+
+def test_l_agent_webhook_est_enfile_avec_une_reference_seulement(banc):
+    from oto_mcp import db
+    client, org = banc
+    ns_id = _tableau(org)
+    agent = db.create_trigger(org, ADMIN, procedure="p", tz="UTC", model="claude-sonnet-5",
+                              tools=["a"], kind="webhook")
+    programme = db.create_trigger(org, ADMIN, procedure="p", tz="UTC",
+                                  model="claude-sonnet-5", tools=["a"], cron="0 7 * * *")
+    r = _op(client, org, op="create", datastore=str(ns_id), title="x", fields=["nom"],
+            trigger_id=programme["id"])
+    assert r.status_code == 400 and r.json()["error"] == "invalid_trigger", r.text
+    avant = len(_jobs(org))
+    f = _creer(client, org, ns_id, trigger_id=agent["id"])
+    r = client.post(f"/f/{_jeton(f['public_url'])}", json={"nom": "Secret Ada"})
+    assert r.status_code == 200, r.text
+    jobs = _jobs(org)
+    assert len(jobs) == avant + 1
+    charge = str(jobs[-1]["payload"])
+    assert f"{f['id']}" in charge and str(ns_id) in charge
+    assert "Secret Ada" not in charge   # une référence, jamais les réponses
+
+
+def test_un_formulaire_ou_un_lien_expire_est_ferme(banc):
+    from oto_mcp.db._conn import _connect
+    client, org = banc
+    ns_id = _tableau(org)
+    f = _creer(client, org, ns_id)
+    jeton = _jeton(f["public_url"])
+    with _connect() as conn:
+        conn.execute("UPDATE datastore_forms SET expires_at = NOW() - interval '1 minute' "
+                     "WHERE id = %s", (f["id"],))
+    assert client.get(f"/f/{jeton}").status_code == 410
+    assert client.post(f"/f/{jeton}", json={"nom": "x"}).json()["error"] == "form_closed"
+
+    f2 = _creer(client, org, ns_id)
+    rid = client.post(f"/api/datastores/{ns_id}/rows", headers=_h(org),
+                      json={"nom": "D"}).json()["_id"]
+    lien = _op(client, org, op="link", form=f2["id"], row_id=rid).json()["link"]
+    with _connect() as conn:
+        conn.execute("UPDATE datastore_form_links SET expires_at = NOW() - interval '1 minute' "
+                     "WHERE id = %s", (lien["id"],))
+    assert client.get(f"/f/{_jeton(lien['url'])}").status_code == 410
+    assert client.post(f"/f/{_jeton(lien['url'])}", json={"nom": "x"}).status_code == 410
+
+
+def test_un_lien_de_ligne_reutilisable_accepte_plusieurs_reponses(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    f = _creer(client, org, ns_id)
+    rid = client.post(f"/api/datastores/{ns_id}/rows", headers=_h(org),
+                      json={"nom": "D"}).json()["_id"]
+    lien = _op(client, org, op="link", form=f["id"], row_id=rid,
+               single_use=False).json()["link"]
+    jeton = _jeton(lien["url"])
+    assert client.post(f"/f/{jeton}", json={"nom": "un"}).status_code == 200
+    assert client.post(f"/f/{jeton}", json={"nom": "deux"}).status_code == 200
+    assert [l["data"]["nom"] for l in _lignes(ns_id)] == ["deux"]
+
+
+def test_update_rejuge_les_champs_et_la_page_suit(banc):
+    client, org = banc
+    ns_id = _tableau(org, {"fields": [
+        {"key": "nom", "type": "text"}, {"key": "email", "type": "email"},
+        {"key": "source", "type": "text"}, {"key": "score", "type": "number",
+                                            "readonly": True}]})
+    f = _creer(client, org, ns_id)
+    for champs in (["score"], ["inconnue"]):
+        r = _op(client, org, op="update", form=f["id"], fields=champs)
+        assert r.status_code == 400, r.text
+    r = _op(client, org, op="update", form=f["id"], fields=["email"], title="Nouveau")
+    assert r.status_code == 200, r.text
+    apercu = client.get(f"/f/{_jeton(f['public_url'])}",
+                        headers={"Accept": "application/json"}).json()
+    assert apercu["title"] == "Nouveau" and [c["key"] for c in apercu["fields"]] == ["email"]
+    r = client.post(f"/f/{_jeton(f['public_url'])}", json={"nom": "x"})
+    assert r.status_code == 400 and r.json()["error"] == "unknown_field"
+
+
+def test_list_filtre_par_tableau(banc):
+    client, org = banc
+    t1, t2 = _tableau(org), _tableau(org)
+    f1, f2 = _creer(client, org, t1), _creer(client, org, t2)
+    ids = [x["id"] for x in _op(client, org, op="list", datastore=str(t1)).json()["forms"]]
+    assert f1["id"] in ids and f2["id"] not in ids

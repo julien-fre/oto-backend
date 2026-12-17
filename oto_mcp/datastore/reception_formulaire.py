@@ -159,7 +159,7 @@ def _prevenir(lien: dict, row_id: str) -> None:
             logger.warning("formulaire %s : agent %s introuvable ou pas un webhook",
                            lien["id"], lien["trigger_id"])
             return
-        runner_hook.enfiler(t, f"form:{lien['id']}:{row_id}"[:200], "tulina-form",
+        runner_hook.enfiler(t, f"form:{lien['id']}:{row_id}"[:200], "form",
                             corps={"event": "form.submitted", "form_id": int(lien["id"]),
                                    "datastore": int(lien["ns_id"]), "row_id": row_id})
     except Exception as e:  # noqa: BLE001 — journalisé ; la ligne est écrite
