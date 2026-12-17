@@ -15,7 +15,7 @@ trouve posées par le démarrage si la révision n'a pas encore joué.
 Retour arrière : retire les deux tables. Les formulaires et leurs liens se perdent ; les
 lignes déjà reçues restent dans leurs tableaux.
 
-Révision : 20261217_1200_formulaires_publics
+Révision : 20261217_1200_formulaires
 Précédente : 20261216_1105_triggers_recette
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ from alembic import op
 
 from oto_mcp.db.schema.datastore import FORMULAIRES
 
-revision = "20261217_1200_formulaires_publics"
+revision = "20261217_1200_formulaires"
 down_revision = "20261216_1105_triggers_recette"
 branch_labels = None
 depends_on = None

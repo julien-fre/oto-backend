@@ -4110,6 +4110,6 @@ POST JSON → une réponse JSON. La décision vit dans `datastore/reception_form
    public). Un refus du format déclaré → `400 invalid_fields` générique (le message du
    store, écrit pour un agent, n'est pas servi).
 
-- Révision `20261217_1200_formulaires_publics` (le démarrage pose le même DDL,
+- Révision `20261217_1200_formulaires` (le démarrage pose le même DDL,
   `db/schema/datastore.py::FORMULAIRES`). Pas de dépôt de fichier dans un formulaire à ce
   jour (TODO : brancher les fichiers durables de ligne quand ils existeront).

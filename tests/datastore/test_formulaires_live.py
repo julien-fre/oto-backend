@@ -46,7 +46,12 @@ def banc(live):
 
 
 @pytest.fixture(autouse=True)
-def _cle(cle_maitre):
+def _cle(cle_maitre, monkeypatch):
+    # Tous les appels du banc viennent de la même adresse : des seaux neufs par
+    # test, sinon le débit par adresse d'un test refuse le suivant.
+    from oto_mcp.datastore import formulaires as fm
+    monkeypatch.setattr(fm, "_PAR_ADRESSE", fm._Seau(20, 50))
+    monkeypatch.setattr(fm, "_PAR_ADRESSE_FORM", fm._Seau(10, 50))
     return cle_maitre
 
 
@@ -266,3 +271,14 @@ def test_org_suspendue_ferme_le_formulaire(banc, monkeypatch):
     r = client.post(f"/f/{jeton}", json={"nom": "x"})
     assert r.status_code == 403 and r.json()["error"] == org_suspension.CODE
     assert _lignes(ns_id) == []
+
+
+def test_le_debit_par_adresse_refuse_sans_ecrire(banc, monkeypatch):
+    from oto_mcp.datastore import formulaires as fm
+    client, org = banc
+    monkeypatch.setattr(fm, "_PAR_ADRESSE_FORM", fm._Seau(10, 2))
+    ns_id = _tableau(org)
+    jeton = _jeton(_creer(client, org, ns_id)["public_url"])
+    codes = [client.post(f"/f/{jeton}", json={"nom": str(i)}).status_code for i in range(3)]
+    assert codes == [200, 200, 429]
+    assert len(_lignes(ns_id)) == 2
