@@ -46,10 +46,13 @@ CLE_REFUS = "recipe_bridge_refusals"
 MAX_REFUS_DISTINCTS = 20
 
 
-def _reponse(issue) -> dict:
-    """L'issue d'`executer_cible`, dans la forme que le pont rend au code."""
+def _reponse(issue, *, nomme: bool = False) -> dict:
+    """L'issue d'`executer_cible`, dans la forme que le pont rend au code. `nomme` : le
+    refus curé d'un outil de plateforme garde son code nommé (`refus_nomme`) au lieu de
+    sa classe (`invalid_input`) — la seule branche `data_create_datastore` le demande."""
     if not issue.ok:
-        return {"ok": False, "code": issue.code or "tool_failed",
+        code = (issue.refus_nomme if nomme else None) or issue.code or "tool_failed"
+        return {"ok": False, "code": code,
                 "message": issue.message or "", "quantity": issue.quantity}
     if issue.retenu:
         return {"ok": False, "code": "redaction_withheld",
@@ -59,7 +62,8 @@ def _reponse(issue) -> dict:
             "quantity": issue.quantity}
 
 
-async def _executer(tool, sub: Optional[str], outil: str, arguments: dict) -> dict:
+async def _executer(tool, sub: Optional[str], outil: str, arguments: dict, *,
+                    nomme: bool = False) -> dict:
     """UN appel ordinaire de l'outil (`moteur._appeler` → `meta.executer_cible`) : ses
     gardes, son journal (`tool_calls`), sa rédaction. Un refus de garde est une réponse."""
     try:
@@ -72,7 +76,7 @@ async def _executer(tool, sub: Optional[str], outil: str, arguments: dict) -> di
         hors_liste = data.get("code") == outils_du_travail.CODE
         code = outils_du_travail.CODE if hors_liste else "call_refused"
         return {"ok": False, "code": code, "message": str(e.error.message)[:500]}
-    return _reponse(issue)
+    return _reponse(issue, nomme=nomme)
 
 
 def _sous_le_nom_d_aujourd_hui(appeler):
@@ -299,7 +303,7 @@ def appeleur_de_recette(fastmcp, sub: Optional[str], *, datastore: Any, ecrire: 
         if refus:
             return refus
         _reserver(nom, fiches)
-        return await _executer(tool, sub, nom, arguments)
+        return await _executer(tool, sub, nom, arguments, nomme=True)
 
     def _reserver(nom: str, fiches: int, *, envoi: bool = False) -> None:
         etat["total"] += fiches

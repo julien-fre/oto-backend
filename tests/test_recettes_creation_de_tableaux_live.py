@@ -287,13 +287,12 @@ def test_une_equipe_de_l_org_du_run(serveur, monde):
 def test_la_garde_de_l_outil_joue_encore_apres_celle_du_pont(serveur, monde):
     """Une équipe de l'org du run dont je ne suis pas : le pont la laisse passer, l'outil
     la refuse (`not_group_member`, PR A) — rien n'est créé. Le pont rétrécit, il
-    n'accorde rien. Le code nommé de l'outil arrive dans le message (`executer_cible`
-    classe un refus d'outil `invalid_input`, comme pour tout outil du pont)."""
+    n'accorde rien. Le code NOMMÉ de l'outil arrive tel quel au code de la recette
+    (`IssueCible.refus_nomme`), pas sa classe `invalid_input`."""
     avant = _nb_tableaux()
     reponse = _creer(serveur, monde, {"datastore": _nom(), "owner": {
         "type": "group", "id": monde["eq_a_sans_moi"]}})
-    assert reponse["ok"] is False and reponse["code"] == "invalid_input", reponse
-    assert "not_group_member" in reponse["message"]
+    assert reponse["ok"] is False and reponse["code"] == "not_group_member", reponse
     assert _nb_tableaux() == avant
 
 
@@ -443,3 +442,33 @@ def test_par_oto_recipe_l_epreuve_ne_cree_rien_et_le_run_cree_dans_l_org_epingle
     refus = appeler(op="run", slug=slug, params={"appel": hors})["receipt"]
     assert refus["result"] == {"code": "owner_outside_run_org"}
     assert _nb_tableaux() == avant + 3
+
+
+def test_un_agent_recette_qui_range_dans_un_projet_bute_sur_oto_project(
+        serveur, monde, monkeypatch):
+    """L'état d'aujourd'hui, constaté (pas tranché) : la liste d'un agent-recette est
+    `oto_recipe` + les `oto.call` littéraux (`_declencheur_recette.outils`) — elle porte
+    `data_create_datastore`, pas `oto_project`. Or `project_id` exige `oto_project` dans
+    la liste du travail (`tools/datastore._exiger_le_lien_dans_le_travail`, PR A) : le
+    run est refusé `tool_not_in_job` AVANT toute création, par l'outil appelé via
+    `executer_cible`. Sans `project_id`, il crée."""
+    from oto_mcp import outils_du_travail, verrou_org
+    from oto_mcp.capabilities import _declencheur_recette as dr
+    source = ("async def run(oto, params):\n"
+              "    return await oto.call(\"data_create_datastore\", params['appel'])\n")
+    monkeypatch.setattr(dr.db_recipes, "get_recipe", lambda *a: {"id": 1})
+    monkeypatch.setattr(dr.db_recipes, "get_version", lambda rid, v: {
+        "body": {"kind": "code", "sources": {"r.py": source}}})
+    liste = dr.outils(monde["org_a"], {"slug": "x", "version": 1})
+    assert liste == ["oto_recipe", OUTIL]
+    monkeypatch.setattr(verrou_org, "travail_de_la_requete",
+                        lambda: types.SimpleNamespace(job_id=41))
+    monkeypatch.setattr(outils_du_travail.db, "charge_du_travail",
+                        lambda job: {"tools": list(liste), "trigger_id": 7})
+    avant = _nb_tableaux()
+    refus = _creer(serveur, monde, {"datastores": [{"datastore": _nom()}],
+                                    "project_id": monde["projet_a"]})
+    assert refus["ok"] is False and refus["code"] == "tool_not_in_job", refus
+    assert "oto_project" in refus["message"] and _nb_tableaux() == avant
+    assert _creer(serveur, monde, {"datastores": [{"datastore": _nom()}]})["ok"]
+    assert _nb_tableaux() == avant + 1

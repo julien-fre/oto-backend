@@ -427,7 +427,7 @@ def test_la_creation_hors_org_du_run_est_refusee_sans_base(monkeypatch):
     async def resoudre(fastmcp, outil):
         return SimpleNamespace(name=outil)
 
-    async def executer(tool, sub, outil, arguments):
+    async def executer(tool, sub, outil, arguments, **kw):
         joues.append(arguments)
         return {"ok": True, "result": {}}
 
