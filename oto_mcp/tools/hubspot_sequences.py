@@ -22,7 +22,8 @@ enrollment-status read, enrollment), and the loop stops starting new contacts af
 **Pre-checks** (each contact, before enrolling — they also run under `dry_run`): the
 contact has an email; it has not opted out of email (`hs_email_optout`) nor
 hard-bounced (`hs_email_hard_bounce_reason_enum`); it is not already enrolled in a
-sequence. HubSpot documents no error codes for enrollment: a refusal that passes the
+sequence (enroll therefore also needs `crm.objects.contacts.read`). HubSpot
+documents no error codes for enrollment: a refusal that passes the
 pre-checks comes back per contact with HubSpot's own status and message.
 """
 from __future__ import annotations
@@ -190,6 +191,11 @@ def register(mcp: FastMCP) -> None:
         except UpstreamHTTPError as e:
             if e.status_code == 404:
                 return {"reason": "contact_not_found"}
+            if _is_missing_scopes(e):
+                # The contact read needs the CONTACTS scope, not a sequences one.
+                refus = translate(e, object_type="contacts")
+                if refus is not None:
+                    raise refus from e
             raise
         props = (contact or {}).get("properties") or {}
         if not props.get("email"):
@@ -205,6 +211,8 @@ def register(mcp: FastMCP) -> None:
         except UpstreamHTTPError as e:
             if e.status_code == 404:
                 return None
+            if _is_missing_scopes(e):
+                raise _scope_refusal(e, SCOPE_READ) from e
             raise
         if status.get("sequenceId"):
             return {"reason": "already_enrolled", "sequence_id": str(status["sequenceId"]),
@@ -294,7 +302,8 @@ def register(mcp: FastMCP) -> None:
 
         ⚠️ Needs a key with USER-LEVEL access, a Sales/Service Hub Pro+ seat for that
         user, and the scopes `automation.sequences.read` +
-        `automation.sequences.enrollments.write`. HubSpot caps enrollments at 1,000
+        `automation.sequences.enrollments.write` (+ `crm.objects.contacts.read` for the
+        pre-checks). HubSpot caps enrollments at 1,000
         per connected inbox per day.
 
         Args:

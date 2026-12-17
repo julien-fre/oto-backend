@@ -119,7 +119,7 @@ to run it on a schedule ("new visitors since the last run"), pass `since` = the 
 - "is this contact already in a sequence?" → `hubspot_sequence` (op `enrollment_status`)
 - "put these 8 contacts in the outbound sequence, sent from my inbox" → `hubspot_sequence_enroll` (`sequence_id`, `contact_ids`, `sender_email` = an inbox connected to hubspot). **this sends emails**: it is its own tool, never an op of the reader
 
-each contact is checked first and skipped with its reason — no email, unsubscribed, hard-bounced, already enrolled, not found. `dry_run=true` runs those checks and enrolls nobody. at most **10 contacts per call**, enrolled one by one (hubspot has no bulk enrollment); a refused key, seat or quota stops the batch and returns the rest under `not_attempted`. hubspot caps enrollments at **1,000 per connected inbox per day**. `user_id` (a hubspot *user* id, not an owner id) selects hubspot's per-user path; without it the key's own path is used.
+each contact is checked first (this reads the contact, so enrolling also needs `crm.objects.contacts.read`) and skipped with its reason — no email, unsubscribed, hard-bounced, already enrolled, not found. `dry_run=true` runs those checks and enrolls nobody. at most **10 contacts per call**, enrolled one by one (hubspot has no bulk enrollment); a refused key, seat or quota stops the batch and returns the rest under `not_attempted`. hubspot caps enrollments at **1,000 per connected inbox per day**. `user_id` (a hubspot *user* id, not an owner id) selects hubspot's per-user path; without it the key's own path is used.
 
 ### searching: order and pages
 

@@ -220,3 +220,20 @@ def test_the_time_budget_leaves_the_rest_not_attempted(client, monkeypatch):
     out = _enroll(contact_ids=["1", "2", "3"])
     assert out["succeeded"] == 1
     assert out["stopped"] == "time_budget" and out["not_attempted"] == ["2", "3"]
+
+
+def test_a_missing_contacts_scope_in_the_precheck_names_the_contacts_scope(client):
+    client.get_object.side_effect = _err(403, {"category": "MISSING_SCOPES", "message": "x"})
+    with pytest.raises(McpError) as e:
+        _enroll(contact_id="1")
+    assert "crm.objects.contacts.read" in str(e.value)
+    assert "enrollments.write" not in str(e.value)
+    client.enroll_in_sequence.assert_not_called()
+
+
+def test_a_missing_read_scope_on_the_status_precheck_names_the_read_scope(client):
+    client.get_contact_enrollment.side_effect = _err(403, {"category": "MISSING_SCOPES",
+                                                           "message": "x"})
+    with pytest.raises(McpError) as e:
+        _enroll(contact_id="1")
+    assert "automation.sequences.read" in str(e.value)
