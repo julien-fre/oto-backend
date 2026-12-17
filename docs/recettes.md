@@ -149,7 +149,9 @@ en Python. Une recette-code se range comme les autres (mêmes tables, même cycl
   Puis un appel ORDINAIRE de l'outil, sous l'identité de qui exécute : ses propres
   gardes jouent encore (membre de l'org ou de l'équipe, écriture sur le projet, portée
   — `docs/datastore.md` §Créer au nom d'un propriétaire), elles reviennent au code en
-  `invalid_input` avec leur code dans le message ; la réponse est celle de l'outil
+  `invalid_input` avec le MESSAGE de l'outil : son code nommé (`data.code`) ne traverse
+  pas `executer_cible`, seul un refus sans phrase (`not_group_member`) le porte en
+  message — distinguer `forbidden` d'`owner_not_in_project_org` se lit à la phrase ; la réponse est celle de l'outil
   (`{results, created, linked, failed, project_id}` pour un lot). Lancée par un agent
   hébergé, la recette n'appelle que les outils de la liste de son travail : un
   agent-recette la reçoit d'office (`_declencheur_recette.outils` lit les `oto.call`
