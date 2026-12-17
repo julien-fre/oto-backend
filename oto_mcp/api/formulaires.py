@@ -50,10 +50,12 @@ _MESSAGES = {
     "fr": {"form_not_found": ("gone", "Ce lien n'est pas valide."),
            "form_closed": ("closed", "Ce formulaire est fermé."),
            "link_used": ("closed", "Ce lien a déjà servi."),
+           "form_not_published": ("closed", "Ce formulaire n'est pas encore en ligne."),
            "org_suspended": ("closed", "Ce formulaire n'est pas disponible.")},
     "en": {"form_not_found": ("gone", "This link is not valid."),
            "form_closed": ("closed", "This form is closed."),
            "link_used": ("closed", "This link has already been used."),
+           "form_not_published": ("closed", "This form is not available yet."),
            "org_suspended": ("closed", "This form is not available.")},
 }
 

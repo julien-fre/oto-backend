@@ -75,13 +75,20 @@ def _op(client, org, sub=ADMIN, **corps):
 PAGE = "<main id=libre><h1>Dites-nous tout</h1><button>Étape 2</button></main>"
 
 
-def _creer(client, org, ns_id, **extra):
+def _creer(client, org, ns_id, *, publier=True, **extra):
+    """Crée le formulaire et — sauf `publier=False` — publie sa page (elle naît
+    brouillon : sans publication, le lien ne sert rien)."""
     extra.setdefault("page", PAGE)
     r = _op(client, org, op="create", datastore=str(ns_id), title="Questionnaire",
             fields=[{"key": "nom", "required": True}, "email"],
             hidden={"source": "formulaire"}, **extra)
     assert r.status_code == 200, r.text
-    return r.json()["form"]
+    f = r.json()["form"]
+    if publier:
+        r = _op(client, org, op="publish", form=f["id"], expected_rev=f["draft_rev"])
+        assert r.status_code == 200, r.text
+        f = {**r.json()["form"], "public_url": f["public_url"]}
+    return f
 
 
 def _jeton(url: str) -> str:
@@ -433,19 +440,75 @@ def test_list_filtre_par_tableau(banc):
 
 # ── 6. la page libre : exigée, versionnée, relue ; la ligne relue par `prefill` ────
 
-def test_sans_page_pas_de_formulaire_et_la_page_se_versionne(banc):
+def test_sans_page_pas_de_formulaire(banc):
     client, org = banc
     ns_id = _tableau(org)
     r = _op(client, org, op="create", datastore=str(ns_id), title="x", fields=["nom"])
     assert r.status_code == 400 and "page" in r.json()["detail"], r.text
+
+
+def test_non_publie_hors_ligne_sans_rien_consommer(banc):
+    client, org = banc
+    ns_id = _tableau(org)
+    rid = client.post(f"/api/datastores/{ns_id}/rows", headers=_h(org),
+                      json={"nom": "Dossier"}).json()["_id"]
+    f = _creer(client, org, ns_id, publier=False)
+    assert f["published"] is False and f["live"] is False and f["draft_rev"] == 1
+    assert f["page_rev"] is None and "page" not in f
+    lien = _op(client, org, op="link", form=f["id"], row_id=rid).json()["link"]
+    for url in (f["public_url"], lien["url"]):
+        j = _jeton(url)
+        r = client.get(f"/f/{j}")
+        assert r.status_code == 404 and PAGE not in r.text
+        r = client.get(f"/f/{j}", headers={"Accept": "application/json"})
+        assert r.json()["error"] == "form_not_published"
+        r = client.post(f"/f/{j}", json={"nom": "x"})
+        assert r.status_code == 404 and r.json()["error"] == "form_not_published"
+    assert [l["data"]["nom"] for l in _lignes(ns_id)] == ["Dossier"]
+    # Publié : le lien de ligne (usage unique) n'a PAS été consommé par les refus.
+    r = _op(client, org, op="publish", form=f["id"], expected_rev=1, note="v1")
+    assert r.status_code == 200, r.text
+    g = r.json()["form"]
+    assert g["live"] and g["page_rev"] == 1 and g["version_note"] == "v1"
+    assert g["draft_rev"] is None and g["published_at"]
+    assert client.post(f"/f/{_jeton(lien['url'])}", json={"nom": "Rempli"}).status_code == 200
+
+
+def test_brouillon_puis_publication(banc):
+    client, org = banc
+    ns_id = _tableau(org)
     f = _creer(client, org, ns_id)
-    assert f["page_rev"] == 1 and "page" not in f
+    assert f["page_rev"] == 1 and f["draft_rev"] is None
+    jeton = _jeton(f["public_url"])
     r = _op(client, org, op="update", form=f["id"], page="<p>Version deux</p>")
-    assert r.json()["form"]["page_rev"] == 2
-    assert _op(client, org, op="get", form=f["id"]).json()["form"]["page"] == \
-        "<p>Version deux</p>"
-    assert "Version deux" in client.get(f"/f/{_jeton(f['public_url'])}").text
-    assert "page" not in _op(client, org, op="list").json()["forms"][0]
+    assert r.json()["form"]["draft_rev"] == 2 and r.json()["form"]["page_rev"] == 1
+    assert "draft" in r.json()["note"]
+    # Le brouillon en attente ne change RIEN en ligne.
+    assert "Version deux" not in client.get(f"/f/{jeton}").text
+    g = _op(client, org, op="get", form=f["id"]).json()["form"]
+    assert g["page"] == PAGE and g["draft_page"] == "<p>Version deux</p>"
+    liste = _op(client, org, op="list").json()["forms"][0]
+    assert "page" not in liste and "draft_page" not in liste and liste["draft_rev"] == 2
+    # Un brouillon changé depuis la lecture : refusé.
+    _op(client, org, op="update", form=f["id"], page="<p>Version trois</p>")
+    r = _op(client, org, op="publish", form=f["id"], expected_rev=2)
+    assert r.status_code == 409 and r.json()["error"] == "draft_conflict"
+    assert _op(client, org, op="publish", form=f["id"]).json()["error"] == "missing_rev"
+    r = _op(client, org, op="publish", form=f["id"], expected_rev=3)
+    assert r.status_code == 200 and r.json()["form"]["page_rev"] == 3
+    assert "Version trois" in client.get(f"/f/{jeton}").text
+    r = _op(client, org, op="publish", form=f["id"], expected_rev=3)
+    assert r.status_code == 409 and r.json()["error"] == "no_draft"
+    # Jeter puis réécrire : le numéro ne revient jamais en arrière.
+    _op(client, org, op="update", form=f["id"], page="<p>Quatre</p>")
+    r = _op(client, org, op="delete_draft", form=f["id"])
+    assert r.status_code == 200 and r.json()["form"]["draft_rev"] is None
+    assert _op(client, org, op="delete_draft", form=f["id"]).json()["error"] == "no_draft"
+    r = _op(client, org, op="update", form=f["id"], page="<p>Cinq</p>")
+    assert r.json()["form"]["draft_rev"] == 5
+    assert _op(client, org, op="publish", form=f["id"],
+               expected_rev=4).json()["error"] == "draft_conflict"
+    assert "Version trois" in client.get(f"/f/{jeton}").text
 
 
 def test_prefill_ne_rend_que_les_champs_de_sa_ligne(banc):

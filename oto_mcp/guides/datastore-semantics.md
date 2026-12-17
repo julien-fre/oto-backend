@@ -746,7 +746,9 @@ a webhook agent. **There is no template: you write the page.**
    Draw your own thank-you screen after `submit` resolves.
 3. `data_form op=create datastore=<number> title=… page="<!doctype html>…" fields=["name",
    {"key": "email", "required": true}, {"key": "revenue", "min": 0}] hidden={"source":
-   "website"}` → `public_url`. `fields` is the **allowlist**: the server rejects any other
+   "website"}` → `public_url` and a `draft_rev`. The page is a **draft**: the link
+   serves nothing until `data_form op=publish form=<id> expected_rev=<draft_rev>`.
+   `fields` is the **allowlist**: the server rejects any other
    key and re-checks every value against the column type and your rules — never rely on
    the page's own checks. Each answer on the public link is a **new row**. The table must
    belong to the **org** and you must govern it.
@@ -758,7 +760,10 @@ a webhook agent. **There is no template: you write the page.**
    `{form_id, datastore, row_id}` (a reference, never the answers — read the row).
    `daily_cap` (default 200/day) bounds answers, and so the agent runs.
 
-Change the page with `op=update page=…` (`page_rev` counts versions; `op=get` returns the
-source). Row history credits `service:form:<id>`. `op=close` / `op=reopen`,
+Change the page with `op=update page=…`: it writes a new **draft** (`draft_rev`), the
+online page (`page_rev`) stays until `op=publish expected_rev=<draft_rev>` (optional
+`note`); `op=delete_draft` discards it. `op=get` returns both sources; there is no
+rendered preview. Ask the person before publishing. `fields`/`hidden`/`prefill` apply
+at once, not through the draft: add a field before publishing the page that sends it. Row history credits `service:form:<id>`. `op=close` / `op=reopen`,
 `op=revoke_link`, `op=list`. No file upload, signature or booking: keep SignWell/Yousign
 and cal.com for those.

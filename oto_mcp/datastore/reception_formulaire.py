@@ -42,6 +42,9 @@ def _resoudre(jeton: str, *, avec_page: bool = False) -> dict:
     lien = dbf.par_empreinte(jetons_de_lien.empreinte(jeton), avec_page=avec_page)
     if lien is None or lien.get("revoked_at") is not None:
         raise fm.FormRefus(404, "form_not_found", INTROUVABLE)
+    if not lien.get("published"):
+        # Jamais publié : ni page, ni lecture, ni réception — avant tout usage du lien.
+        raise fm.FormRefus(404, "form_not_published", "This form is not available yet.")
     if lien.get("closed_at") is not None or lien.get("form_expired") \
             or lien.get("link_expired"):
         raise fm.FormRefus(410, "form_closed", "This form is closed.")

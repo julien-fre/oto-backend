@@ -4070,15 +4070,32 @@ réception, jamais la page.
 
 **Gérer** — `data_form` (MCP) = `POST /api/me/forms` (REST), une capacité à `op`
 (`me.datastore.form`, `capabilities/datastore/forms.py`) : `create`, `list`, `get`,
-`update`, `close`, `reopen`, `link`, `revoke_link`.
+`update`, `publish`, `delete_draft`, `close`, `reopen`, `link`, `revoke_link`.
 
 - **Qui** : ouvrir un tableau à des écritures anonymes est un geste de **gouvernance**
   (`ownership.can_govern`), rejugé à chaque op — y compris `list`/`get`, qui montrent le lien.
 - **Sur quoi** : un tableau possédé par l'**org** de l'appel (`not_an_org_table` sinon).
   La réception écrit sous l'autorité de l'org (`make_org_store`, portée dure sur ce seul
   tableau), jamais sous le compte du créateur : il peut partir, le formulaire reste.
-- **La page** (`page`, ≤ 1 000 000 caractères comme une app, `page_rev` +1 à chaque
-  remplacement ; `op=get` seul la rend, jamais une liste).
+- **La page** (≤ 1 000 000 caractères comme une app ; `op=get` seul la rend, jamais une
+  liste) passe par un **brouillon**, comme une app (`docs/apps.md` §Brouillon et
+  publication) : `create` et `update page=` écrivent `draft_page` et avancent `draft_rev`
+  (un entier qui ne recule JAMAIS, ni à la publication ni au rejet : un vieux numéro ne
+  retombe pas sur un brouillon plus récent). `op=publish expected_rev=<draft_rev>` (note
+  facultative, 500 caractères) promeut le brouillon VU en `page` — `page_rev` = ce
+  `draft_rev`, `published_at`, `version_note` — et le vide, d'un seul `UPDATE … WHERE
+  draft_rev = …` ; brouillon changé → 409 `draft_conflict`, aucun → 409 `no_draft`.
+  `op=delete_draft` le jette (`detruire` dans `tools/effets.py`, comme `publish`).
+  `/f/{jeton}` ne sert QUE la page publiée ; **jamais publié = hors ligne** : page, lecture
+  et réception refusées (404 `form_not_published`), jugé avant tout usage du lien (un lien
+  à usage unique n'est pas consommé). `op=get` rend les deux (`page`/`page_rev`,
+  `draft_page`/`draft_rev`), une liste dit seulement `draft_rev` (brouillon en attente),
+  `published` et `live`. Écarts au modèle des apps : le brouillon est toujours actif (pas
+  d'interrupteur `drafts_enabled`), ne porte que la PAGE (`fields`, `hidden`, `prefill`,
+  titre et plafond valent dès leur écriture — ajouter un champ avant de publier la page qui
+  l'envoie, le retirer après), pas d'historique des versions, et pas d'aperçu rendu : le
+  brouillon se relit en source par `op=get` (un aperçu servi serait un second chemin de
+  publication, et la réception écrit dans le VRAI tableau).
 - **Les champs** (`fields`, `datastore/formulaires.definir`) = la LISTE BLANCHE de ce que
   la page peut envoyer : colonnes **déclarées**, de premier niveau, ni `readonly` ni
   `formula`, ni couche ni clé réservée, d'un type saisissable (`text`, `number`, `date`,

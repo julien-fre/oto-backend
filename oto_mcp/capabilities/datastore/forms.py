@@ -17,7 +17,16 @@ l'org (`make_org_store`), sans personne derrière.
 étapes, conditions, validation, CSS/JS), servi dans un cadre isolé avec un seul pont,
 `oto.submit(values)` / `oto.load()`. `fields` est la LISTE BLANCHE de la réception —
 ce que la page peut envoyer — et le serveur rejuge tout ce qu'elle envoie. Un formulaire
-sans page n'existe pas. `page_rev` compte ses versions.
+sans page n'existe pas.
+
+**Brouillon → publication** (comme une app, `docs/apps.md` §Brouillon et publication) :
+`create` et `update page=` écrivent le BROUILLON (`draft_rev`, qui ne recule jamais) ;
+`op=publish expected_rev=<draft_rev>` le promeut en page EN LIGNE (`page_rev`,
+`published_at`, `note`) ; `op=delete_draft` le jette. `/f/{jeton}` ne sert que la page
+publiée : un formulaire jamais publié n'est pas en ligne (ni page, ni réception). Le
+brouillon ne porte que la page : `fields`, `hidden`, `prefill`, titre et plafond
+valent dès leur écriture. Toujours actif (pas d'interrupteur), pas d'historique des
+versions.
 
 **Les liens.** Le lien PUBLIC (`row_id` absent) crée une ligne par réponse ; il naît avec
 le formulaire et se relit (`op=get`), sauf sur un tableau fermé aux lignes neuves
@@ -50,8 +59,8 @@ JOURS_LIEN_MAX = 365
 
 
 class FormInput(BaseModel):
-    op: Literal["create", "list", "get", "update", "close", "reopen", "link",
-                "revoke_link"]
+    op: Literal["create", "list", "get", "update", "publish", "delete_draft", "close",
+                "reopen", "link", "revoke_link"]
     org: Optional[int] = None
     datastore: Optional[str] = Field(default=None, description=(
         "create: the table NUMBER the form fills (an org table you govern). list: "
@@ -61,7 +70,8 @@ class FormInput(BaseModel):
     title: Optional[str] = Field(default=None, description=(
         "The browser tab title and the name in lists."))
     page: Optional[str] = Field(default=None, description=(
-        "create (required) / update: the FULL HTML of the form page, written by you — any "
+        "create (required) / update: the FULL HTML of the form page, written by you, saved "
+        "as the DRAFT (op=publish puts it online) — any "
         "layout, steps, conditional logic, validation, CSS/JS, public CDNs (cdnjs, "
         "jsdelivr, unpkg, Google Fonts). No template is added. Its only bridge: "
         "`await oto.submit(values)` → `{ok: true}` or throws an Error with `code` and "
@@ -92,6 +102,11 @@ class FormInput(BaseModel):
     expires_in_days: Optional[int] = Field(default=None, description=(
         f"op=link: validity (default {JOURS_LIEN_DEFAUT}, max {JOURS_LIEN_MAX})."))
     link_id: Optional[int] = None
+    expected_rev: Optional[int] = Field(default=None, description=(
+        "op=publish (required): the `draft_rev` you reviewed — refused (409 "
+        "draft_conflict) if the draft changed since."))
+    note: Optional[str] = Field(default=None, description=(
+        "op=publish: optional version note (500 characters)."))
 
 
 class FormOut(BaseModel):
@@ -185,14 +200,20 @@ def _lien_vue(l: dict, jeton: Optional[str] = None) -> dict:
 
 
 def _vue(f: dict, *, avec_lien: bool = True) -> dict:
+    publie = bool(f.get("published_at"))
     v = {"id": f["id"], "datastore": f["ns_id"], "title": f["title"],
-         "page_rev": f.get("page_rev"), "fields": f.get("fields"), "hidden": f.get("hidden"),
+         "published": publie, "live": publie and f.get("closed_at") is None,
+         "page_rev": f.get("page_rev") or None, "published_at": _iso(f.get("published_at")),
+         "version_note": f.get("version_note"),
+         "draft_rev": f.get("draft_rev") if f.get("has_draft") else None,
+         "fields": f.get("fields"), "hidden": f.get("hidden"),
          "prefill": bool(f.get("prefill")), "trigger_id": f.get("trigger_id"),
          "daily_cap": f.get("daily_cap"), "expires_at": _iso(f.get("expires_at")),
          "closed": f.get("closed_at") is not None, "created_by": f.get("created_by"),
          "created_at": _iso(f.get("created_at"))}
     if "page" in f:
         v["page"] = f["page"]
+        v["draft_page"] = f.get("draft_page")
     if avec_lien:
         pub = dbf.lien_public(int(f["id"]))
         v["public_url"] = _lien_vue(pub).get("url") if pub else None
@@ -255,7 +276,9 @@ def _create(ctx: ResolvedCtx, inp: FormInput) -> dict:
                 "Send per-row links instead (op=link row_id=…).")
     else:
         _nouveau_lien(int(f["id"]), ctx.sub, row_id=None, single_use=False, expires_at=None)
-    return {"form": _vue(f), "note": note}
+    a_publier = (f"Saved as a draft (draft_rev {f['draft_rev']}): the form is NOT online "
+                 f"until op=publish expected_rev={f['draft_rev']}.")
+    return {"form": _vue(f), "note": f"{a_publier} {note}" if note else a_publier}
 
 
 def _update(ctx: ResolvedCtx, inp: FormInput) -> dict:
@@ -281,7 +304,37 @@ def _update(ctx: ResolvedCtx, inp: FormInput) -> dict:
             raise AuthzDenied(400, "invalid_form", str(e))
     if inp.expires_at is not None:
         changes["expires_at"] = _date(inp.expires_at)
-    return {"form": _vue(dbf.modifier(int(f["id"]), changes) or f)}
+    out = dbf.modifier(int(f["id"]), changes) or f
+    res: dict = {"form": _vue(out)}
+    if "page" in changes:
+        res["note"] = (f"Page saved as the draft (draft_rev {out['draft_rev']}); the online "
+                       f"page is unchanged until op=publish expected_rev={out['draft_rev']}.")
+    return res
+
+
+def _publish(ctx: ResolvedCtx, inp: FormInput) -> dict:
+    f = _form(ctx, inp.form)
+    if inp.expected_rev is None:
+        raise AuthzDenied(400, "missing_rev", "Name the draft you publish: `expected_rev`, "
+                          "the form's `draft_rev` from op=get.")
+    note = _texte(inp.note, 500, "note")
+    out = dbf.publier(int(f["id"]), expected_rev=int(inp.expected_rev), note=note)
+    if out is None:
+        courant = dbf.lire(int(f["id"])) or {}
+        if not courant.get("has_draft"):
+            raise AuthzDenied(409, "no_draft", "This form has no draft to publish.")
+        raise AuthzDenied(409, "draft_conflict", "The draft changed since you read it "
+                          f"(draft_rev is now {courant.get('draft_rev')}): read it again "
+                          "with op=get before publishing.")
+    return {"form": _vue(out)}
+
+
+def _delete_draft(ctx: ResolvedCtx, inp: FormInput) -> dict:
+    f = _form(ctx, inp.form)
+    out = dbf.jeter_brouillon(int(f["id"]))
+    if out is None:
+        raise AuthzDenied(404, "no_draft", "This form has no draft.")
+    return {"form": _vue(out)}
 
 
 def _link(ctx: ResolvedCtx, inp: FormInput) -> dict:
@@ -329,6 +382,10 @@ def _dispatch(ctx: ResolvedCtx, inp: FormInput) -> dict:
         return {"form": _vue(f), "links": [_lien_vue(l) for l in dbf.liens(int(f["id"]))]}
     if inp.op == "update":
         return _update(ctx, inp)
+    if inp.op == "publish":
+        return _publish(ctx, inp)
+    if inp.op == "delete_draft":
+        return _delete_draft(ctx, inp)
     if inp.op in ("close", "reopen"):
         f = _form(ctx, inp.form)
         return {"form": _vue(dbf.fermer(int(f["id"]), rouvrir=inp.op == "reopen") or f)}
@@ -355,12 +412,15 @@ CAPABILITIES += [
             "columns the page sends, optional hidden {column: value}, prefill, trigger_id "
             "= webhook agent started on each answer, daily_cap, expires_at) → form with "
             "public_url "
-            "(each answer = a new row) · op=link (form, row_id, single_use=true, "
+            "(each answer = a new row); the page is a DRAFT until op=publish (form, "
+            "expected_rev = draft_rev): the link serves only the PUBLISHED page, an "
+            "unpublished form is offline · op=update page= writes a new draft (the "
+            "online page stays) · op=delete_draft · op=link (form, row_id, single_use=true, "
             "expires_in_days=30) → a URL that fills ONLY that row, shown once — put it in "
             "an email to the person concerned · op=link without row_id → the public URL "
-            "· op=list (optional datastore) · op=get (form) → form + links · op=update · "
-            "op=close / op=reopen · op=revoke_link (form, link_id). op=get returns "
-            "the page source. Only the form's fields are ever written, never other "
+            "· op=list (optional datastore) · op=get (form) → form (published `page` + `page_rev`, `draft_page` + `draft_rev`) "
+            "+ links · op=update · "
+            "op=close / op=reopen · op=revoke_link (form, link_id). Only the form's fields are ever written, never other "
             "columns. No file upload, signature or booking."),
         mcp="data_form",
         rest=RestBinding(verb="POST", path="/api/me/forms", provisoire=True),
@@ -371,6 +431,9 @@ CAPABILITIES += [
                           "a form fills an org table"),
             DeclaredError(400, "invalid_form", "a field is not a fillable declared "
                           "column, the page is missing or too long, or a text is too long"),
+            DeclaredError(409, "draft_conflict", "op=publish: the draft changed since "
+                          "`expected_rev` was read"),
+            DeclaredError(409, "no_draft", "op=publish: the form has no draft"),
         ),
     ),
 ]

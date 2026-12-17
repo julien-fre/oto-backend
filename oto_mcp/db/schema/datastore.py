@@ -181,8 +181,11 @@ CREATE INDEX IF NOT EXISTS idx_datastore_row_comments_auteur
 # Les FORMULAIRES PUBLICS d'un tableau (`docs/datastore.md` §Formulaires publics) : une
 # personne SANS compte remplit une ligne par un lien. Le formulaire appartient à l'org
 # du tableau (`org_id`) et ne nomme que les colonnes qu'il reçoit (`fields`) et celles
-# qu'il pose seul (`hidden`) : la réception n'écrit RIEN d'autre. Sa `page` = le HTML
-# LIBRE écrit par l'auteur (`page_rev` compte ses versions), servi dans un cadre isolé ;
+# qu'il pose seul (`hidden`) : la réception n'écrit RIEN d'autre. Sa page = le HTML
+# LIBRE écrit par l'auteur, servi dans un cadre isolé. Elle passe par un BROUILLON
+# (`draft_page`, `draft_rev` qui ne recule jamais) que `publish` promeut en `page`
+# (`page_rev` = le `draft_rev` publié, `published_at`, `version_note`) : `page` NULL =
+# jamais publié, le formulaire n'est pas en ligne ;
 # `prefill` ouvre la relecture des champs de SA ligne à un lien de ligne. `day_start`/`day_count`
 # = le plafond du jour, pris d'un seul `UPDATE … RETURNING` (multi-processus).
 #
@@ -196,8 +199,12 @@ CREATE TABLE IF NOT EXISTS datastore_forms (
     org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
     ns_id BIGINT NOT NULL REFERENCES user_datastores(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
-    page TEXT NOT NULL,
-    page_rev INTEGER NOT NULL DEFAULT 1,
+    page TEXT,
+    page_rev INTEGER NOT NULL DEFAULT 0,
+    published_at TIMESTAMPTZ,
+    version_note TEXT,
+    draft_page TEXT,
+    draft_rev INTEGER NOT NULL DEFAULT 0,
     fields JSONB NOT NULL,
     hidden JSONB NOT NULL DEFAULT '{}'::jsonb,
     prefill BOOLEAN NOT NULL DEFAULT FALSE,
