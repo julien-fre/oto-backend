@@ -613,7 +613,7 @@ def test_partage_par_defaut_a_la_naissance_est_averti(seams):
     assert "warnings" not in A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))
 
 
-def test_le_partage_a_l_org_qui_possede_l_app_ne_compte_pas(seams, monkeypatch):
+def test_le_partage_a_qui_possede_l_app_ne_compte_pas(seams, monkeypatch):
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, owner_type="org",
                                                        owner_id="42") if i == 5 else None)
     seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "viewer",

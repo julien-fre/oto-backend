@@ -24,12 +24,14 @@ SANS_ROLES = {"tables": {
 
 @pytest.mark.parametrize("alias", ["user_roles", "roles", "permissions", "role_permissions",
                                    "sessions", "auth_nonces", "refresh_tokens", "profiles",
-                                   "users", "api_keys", "invitations", "partner_access"])
+                                   "users", "api_keys", "invitations", "partner_access",
+                                   "acces", "droits", "utilisateurs", "profils"])
 def test_les_noms_sensibles(alias):
     assert G.nature(alias)
 
 
-@pytest.mark.parametrize("alias", ["projects", "leads", "invoices", "notes", "comptes_rendus"])
+@pytest.mark.parametrize("alias", ["projects", "leads", "invoices", "notes", "comptes_rendus",
+                                   "comptes", "deals", "invit"])
 def test_les_noms_ordinaires(alias):
     assert G.nature(alias) is None
 

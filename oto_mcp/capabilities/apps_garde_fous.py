@@ -39,9 +39,11 @@ _SESSION = re.compile(
 _SECRET = re.compile(r"(^|[_-])(invitations?|invites?|api[_-]?keys?|secrets?|credentials?"
                      r"|passwords?)$", re.I)
 _DROITS = re.compile(r"(^|[_-])((user|app|member|org|team)_)?(roles?|permissions?|privileges?"
-                     r"|grants?|acls?|admins?|access|memberships?|entitlements?)$"
+                     r"|grants?|acls?|admins?|access|acces|droits|habilitations|memberships?"
+                     r"|entitlements?)$"
                      r"|^(roles?|permissions?)[_-]", re.I)
-_IDENTITE = re.compile(r"^(auth[_-])?(users?|profiles?|user[_-]profiles?|accounts?"
+_IDENTITE = re.compile(r"^(auth[_-])?(users?|utilisateurs?|profiles?|profils?|user[_-]profiles?"
+                       r"|accounts?"
                        r"|identities|identity)$", re.I)
 
 _CHAMP_ACCES = re.compile(r"^(role|roles|app_role|user_role|is_admin|admin|is_staff"

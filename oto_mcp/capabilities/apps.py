@@ -592,8 +592,9 @@ def _preter(ctx: ResolvedCtx, row: dict, enabled: Optional[bool],
 
 def _partagee_au_dela(row: dict) -> bool:
     """L'app a un partage VIVANT qui ne modifie pas (Voir, Utiliser) : quelqu'un la lit
-    sans pouvoir réécrire son manifeste, donc borné par lui seul. Un partage à l'org qui
-    la POSSÈDE ne compte pas : ses membres la modifient déjà."""
+    sans pouvoir réécrire son manifeste, donc borné par lui seul. Un partage à qui la
+    POSSÈDE ne compte pas : l'org ou l'équipe propriétaire la modifie déjà
+    (`ownership._owner_match_content` donne lecture ET écriture à ses membres)."""
     proprietaire = (row.get("owner_type"), str(row.get("owner_id")))
     for g in ownership.list_grants(APP_RTYPE, str(row["id"])):
         if g.get("expired"):
@@ -601,8 +602,7 @@ def _partagee_au_dela(row: dict) -> bool:
         role = g.get("role") or ("editor" if g.get("permission") == "write" else "viewer")
         if role in ("editor", "manager"):
             continue
-        if proprietaire[0] == "org" and (g.get("principal_type"),
-                                         str(g.get("principal_id"))) == proprietaire:
+        if (g.get("principal_type"), str(g.get("principal_id"))) == proprietaire:
             continue
         return True
     return False
@@ -770,7 +770,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         # app ouverte sans rôles, EN TÊTE comme dans `_avertir`.
         ouverte = _avertir_ouverte(row, manifest) if role else []
         if ouverte:
-            extra = {**extra, "warnings": [*ouverte, *extra.get("warnings", [])]}
+            extra = {**extra, "warnings": [*ouverte, *extra.get("warnings", [])][:MAX_WARNINGS]}
         return {"app": _view(sub, row), **extra}
 
     if inp.op == "act_as" and inp.enabled is False and inp.app_id is not None:
