@@ -835,7 +835,21 @@ def _org_list(ctx: ResolvedCtx, archived: bool) -> tuple[list[dict], set[int]]:
     return ownership.borner_a_la_vue(sub, APP_RTYPE, rows, lambda r: r["id"]), writable
 
 
+# Les gestes qui jugent le standard de sécurité puis écrivent : sérialisés par app
+# (`apps_verrou`), pour qu'un partage et une écriture simultanés ne se jugent pas chacun
+# sur l'état d'avant l'autre.
+_SOUS_VERROU = _ECRITURES - {"create"}
+
+
 def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
+    if inp.op in _SOUS_VERROU and inp.app_id is not None:
+        from . import apps_verrou
+        with apps_verrou.tenir(inp.app_id):
+            return _app_geste(ctx, inp)
+    return _app_geste(ctx, inp)
+
+
+def _app_geste(ctx: ResolvedCtx, inp: AppInput) -> dict:
     sub = ctx.sub
 
     if inp.op == "list":
@@ -1090,6 +1104,10 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         return {"app": _view(sub, row)}
 
     if inp.op in ("archive", "unarchive"):
+        if inp.op == "unarchive":
+            # Désarchiver rend l'app à ses partages et à son prêt : jugée comme l'app
+            # EN LIGNE qu'elle redevient. Archiver ne se bloque jamais.
+            exiger_le_standard_de_l_app(row, "op=unarchive")
         out = db.apps.set_archived(row["id"], inp.op == "archive")
         return {"app": _view(sub, out)}
 

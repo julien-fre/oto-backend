@@ -897,17 +897,21 @@ def _gouverner(ctx: ResolvedCtx, inp: ResourceInput) -> dict:
             raise AuthzDenied(400, "role_for_apps_only",
                               f"The role `{role}` (Use) only exists on an app: pick viewer, "
                               "editor or manager.")
-        try:
-            ptype, pid, plabel = _share_principal(ctx.sub, inp)
-        except AuthzDenied as e:
-            if e.code != "unknown_user" or not inp.email or inp.sub:
-                raise
-            _standard_d_app(inp, rid, role, None)
-            return _share_pending(ctx, inp, rid, kind, role, perm)
-        _standard_d_app(inp, rid, role, (ptype, str(pid)))
-        creds = _share_credentials(ctx.sub, inp, rid)
-        expires_at = ownership.grant(kind, rid, ptype, pid, role=role, granted_by=ctx.sub,
-                                     ttl_days=inp.ttl_days)
+        # Le partage d'une app se juge (standard de sécurité) puis s'écrit sous le verrou
+        # de l'app (`apps_verrou`) : une écriture simultanée du manifeste attend.
+        from . import apps_verrou
+        with apps_verrou.tenir(rid if inp.resource_type == "app" else None):
+            try:
+                ptype, pid, plabel = _share_principal(ctx.sub, inp)
+            except AuthzDenied as e:
+                if e.code != "unknown_user" or not inp.email or inp.sub:
+                    raise
+                _standard_d_app(inp, rid, role, None)
+                return _share_pending(ctx, inp, rid, kind, role, perm)
+            _standard_d_app(inp, rid, role, (ptype, str(pid)))
+            creds = _share_credentials(ctx.sub, inp, rid)
+            expires_at = ownership.grant(kind, rid, ptype, pid, role=role,
+                                         granted_by=ctx.sub, ttl_days=inp.ttl_days)
         out = {"ok": True, "resource_id": rid, "shared_with": plabel,
                "principal_type": ptype, "role": role, "permission": perm,
                "expires_at": expires_at}
