@@ -12,7 +12,8 @@ personne d'avoir plus d'un compte par famille :
   lot A et sa fonction partent ; un retardataire sans `subscription_id` est rempli depuis
   `(sub, famille)`, un orphelin (aucun abonnement, donc inerte) est supprimé ;
   `subscription_id` passe NOT NULL ; la clé devient `(subscription_id, org_id)`
-  (`<table>_compte_pkey`).
+  (`<table>_compte_pkey`), et un index `idx_<table>_sub (sub)` remplace l'ancienne clé
+  pour la fusion de comptes.
 
 Idempotente : chaque ordre se juge au catalogue, rien n'est pris là où c'est fait (une
 base née après ce lot naît dans cet état, `db/schema/runs.py`).
@@ -81,6 +82,9 @@ def upgrade() -> None:
         if not _contrainte(f"{table}_compte_pkey"):
             op.execute(f"ALTER TABLE {table} ADD CONSTRAINT {table}_compte_pkey "
                        "PRIMARY KEY (subscription_id, org_id)")
+        # La PK `(sub, famille, org_id)` servait aussi la fusion de comptes
+        # (`migrate_sub` réécrit `sub` d'un bloc) : un index par personne la remplace.
+        op.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_sub ON {table} (sub)")
     op.execute(f"DROP FUNCTION IF EXISTS {_FONCTION}()")
 
 
