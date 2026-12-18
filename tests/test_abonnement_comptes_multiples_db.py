@@ -121,6 +121,25 @@ def test_le_premier_compte_au_plafond_le_travail_part_sur_le_SECOND(live):
     assert remis["sandbox_id"] == f"sb-deux-dem-{b}", "le sandbox du compte CHOISI"
 
 
+def test_un_worker_qui_SONDE_prend_d_abord_le_compte_CONNECTE(live):
+    """Un plafond ANCIEN se sert au worker qui sonde : il ne passe pas devant un compte
+    connecté pour autant, même moins récemment servi."""
+    from oto_mcp import db
+    from oto_mcp.db._conn import _connect
+    oid = _org("sonde", "sonde-dem")
+    a = _compte("sonde-dem", statut="paused_limit", reset=_futur(), ouvert_dans=[oid])
+    b = _compte("sonde-dem", ouvert_dans=[oid])
+    with _connect() as conn:
+        conn.execute("UPDATE user_model_subscriptions SET updated_at = NOW() - "
+                     "interval '3 hours', servi_at = NULL WHERE id = %s", (a,))
+        conn.execute("UPDATE user_model_subscriptions SET servi_at = NOW() "
+                     "WHERE id = %s", (b,))
+    _travail(oid, "sonde-dem")
+    pris = db.claim_next_job(oid, "w-sonde", lease_seconds=60, depot=_F,
+                             famille_seule=True, sonde=True)
+    assert _compte_pris(pris) == b
+
+
 def test_deux_comptes_libres_servent_deux_travaux_en_parallele_et_tournent(live):
     from oto_mcp import db
     oid = _org("para", "para-dem")
