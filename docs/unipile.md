@@ -367,9 +367,23 @@ sessions (`tools/unipile_recruiter.py`). La recherche « Open to Work » reste
 - **L'InMail compte dans la limite de messages** du propriétaire (`unipile_limites.MESSAGE`),
   comme un message ; l'aperçu ne la consomme pas.
 - **Aucun id deviné** : une étape de pipeline et un canal du vivier sont des ids lus sur le
-  projet, une boîte un id de `linkedin_unipile(op="inboxes")`. Sans siège réel pour essayer,
-  la forme des requêtes est tenue par les tests de contrat d'oto-core contre la référence
-  v2 d'Unipile.
+  projet, une boîte un id de `linkedin_unipile(op="inboxes")`, le destinataire d'un InMail
+  l'`id` d'un résultat de recherche Recruiter tel quel (la référence n'en documente pas le
+  format).
+- **Tenu contre la référence, aux deux étages.** Sans siège réel pour essayer, oto-core tient
+  son client par ses tests de contrat ; ici, `tests/test_unipile_recruiter_contrat.py` appelle
+  CHAQUE op des outils avec le vrai client dont le transport enregistre, et valide la requête
+  (chemin, requête, corps fermé) contre l'extrait de la référence copié d'oto-core — aperçus
+  compris. Il compare aussi la documentation à la référence : énumérés cités (spotlights, tris),
+  liste ou chaîne pour chaque paramètre, forme d'un intitulé (`name` exigé). Un défaut de la
+  couche outil ne se voit pas dans les tests du client : c'est là qu'une revue en a trouvé.
+- **Une recherche ne sauvegarde rien** : `save_search` / `save_custom_filter` sont refusés par
+  la recherche et par `op="talent_search"` (une écriture passée par un lecteur).
+- **`fields` garde de quoi agir** : un élément du pipeline (`{object, profile}`) et un candidat
+  portent leurs ids sous `profile` — la projection garde `id`, `candidate_id`, `member_id`,
+  `public_identifier`, en tête et sous `profile`, quoi qu'on nomme.
+- **Le corps d'un refus 400/422 arrive à l'agent** (`error_taxonomy._corps_du_refus`, borné,
+  nettoyé) : un champ refusé par la validation d'Unipile y est nommé.
 
 ## « Mon LinkedIn est-il connecté ? » → `linkedin_unipile_account(op="status")`
 

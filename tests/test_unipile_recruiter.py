@@ -58,7 +58,7 @@ LECTURES = [
      ("p1", "a1")),
     ("talent_search", {"project_id": "p1", "filters": {"channel_id": "c1"}},
      "search_talent_pool", ("p1", {"channel_id": "c1"})),
-    ("jobs", {"state": "OPEN"}, "list_recruiter_job_postings", ()),
+    ("jobs", {"state": ["OPEN"]}, "list_recruiter_job_postings", ()),
     ("job", {"job_id": "j1"}, "get_recruiter_job_posting", ("j1",)),
     ("project_job", {"project_id": "p1"}, "get_project_job_posting", ("p1",)),
     ("job_budget", {"project_id": "p1", "job_id": "j1"}, "get_recruiter_job_posting_budget",
@@ -385,3 +385,48 @@ def test_chaque_methode_appelee_existe_dans_le_client_epingle():
     appeles |= {m for m in re.findall(r'"(list_\w+)"', inspect.getsource(R))}
     assert appeles, "le motif ne trouve plus les appels"
     assert sorted(m for m in appeles if not hasattr(UnipileClient, m)) == []
+
+
+# --- une recherche ne sauvegarde rien ; `advanced_keywords` n'existe pas en Recruiter ---------
+
+@pytest.mark.parametrize("cle", ["save_search", "save_custom_filter"])
+def test_une_recherche_recruiter_ne_sauvegarde_rien(client, cle):
+    with pytest.raises(McpError, match="only reads"):
+        _tool("linkedin_unipile_search")(api="recruiter", recruiter_filters={cle: {"name": "x"}})
+    with pytest.raises(McpError, match="only reads"):
+        _tool("linkedin_unipile_recruiter")(op="talent_search", project_id="p1",
+                                            filters={"channel_id": "c1", cle: {"name": "x"}})
+    assert client.appels == 0
+
+
+def test_advanced_keywords_est_refuse_en_recruiter(client):
+    with pytest.raises(McpError, match="recruiter_filters"):
+        _tool("linkedin_unipile_search")(api="recruiter", advanced_keywords={"title": "CTO"})
+    assert client.appels == 0
+
+
+# --- le corps d'un refus d'Unipile arrive jusqu'à l'agent -------------------------------------
+
+def test_le_corps_d_un_400_est_rendu_borne():
+    from oto_mcp.error_taxonomy import classify
+
+    class Refus400(Exception):
+        status_code = 400
+        body = {"status": 400, "type": "errors/invalid_parameters", "title": "Invalid parameters",
+                "detail": "Invalid body", "errors": [{"path": "job_title.0.name",
+                                                      "message": "Required"}] * 60}
+
+    info = classify(Refus400("Unipile 400: Invalid body"))
+    assert info.code == "upstream_4xx"
+    assert "job_title.0.name" in info.message and "upstream body" in info.message
+    assert len(info.message) < 700
+
+
+def test_un_corps_deja_dit_n_est_pas_repete():
+    from oto_mcp.error_taxonomy import classify
+
+    class Refus422(Exception):
+        status_code = 422
+        body = "Invalid body"
+
+    assert "upstream body" not in classify(Refus422("Unipile 422: Invalid body")).message

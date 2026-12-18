@@ -1653,11 +1653,17 @@ def register(mcp: FastMCP) -> None:
             network_distance: degree of connection — `[1]`=1st degree (your 1st-degree connections),
                 `[2]`=2nd, `[3]`=3rd+. Combinable (`[1, 2]`) → targets "my 1st-degree in [city]".
             advanced_keywords: people targeting — dict `{first_name?, last_name?, title?,
-                company?, school?}`.
+                company?, school?}`. Not with `api="recruiter"` (no such field there:
+                `recruiter_filters` takes `first_name`, `last_name`, `job_title`…).
             skills: skills filter (Recruiter / Sales Nav) — list of names OR
                 facet ids (resolve first via `linkedin_unipile_facets(
                 facet_type="SKILL", …)` and pass the chosen `id`). Also accepts a dict
-                `{include?, exclude?}` (exclusion = `priority DOESNT_HAVE`).
+                `{include?, exclude?}` (exclusion = `priority DOESNT_HAVE`). With
+                `api="recruiter"`, a NAME given to `company`/`location`/`industry`/
+                `skills` is resolved by the Recruiter parameters (the first match is
+                kept): to choose among matches, read
+                `linkedin_unipile_recruiter(op="parameters", source="SEARCH")` and pass
+                the `id`.
             url: LinkedIn search URL pasted from the browser (classic / Sales
                 Navigator). If provided, the other structured filters are ignored;
                 pass the URL product's `api=`. ⚠️ **Recruiter-from-URL is
@@ -1679,20 +1685,31 @@ def register(mcp: FastMCP) -> None:
                 INTERESTED_IN_YOUR_COMPANY, HAVE_COMPANY_CONNECTIONS.
             recruiter_filters: `api="recruiter"`, category "people", no `url` — the
                 other Recruiter search fields, named as Unipile names them and sent
-                as is: `job_title` / `occupation` (`[{id, priority?, preferences?}]`,
+                as is: `job_title` / `occupation` (`[{name, id?, priority?,
+                preferences?}]` — `name` required: the title; `id` optional;
                 preferences OPEN_TO_WORK = the titles the member is looking for),
-                `seniority`, `years_of_experience {min, max}`, `workplace_type`,
-                `employment_type`, `past_company`, `school`, `spoken_language`,
-                `postal_code` + `postal_code_radius`, `hide_previously_viewed`,
-                `project`, `load_saved_search`… Ids come from `linkedin_unipile_facets`
-                or `linkedin_unipile_recruiter(op="parameters")`. An unknown key, or a
-                key also given by its own argument above, is refused before any call.
+                `first_name`, `last_name`, `seniority`, `years_of_experience {min, max}`,
+                `workplace_type`, `employment_type`, `past_company`, `school`,
+                `spoken_language`, `postal_code` + `postal_code_radius`,
+                `hide_previously_viewed`, `project`, `load_saved_search`… Ids and labels
+                come from `linkedin_unipile_recruiter(op="parameters", source="SEARCH",
+                type=…)`. An unknown key, a key also given by its own argument above, or
+                `save_search` / `save_custom_filter` (they would save on the account: a
+                search only reads) is refused before any call.
         """
         sub = _actor_key()
         poses = dict(company=company, location=location, industry=industry,
                      skills=skills, network_distance=network_distance,
                      advanced_keywords=advanced_keywords)
         filtres = dict(recruiter_filters or {})
+        if unipile_recruiter.ecritures_de_recherche(filtres):
+            raise _bad(f"`recruiter_filters`: "
+                       f"{', '.join(unipile_recruiter.ecritures_de_recherche(filtres))} would "
+                       "save on the Recruiter account — a search only reads")
+        if advanced_keywords and str(api or "").lower() == "recruiter" and not url:
+            raise _bad("`advanced_keywords` is not a field of the Recruiter search: pass "
+                       "`first_name`, `last_name`, `job_title`, `company` or `school` in "
+                       "`recruiter_filters`")
         if spotlights:
             if "spotlights" in filtres:
                 raise _bad("`spotlights` is given twice: as its own argument and in "
@@ -1715,7 +1732,8 @@ def register(mcp: FastMCP) -> None:
         """Resolve a LinkedIn filter NAME into `{id, name}` candidates to pass to
         `linkedin_unipile_search`. To be used BEFORE a structured search as soon as a
         criterion is not a simple keyword (skill, industry, location,
-        employer…).
+        employer…). Classic and Sales Navigator ids: for `api="recruiter"`, the ids and
+        labels come from `linkedin_unipile_recruiter(op="parameters", source="SEARCH")`.
 
         Choosing the right candidate is YOUR job: a single input often returns
         several facets ("Microsoft Excel" → Excel, Microsoft Office, …) —
@@ -1910,6 +1928,8 @@ def register(mcp: FastMCP) -> None:
           any tool taking a `source` — the server fetches the file.
         - **"attendees"**: participants of a thread (`chat_id`).
         - **"contacts"**: your messaging contact book (counterparts). Paginated.
+        - **"inboxes"**: the account's inboxes (main, archived, InMail… and, on a
+          Recruiter seat, the Recruiter one) — their `id`s, for `inbox`.
 
         A page of threads with their full last message is heavy (~100,000 characters
         for 20): for a sweep, slim it with `fields` (e.g. `["id", "name",
@@ -1931,9 +1951,6 @@ def register(mcp: FastMCP) -> None:
                 main one). A LinkedIn Recruiter seat has its own inbox: its InMail
                 threads are listed there, and `linkedin_unipile_act(op="send_inmail")`
                 takes its id.
-
-        op="inboxes": the account's inboxes (main, archived, InMail… and, on a Recruiter
-        seat, the Recruiter one) — their `id`s.
         """
         if inbox is not None and op != "list":
             raise _bad("`inbox` only applies to op='list'")
@@ -2108,8 +2125,8 @@ def register(mcp: FastMCP) -> None:
         `op` — LinkedIn Recruiter seat (`unipile_connect_start(premium="recruiter")`;
         reads are `linkedin_unipile_recruiter`):
         - **"send_inmail"** ⚠️ spends an InMail credit and reaches the member:
-          `recipient_id` (the member's user id — the provider id `ACoA…` of
-          `linkedin_unipile_profile`; Unipile's reference only says "user ID"),
+          `recipient_id` (the `id` of a Recruiter search result, passed unchanged —
+          the reference calls it "the ID of the user" and documents no format),
           `text`, `inbox` (the Recruiter inbox id, `linkedin_unipile(op="inboxes")`),
           `recruiter` = `{subject, signature}` required, plus optional `visibility`
           PUBLIC|PRIVATE|PROJECT, `intent` HIRE_FOR_CLIENT|HIRE_FOR_OWN_COMPANY,
@@ -2128,7 +2145,8 @@ def register(mcp: FastMCP) -> None:
           (`hiring_project_id`, `job_id`): it stops taking applications. Both are previewed unless `dry_run=False`.
         - **"request_company_email_check"** (`company_id`, `email`) then
           **"set_company_email_code"** (+ `code`, `challenge_id` from the first answer):
-          the company email check LinkedIn may ask before publishing.
+          the company email check LinkedIn may ask before publishing. Sent at once, no
+          preview: it e-mails a code to that address and spends nothing.
         - **"revoke_recruiter_session"** / **"revoke_other_recruiter_sessions"** ⚠️ end the
           seat's current session / every other one (the cure for a session conflict).
           Previewed unless `dry_run=False`.
@@ -2139,7 +2157,7 @@ def register(mcp: FastMCP) -> None:
                 `{{i}}` marks where `mentions[i]` goes.
             chat_id: thread id (send-in-a-thread, update, react_message v2).
             recipient_id: op="send" — recipient's provider id (new thread);
-                op="send_inmail" — the member.
+                op="send_inmail" — the `id` of a Recruiter search result, unchanged.
             message_id: op="react_message" — id of the targeted message.
             reaction: op="react_message" — the emoji.
             action: op="update" — the thread action; op="update_member" — the premium
@@ -2680,11 +2698,12 @@ def register(mcp: FastMCP) -> None:
         stage_id: Optional[str] = None,
         status: Optional[list[Literal["ACTIVE", "CLOSED"]]] = None,
         sort_by: Optional[str] = None,
-        state: Optional[str] = None,
-        location: Optional[str] = None,
-        job_poster: Optional[str] = None,
-        contract: Optional[str] = None,
-        workplace_type: Optional[str] = None,
+        state: Optional[list[Literal["DRAFT", "OPEN", "CLOSED", "REVIEW",
+                                     "SUSPENDED"]]] = None,
+        location: Optional[list[str]] = None,
+        job_poster: Optional[list[str]] = None,
+        contract: Optional[list[str]] = None,
+        workplace_type: Optional[list[Literal["ON_SITE", "REMOTE", "HYBRID"]]] = None,
         cursor: Optional[str] = None,
         limit: Optional[int] = None,
         fields: Optional[list[str]] = None,
@@ -2708,19 +2727,27 @@ def register(mcp: FastMCP) -> None:
           and its talent pool CHANNELS (`talent_pool.channels[].id`).
         - **"pipeline"**: the project's pipeline candidates; `filters` = Unipile's pipeline
           filters (`stage_id`, `spotlights` [OPEN_TO_WORK, ACTIVE_TALENT,
-          MISSED_CANDIDATES], …). Paginated.
+          MISSED_CANDIDATES], …). Each item is `{object, profile}`: the ids are under
+          `profile`. Paginated.
         - **"applicants"** / **"apply_starters"**: the talent pool's applicants / those
-          who started applying; `filters` as Unipile names them. Paginated.
-        - **"applicant"**: one applicant (`project_id`, `applicant_id`).
+          who started applying; `filters` as Unipile names them (`spotlights` ACTIVE_TALENT,
+          OPEN_TO_WORK, VERIFIED_APPLICANTS, HIGHLIGHTED_FOR_REVIEW). An applicant's
+          ids are under `profile`. Paginated.
+        - **"applicant"**: one applicant (`project_id`, `applicant_id` = the applicant's
+          Profile ID, `profile.id` of an op="applicants" item — the reference's words).
         - **"cv"**: an applicant's resume (`applicant_id` = the applicant PROFILE id,
           `AEM…`): returns a file `source`, nothing downloaded — pass it as is to a tool
           that takes a file reference.
         - **"talent_search"**: searches the project's talent pool — `filters.channel_id`
           (a RECRUITER_SEARCH channel of op="project") required, plus Unipile's fields
-          (`spotlights` OPEN_TO_WORK, ACTIVE_TALENT, VERIFIED_APPLICANTS,
-          HIGHLIGHTED_FOR_REVIEW…). Paginated.
-        - **"jobs"**: the seat's job postings — `state`, `sort_by`, `location`,
-          `job_poster`, `contract`, `workplace_type`. Paginated. **"job"** one posting
+          (`spotlights` OPEN_TO_WORK, ACTIVE_TALENT, REDISCOVERED_CANDIDATES,
+          INTERNAL_CANDIDATES, INTERESTED_IN_YOUR_COMPANY, HAVE_COMPANY_CONNECTIONS; never
+          `save_search`/`save_custom_filter`, refused). Paginated.
+        - **"jobs"**: the seat's job postings — `state` (list of DRAFT, OPEN, CLOSED,
+          REVIEW, SUSPENDED), `sort_by` (LAST_ACCESS_TIME, CHRONOLOGICAL,
+          REVERSE_CHRONOLOGICAL), `location` / `job_poster` / `contract` (lists of ids:
+          op="parameters" source JOBS, types LOCATION, SEAT, CONTRACT), `workplace_type`
+          (list of ON_SITE, REMOTE, HYBRID). Paginated. **"job"** one posting
           (`job_id`); **"project_job"** the posting of a project; **"job_budget"** a
           posting's budget (`project_id`, `job_id`); **"job_slots"** the seat's job slot
           credits.
@@ -2744,9 +2771,12 @@ def register(mcp: FastMCP) -> None:
             state / location / job_poster / contract / workplace_type: op="jobs".
             cursor: pagination.
             limit: page size.
-            fields: a list op — the keys kept per item (`id`, `candidate_id`,
-                `member_id` always kept, to act on the item afterwards). Omitted = every
-                field.
+            fields: a list op — the keys kept per item, `parent.key` for a sub-key
+                (e.g. `["profile.first_name", "profile.headline"]` on the pipeline). The
+                ids that address an item stay whatever is named — `id`, `candidate_id`,
+                `member_id`, `public_identifier`, at the top and under `profile` (where
+                pipeline items and applicants carry them). A key no item carries is
+                refused. Omitted = every field.
         """
         if fields is not None and op not in unipile_recruiter.LISTES:
             raise _bad(f"`fields` applies to the list ops "
@@ -2760,7 +2790,10 @@ def register(mcp: FastMCP) -> None:
             res = unipile_recruiter.lire(unipile_client, op, a)
         except unipile_recruiter.Refus as e:
             raise _bad(str(e)) from None
-        return _slim(res, fields, keep_always=("id", "candidate_id", "member_id"))
+        try:
+            return unipile_recruiter.projeter(res, fields)
+        except unipile_recruiter.Refus as e:
+            raise _bad(str(e)) from None
 
 
 # --- The "connect" step, declared HERE and not in the auth module -------------

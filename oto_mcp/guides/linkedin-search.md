@@ -84,11 +84,21 @@ Seul un siège **Recruiter** filtre sur la disponibilité déclarée :
 lui-même (`is_open_to_work`, `is_recently_open_to_work`, `can_send_inmail`) et porte son
 `candidate_id`. Les autres champs Recruiter (intitulés recherchés avec `preferences:
 "OPEN_TO_WORK"`, séniorité, années d'expérience, télétravail, code postal + rayon…) passent par
-`recruiter_filters`, sous les noms d'Unipile ; leurs ids viennent de `linkedin_unipile_facets` ou de
-`linkedin_unipile_recruiter(op="parameters")`. Ensuite : pipeline d'un projet
+`recruiter_filters`, sous les noms d'Unipile. Un intitulé s'écrit `{"name": "Data engineer"}` (`name`
+obligatoire, `id` facultatif). Les ids et libellés Recruiter viennent de
+`linkedin_unipile_recruiter(op="parameters", source="SEARCH", type=…)` — pas de
+`linkedin_unipile_facets`, qui sert le classic et Sales Navigator. Un nom passé à `location` /
+`company` / `industry` / `skills` avec `api="recruiter"` est résolu par ces mêmes paramètres
+(première correspondance). `advanced_keywords` n'existe pas en Recruiter (`first_name`, `last_name`,
+`job_title`… dans `recruiter_filters`) ; `save_search` / `save_custom_filter` sont refusés (une
+recherche ne sauvegarde rien). Exemple — Open to Work, Python, Paris, data engineer :
+`linkedin_unipile_search(api="recruiter", spotlights=["OPEN_TO_WORK"], skills=["Python"],
+location=["Paris"], recruiter_filters={"job_title": [{"name": "Data engineer", "preferences":
+"OPEN_TO_WORK"}]})`. Ensuite : pipeline d'un projet
 (`linkedin_unipile_act(op="update_member", api="recruiter", …)`, `stage` = un id lu par
 `linkedin_unipile_recruiter(op="project")`) et InMail (`linkedin_unipile_act(op="send_inmail")`,
-aperçu par défaut). Le palier classic n'a pas ce filtre.
+`recipient_id` = l'`id` d'un résultat de recherche Recruiter, tel quel ; aperçu par défaut). Le
+palier classic n'a pas ce filtre.
 
 ## Paginer, quand c'est possible
 

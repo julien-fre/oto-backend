@@ -42,6 +42,20 @@ A_CONFIRMER = frozenset({"send_inmail", "publish_job", "disable_job", "revoke_re
                          "revoke_other_recruiter_sessions"})
 
 
+# The Recruiter search fields that SAVE on the account (a saved search, a custom filter): a
+# search is a read, so they are refused there (`linkedin_unipile_search`, op="talent_search").
+ECRITURES_DE_RECHERCHE = ("save_search", "save_custom_filter")
+
+# What addresses a list item afterwards, kept whatever `fields` names: a search result carries
+# its ids at the top; a pipeline item (`{object, profile}`) and an applicant carry them under
+# `profile` (v2 reference: `candidate_id`, `id`, `member_id`, `public_identifier`).
+IDS = ("id", "candidate_id", "member_id", "public_identifier")
+
+
+def ecritures_de_recherche(filtres: Optional[dict]) -> list[str]:
+    return sorted(k for k in (filtres or {}) if k in ECRITURES_DE_RECHERCHE)
+
+
 class Refus(ValueError):
     """An op called without what it needs — the caller turns it into its own refusal."""
 
@@ -101,6 +115,9 @@ def _lecture(op: str, a: dict) -> Callable[[Any], Any]:
     if op == "talent_search":
         _only(a, op, ("project_id", "filters", *page))
         pid, filtres = _need(a, "project_id", op), dict(_need(a, "filters", op))
+        if ecritures_de_recherche(filtres):
+            raise Refus(f"filters: {', '.join(ecritures_de_recherche(filtres))} would save on the "
+                        "Recruiter account — a search only reads")
         if not filtres.get("channel_id"):
             raise Refus("op='talent_search' requires filters.channel_id — a RECRUITER_SEARCH "
                         "channel id of the project (op='project' → talent_pool.channels[].id)")
@@ -229,3 +246,51 @@ def agir(fabrique: Callable[[], Any], op: str, a: dict, dry_run: Optional[bool],
     if garde is not None:
         return garde(client, lambda: appel(client))
     return appel(client)
+
+
+def projeter(page: Any, fields: Optional[list[str]]) -> Any:
+    """A list page with each item cut to `fields` (`parent.key` names a sub-key). The ids that
+    address the item stay whatever is named — at the top (`IDS`) and under `profile` — so
+    `fields` never costs the `candidate_id` the pipeline or an InMail needs. A name no item
+    of the page carries is refused, naming the keys present. The envelope (cursor, counts)
+    is untouched."""
+    if not fields or not isinstance(page, dict):
+        return page
+    cle = "items" if isinstance(page.get("items"), list) else "data"
+    items = page.get(cle)
+    if not isinstance(items, list):
+        return page
+
+    def porte(it, f):
+        tete, _, queue = f.partition(".")
+        return isinstance(it, dict) and tete in it and (
+            not queue or (isinstance(it[tete], dict) and queue in it[tete]))
+    if items:
+        absentes = [f for f in fields if not any(porte(it, f) for it in items)]
+        if absentes:
+            presentes = sorted({k for it in items if isinstance(it, dict) for k in it})
+            raise Refus(f"fields: key(s) absent from every item of the page: {absentes}. Keys "
+                        f"present: {presentes} (a sub-key is named `parent.key`)")
+
+    def un(it):
+        if not isinstance(it, dict):
+            return it
+        garde = {k: it[k] for k in IDS if k in it}
+        if isinstance(it.get("profile"), dict):
+            garde["profile"] = {k: it["profile"][k] for k in IDS if k in it["profile"]}
+        for f in fields:
+            tete, _, queue = f.partition(".")
+            if tete not in it:
+                continue
+            if not queue:
+                garde[tete] = it[tete]
+            elif isinstance(it[tete], dict) and queue in it[tete]:
+                sous = garde.get(tete) if isinstance(garde.get(tete), dict) else {}
+                garde[tete] = {**sous, queue: it[tete][queue]}
+        return garde
+
+    out = dict(page)
+    out[cle] = [un(i) for i in items]
+    if cle == "items" and isinstance(page.get("data"), list):
+        out["data"] = out["items"]
+    return out
