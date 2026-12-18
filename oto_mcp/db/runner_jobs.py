@@ -306,7 +306,9 @@ def _fragments_abonnement(abonnement: bool, sonde: bool = False) -> dict:
                        AND NOT {user_subscriptions.pause_en_vigueur('ab', sonde)}
                        AND {_ouvert_ici("ab")}
                        AND NOT {_en_vol("ab.id", _FAMILLE_RJ)}
-                     ORDER BY ab.servi_at NULLS FIRST, ab.id
+                     -- Un compte CONNECTÉ d'abord : un plafond ancien qu'un worker
+                     -- qui sonde peut servir ne passe pas devant un compte qui sert.
+                     ORDER BY ab.statut = 'paused_limit', ab.servi_at NULLS FIRST, ab.id
                      LIMIT 1) compte ON TRUE""",
         "clause_abonnement": f"""AND CASE WHEN viap.actif
                         THEN pret.compte IS NOT NULL
