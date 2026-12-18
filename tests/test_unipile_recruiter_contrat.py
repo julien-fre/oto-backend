@@ -58,6 +58,8 @@ def _reponse(method: str, url: str, body):
         return {"object": "LinkedinSearchParametersList", "data": [
             {"object": "SearchParameter", "id": f"{body['type'].lower()}-1",
              "name": body.get("keywords") or "x"}], "next_cursor": None}
+    if url.endswith("/linkedin/search/parameters"):
+        return {"object": "LinkedinSearchParametersList", "items": [{"id": "1001", "name": "x"}]}
     if "/users/" in url:
         return {"object": "UserProfile", "id": "AEMAAB9z8y7", "provider": "linkedin",
                 "type": "user", "public_identifier": "marie-dupont",
@@ -139,12 +141,18 @@ def _valide(op: str, method: str, chemin: str, query, corps):
 
 def _valide_envoi(op: str, envoi: dict):
     assert envoi["url"].startswith(BASE), envoi["url"]
+    if op == FACETTES:
+        assert (envoi["method"], envoi["url"][len(BASE):]) == ("GET", "/linkedin/search/parameters")
+        return
     _valide(op, envoi["method"], envoi["url"][len(BASE):], envoi["params"], envoi["json"])
 
 
 # --- chaque op des outils → sa requête ------------------------------------------------------
 
 TROUVE = {"type": "SKILL", "source": "SEARCH"}
+# La recherche de facettes classique (`GET /linkedin/search/parameters`), où la voie A prend ses ids :
+# hors de l'extrait Recruiter de la référence, on n'en vérifie que la route.
+FACETTES = "facettes classiques"
 TITRE_OUVERT = [{"name": "Data engineer", "preferences": "OPEN_TO_WORK"}]
 
 APPELS = [
@@ -188,22 +196,36 @@ APPELS = [
     ("linkedin_unipile_recruiter", dict(op="job_budget", project_id="p1", job_id="j1"),
      ["getRecruiterJobPostingBudget"]),
     ("linkedin_unipile_recruiter", dict(op="job_slots"), ["getRecruiterJobSlotsCredits"]),
-    # La recherche telle qu'on la fait : Open to Work + compétence + lieu + intitulé (noms →
-    # paramètres Recruiter, puis la recherche).
+    # La recherche telle qu'on la fait : Open to Work + compétence + lieu + intitulé.
+    # A (défaut, prouvée en production) : noms → recherche de facettes classique (hors de
+    # l'extrait Recruiter de la référence : `FACETTES`), compétence `{name: <id>}`.
     ("linkedin_unipile_search", dict(api="recruiter", keywords="data", skills=["Python"],
                                      location=["Paris"], spotlights=["OPEN_TO_WORK"],
                                      recruiter_filters={"job_title": TITRE_OUVERT}),
+     [FACETTES, FACETTES, "performRecruiterPeopleSearch"]),
+    # B (conforme à la référence, jamais exécutée) : noms → paramètres Recruiter.
+    ("linkedin_unipile_search", dict(api="recruiter", keywords="data", skills=["Python"],
+                                     location=["Paris"], spotlights=["OPEN_TO_WORK"],
+                                     recruiter_lookup="recruiter",
+                                     recruiter_filters={"job_title": TITRE_OUVERT}),
      ["getRecruiterSearchParameters", "getRecruiterSearchParameters",
       "performRecruiterPeopleSearch"]),
-    # Les arguments de la recherche d'avant, avec des ids et avec des noms.
+    # Les arguments de la recherche d'avant, avec des ids (A) et avec des noms (A et B), et
+    # des compétences déjà résolues passées telles quelles.
     ("linkedin_unipile_search", dict(api="recruiter", company=["1441"], location=["105015875"],
                                      industry={"include": ["4"], "exclude": ["6"]},
-                                     network_distance=[1, 2], recruiter_filters={"skills": [
-                                         {"name": "Python", "id": "5678"},
-                                         {"name": "PHP", "id": "91", "priority": "DOESNT_HAVE"}]}),
+                                     skills={"include": ["5678"], "exclude": ["91"]},
+                                     network_distance=[1, 2]),
+     ["performRecruiterPeopleSearch"]),
+    ("linkedin_unipile_search", dict(api="recruiter", recruiter_filters={"skills": [
+        {"name": "Python", "id": "5678"}, {"name": "PHP", "id": "91", "priority": "DOESNT_HAVE"}]}),
      ["performRecruiterPeopleSearch"]),
     ("linkedin_unipile_search", dict(api="recruiter", company=["Acme"],
                                      industry={"include": ["Tech"]},
+                                     skills={"include": ["Python"], "exclude": ["PHP"]}),
+     [FACETTES] * 4 + ["performRecruiterPeopleSearch"]),
+    ("linkedin_unipile_search", dict(api="recruiter", company=["Acme"],
+                                     industry={"include": ["Tech"]}, recruiter_lookup="recruiter",
                                      skills={"include": ["Python"], "exclude": ["PHP"]}),
      ["getRecruiterSearchParameters"] * 4 + ["performRecruiterPeopleSearch"]),
     # L'exemple de la documentation de `recruiter_filters`.
@@ -487,10 +509,20 @@ def test_le_corps_d_un_400_d_unipile_arrive_jusqu_a_l_agent(monkeypatch):
     assert "job_title.0.name" in info.message
 
 
-def test_la_recherche_reelle_envoie_la_competence_par_son_libelle(envoye):
-    """Référence : `skills[].name` = « The skill name » (requis), `id` = l'id des paramètres."""
+def test_a_par_defaut_la_competence_part_comme_prouve_en_production(envoye):
+    """A — prouvée en production (21/07/2026), DIVERGENTE de la référence sur le sens : l'id de
+    facette classique sous `name`, que la référence décrit comme le libellé. Le schéma (une
+    chaîne) l'accepte ; la validation stricte du reste du corps est gardée ci-dessus."""
     _tool("linkedin_unipile_search").fn(api="recruiter", skills=["Python"], location=["Paris"],
                                         spotlights=["OPEN_TO_WORK"])
+    assert envoye[-1]["json"]["skills"] == [{"name": "1001"}]
+    assert envoye[-1]["json"]["location"] == [{"id": "1001"}]
+
+
+def test_b_la_competence_part_par_son_libelle(envoye):
+    """B — référence : `skills[].name` = « The skill name » (requis), `id` = l'id des paramètres."""
+    _tool("linkedin_unipile_search").fn(api="recruiter", skills=["Python"], location=["Paris"],
+                                        spotlights=["OPEN_TO_WORK"], recruiter_lookup="recruiter")
     assert envoye[-1]["json"]["skills"] == [{"name": "Python", "id": "skill-1"}]
 
 
@@ -502,5 +534,13 @@ def test_un_nom_ambigu_est_dit_a_l_agent(envoye, monkeypatch):
                 {"object": "SearchParameter", "id": "8", "name": "Paris Area"}]}
         return {"object": "List", "items": [], "cursor": None}
     monkeypatch.setitem(globals(), "_reponse", reponse)
-    out = _tool("linkedin_unipile_search").fn(api="recruiter", location=["Paris"])
+    out = _tool("linkedin_unipile_search").fn(api="recruiter", location=["Paris"],
+                                              recruiter_lookup="recruiter")
     assert any("'Paris Area' (id 8)" in w for w in out["warnings"]), out
+
+
+def test_recruiter_lookup_hors_recruiter_est_refuse(envoye):
+    from oto_mcp.mcp_errors import McpError
+    with pytest.raises(McpError, match="recruiter_lookup"):
+        _tool("linkedin_unipile_search").fn(api="classic", keywords="x", recruiter_lookup="recruiter")
+    assert envoye == []

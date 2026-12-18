@@ -1588,11 +1588,14 @@ def register(mcp: FastMCP) -> None:
         with_photo: bool = False,
         spotlights: Optional[list[str]] = None,
         recruiter_filters: Optional[dict] = None,
+        recruiter_lookup: Literal["classic", "recruiter"] = "classic",
     ) -> dict:
         """LinkedIn search via Unipile.
 
         **Open to Work candidates** (LinkedIn Recruiter seat): `api="recruiter"` +
         `spotlights=["OPEN_TO_WORK"]` keeps only the members who said they are looking.
+        Several Recruiter contracts on the account → `linkedin_unipile_account(
+        op="contracts")` then `op="select"` first.
         Each Recruiter item says it itself: `is_open_to_work`,
         `is_recently_open_to_work`, `can_send_inmail`, and `candidate_id` (what a
         pipeline save takes). The classic tier has no such filter.
@@ -1661,14 +1664,20 @@ def register(mcp: FastMCP) -> None:
             skills: skills filter (Recruiter / Sales Nav) — list of names OR
                 facet ids (resolve first via `linkedin_unipile_facets(
                 facet_type="SKILL", …)` and pass the chosen `id`). Also accepts a dict
-                `{include?, exclude?}` (exclusion = `priority DOESNT_HAVE`). With
-                `api="recruiter"`, a NAME given to `company`/`location`/`industry`/
-                `skills` is resolved by the Recruiter parameters: the match whose label
-                IS the name, else the first — and then `warnings` names the one kept and
-                the others with their ids. To choose, pass the `id` (from
-                `linkedin_unipile_recruiter(op="parameters", source="SEARCH")`). A skill
-                is sent as `{name: label, id}` and is given by NAME here; a skill already
-                resolved goes in `recruiter_filters.skills` as `[{name, id}]`.
+                `{include?, exclude?}` (exclusion = `priority DOESNT_HAVE`).
+            recruiter_lookup: `api="recruiter"` — where `company`/`location`/
+                `industry`/`skills` take their ids, and their shape:
+                **"classic"** (default, A — proven on a real Recruiter seat): ids of
+                `linkedin_unipile_facets` (names resolved the same way), a skill sent as
+                `{name: <id>}`; **"recruiter"** (B — the v2 reference's shape, never run on
+                a real seat): ids of `linkedin_unipile_recruiter(op="parameters",
+                source="SEARCH")`, a skill sent as `{name: label, id}` and therefore
+                given by NAME (a bare skill id is refused: put `[{name, id}]` in
+                `recruiter_filters.skills`); a name matching several parameters keeps the
+                one whose label IS the name, else the first, and `warnings` names it and
+                the others with their ids — to choose, pass that `id` for
+                `company`/`location`/`industry`, or `{name, id}` in
+                `recruiter_filters.skills` for a skill.
             url: LinkedIn search URL pasted from the browser (classic / Sales
                 Navigator). If provided, the other structured filters are ignored;
                 pass the URL product's `api=`. ⚠️ **Recruiter-from-URL is
@@ -1698,7 +1707,7 @@ def register(mcp: FastMCP) -> None:
                 `spoken_language`, `postal_code` + `postal_code_radius`,
                 `hide_previously_viewed`, `project`, `load_saved_search`… Ids and labels
                 come from `linkedin_unipile_recruiter(op="parameters", source="SEARCH",
-                type=…)`. An unknown key, a key also given by its own argument above, or
+                type=…)` (job titles; for the filters above, see `recruiter_lookup`). An unknown key, a key also given by its own argument above, or
                 `save_search` / `save_custom_filter` (they would save on the account: a
                 search only reads) is refused before any call.
         """
@@ -1724,6 +1733,11 @@ def register(mcp: FastMCP) -> None:
             sorted(filtres))
         # Only when given: compatible with an oto-core whose `search` predates it.
         extra = {"recruiter_filters": filtres} if filtres else {}
+        if recruiter_lookup != "classic":
+            if str(api or "").lower() != "recruiter":
+                raise _bad("`recruiter_lookup` applies to api='recruiter' only")
+            # Only when not the default: compatible with an oto-core that predates it.
+            extra["recruiter_lookup"] = recruiter_lookup
         client = unipile_client()
         return _slim_search(_scrape(sub, lambda: client.search(
             keywords=keywords, category=category, company=company, location=location,
@@ -1737,8 +1751,10 @@ def register(mcp: FastMCP) -> None:
         """Resolve a LinkedIn filter NAME into `{id, name}` candidates to pass to
         `linkedin_unipile_search`. To be used BEFORE a structured search as soon as a
         criterion is not a simple keyword (skill, industry, location,
-        employer…). Classic and Sales Navigator ids: for `api="recruiter"`, the ids and
-        labels come from `linkedin_unipile_recruiter(op="parameters", source="SEARCH")`.
+        employer…). Also the ids of a Recruiter search by default
+        (`recruiter_lookup="classic"`, proven on a real seat); with
+        `recruiter_lookup="recruiter"` they come from
+        `linkedin_unipile_recruiter(op="parameters", source="SEARCH")`.
 
         Choosing the right candidate is YOUR job: a single input often returns
         several facets ("Microsoft Excel" → Excel, Microsoft Office, …) —
@@ -2716,7 +2732,9 @@ def register(mcp: FastMCP) -> None:
         """Reads a LinkedIn Recruiter seat: hiring projects, their pipeline, the talent
         pool (applicants), the seat's job postings. Needs the seat on the connected account
         and the premium access at connect (`unipile_connect_start(premium="recruiter")`),
-        otherwise upstream answers 403. Searching people (Open to Work…) is
+        otherwise upstream answers 403. Several Recruiter contracts on the account →
+        `linkedin_unipile_account(op="contracts")` then `op="select"` first. Searching
+        people (Open to Work…) is
         `linkedin_unipile_search(api="recruiter", spotlights=["OPEN_TO_WORK"])`; acting
         (InMail, pipeline, projects, postings) is `linkedin_unipile_act`.
 
