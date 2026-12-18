@@ -198,13 +198,14 @@ APPELS = [
     # Les arguments de la recherche d'avant, avec des ids et avec des noms.
     ("linkedin_unipile_search", dict(api="recruiter", company=["1441"], location=["105015875"],
                                      industry={"include": ["4"], "exclude": ["6"]},
-                                     skills={"include": ["5678"], "exclude": ["91"]},
-                                     network_distance=[1, 2]),
+                                     network_distance=[1, 2], recruiter_filters={"skills": [
+                                         {"name": "Python", "id": "5678"},
+                                         {"name": "PHP", "id": "91", "priority": "DOESNT_HAVE"}]}),
      ["performRecruiterPeopleSearch"]),
     ("linkedin_unipile_search", dict(api="recruiter", company=["Acme"],
-                                     industry={"include": ["Tech"]}),
-     ["getRecruiterSearchParameters", "getRecruiterSearchParameters",
-      "performRecruiterPeopleSearch"]),
+                                     industry={"include": ["Tech"]},
+                                     skills={"include": ["Python"], "exclude": ["PHP"]}),
+     ["getRecruiterSearchParameters"] * 4 + ["performRecruiterPeopleSearch"]),
     # L'exemple de la documentation de `recruiter_filters`.
     ("linkedin_unipile_search", dict(api="recruiter", recruiter_filters={
         "job_title": [{"name": "Data engineer", "id": "9", "priority": "MUST_HAVE",
@@ -484,3 +485,22 @@ def test_le_corps_d_un_400_d_unipile_arrive_jusqu_a_l_agent(monkeypatch):
     info = classify(e.value)
     assert info.code == "upstream_4xx"
     assert "job_title.0.name" in info.message
+
+
+def test_la_recherche_reelle_envoie_la_competence_par_son_libelle(envoye):
+    """Référence : `skills[].name` = « The skill name » (requis), `id` = l'id des paramètres."""
+    _tool("linkedin_unipile_search").fn(api="recruiter", skills=["Python"], location=["Paris"],
+                                        spotlights=["OPEN_TO_WORK"])
+    assert envoye[-1]["json"]["skills"] == [{"name": "Python", "id": "skill-1"}]
+
+
+def test_un_nom_ambigu_est_dit_a_l_agent(envoye, monkeypatch):
+    def reponse(method, url, body):
+        if url.endswith("/linkedin/recruiter/search/parameters"):
+            return {"object": "LinkedinSearchParametersList", "data": [
+                {"object": "SearchParameter", "id": "7", "name": "Paris, Texas"},
+                {"object": "SearchParameter", "id": "8", "name": "Paris Area"}]}
+        return {"object": "List", "items": [], "cursor": None}
+    monkeypatch.setitem(globals(), "_reponse", reponse)
+    out = _tool("linkedin_unipile_search").fn(api="recruiter", location=["Paris"])
+    assert any("'Paris Area' (id 8)" in w for w in out["warnings"]), out

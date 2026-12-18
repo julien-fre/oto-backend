@@ -402,7 +402,10 @@ def _slim_search(res, *, facettes=(), page_suivante=False, with_photo=False):
     if isinstance(total, int) and len(items) < total:
         out["returned"] = len(items)
         out["truncated"] = True
-    alertes = _alertes_recherche(items, total, cursor, tuple(facettes), page_suivante)
+    # The client's own warnings first (a Recruiter filter name that matched several: which
+    # was kept, the others with their ids), then this page's.
+    alertes = [*(w for w in (res.get("warnings") or []) if isinstance(w, str)),
+               *_alertes_recherche(items, total, cursor, tuple(facettes), page_suivante)]
     if alertes:
         out["warnings"] = alertes
     return out
@@ -1660,10 +1663,12 @@ def register(mcp: FastMCP) -> None:
                 facet_type="SKILL", …)` and pass the chosen `id`). Also accepts a dict
                 `{include?, exclude?}` (exclusion = `priority DOESNT_HAVE`). With
                 `api="recruiter"`, a NAME given to `company`/`location`/`industry`/
-                `skills` is resolved by the Recruiter parameters (the first match is
-                kept): to choose among matches, read
-                `linkedin_unipile_recruiter(op="parameters", source="SEARCH")` and pass
-                the `id`.
+                `skills` is resolved by the Recruiter parameters: the match whose label
+                IS the name, else the first — and then `warnings` names the one kept and
+                the others with their ids. To choose, pass the `id` (from
+                `linkedin_unipile_recruiter(op="parameters", source="SEARCH")`). A skill
+                is sent as `{name: label, id}` and is given by NAME here; a skill already
+                resolved goes in `recruiter_filters.skills` as `[{name, id}]`.
             url: LinkedIn search URL pasted from the browser (classic / Sales
                 Navigator). If provided, the other structured filters are ignored;
                 pass the URL product's `api=`. ⚠️ **Recruiter-from-URL is

@@ -88,8 +88,10 @@ lui-même (`is_open_to_work`, `is_recently_open_to_work`, `can_send_inmail`) et 
 obligatoire, `id` facultatif). Les ids et libellés Recruiter viennent de
 `linkedin_unipile_recruiter(op="parameters", source="SEARCH", type=…)` — pas de
 `linkedin_unipile_facets`, qui sert le classic et Sales Navigator. Un nom passé à `location` /
-`company` / `industry` / `skills` avec `api="recruiter"` est résolu par ces mêmes paramètres
-(première correspondance). `advanced_keywords` n'existe pas en Recruiter (`first_name`, `last_name`,
+`company` / `industry` / `skills` avec `api="recruiter"` est résolu par ces mêmes paramètres : le
+libellé identique au nom, sinon le premier — et `warnings` dit alors lequel a été gardé et donne les
+autres avec leur id, à repasser pour choisir. Une compétence part `{name: libellé, id}` (forme de la
+référence) : donne-la par son nom, ou déjà résolue dans `recruiter_filters.skills`. `advanced_keywords` n'existe pas en Recruiter (`first_name`, `last_name`,
 `job_title`… dans `recruiter_filters`) ; `save_search` / `save_custom_filter` sont refusés (une
 recherche ne sauvegarde rien). Exemple — Open to Work, Python, Paris, data engineer :
 `linkedin_unipile_search(api="recruiter", spotlights=["OPEN_TO_WORK"], skills=["Python"],

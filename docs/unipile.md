@@ -377,6 +377,9 @@ sessions (`tools/unipile_recruiter.py`). La recherche « Open to Work » reste
   compris. Il compare aussi la documentation à la référence : énumérés cités (spotlights, tris),
   liste ou chaîne pour chaque paramètre, forme d'un intitulé (`name` exigé). Un défaut de la
   couche outil ne se voit pas dans les tests du client : c'est là qu'une revue en a trouvé.
+- **Un nom de filtre Recruiter ambigu se DIT** : résolu par les paramètres Recruiter (le libellé
+  identique, sinon le premier), il laisse dans `warnings` celui gardé et les autres avec leur id —
+  jamais un premier choix muet. Une compétence part `{name: libellé, id}`, forme de la référence.
 - **Une recherche ne sauvegarde rien** : `save_search` / `save_custom_filter` sont refusés par
   la recherche et par `op="talent_search"` (une écriture passée par un lecteur).
 - **`fields` garde de quoi agir** : un élément du pipeline (`{object, profile}`) et un candidat
