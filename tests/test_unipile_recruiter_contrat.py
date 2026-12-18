@@ -427,3 +427,60 @@ def test_les_tris_documentes_sont_ceux_de_la_reference():
     ref = next(p["schema"]["enum"] for p in OPS["getRecruiterJobPostingList"]["parameters"]
                if p["name"] == "sort_by")
     assert cites == set(ref)
+
+
+# --- garde d'exhaustivité : aucune op ne passe à côté de la validation ------------------------
+
+def test_chaque_op_recruiter_est_validee_ci_dessus():
+    from oto_mcp.tools import unipile_recruiter as R
+
+    lues = {a["op"] for o, a, _ in APPELS if o == "linkedin_unipile_recruiter"}
+    actes = {a["op"] for o, a, _ in APPELS if o == "linkedin_unipile_act"}
+    actes |= {"create_job", "update_job"}  # test_les_ops_d_ecriture_d_une_offre_…
+    assert set(R.LECTURES) - {"cv"} <= lues, set(R.LECTURES) - {"cv"} - lues  # cv : aucun appel
+    assert set(R.ACTES) <= actes, set(R.ACTES) - actes
+
+
+# --- la vue Recruiter d'un profil, quel que soit le format de ses ids --------------------------
+
+@pytest.mark.parametrize("member_id", ["123456789", "ACoAAB1x2y3", None])
+@pytest.mark.parametrize("demande", ["marie-dupont", "ACoAAB1x2y3"])
+def test_la_vue_recruiter_d_un_profil_passe_la_garde(envoye, monkeypatch, demande, member_id):
+    """La référence ne documente ni le format de `id` ni celui de `specifics.member_id` : une
+    réponse qui nomme le membre autrement que la demande (par id) n'est pas rejetée."""
+    reponse = {"object": "UserProfile", "id": "AEMAAB9z8y7", "provider": "linkedin",
+               "type": "user", "public_identifier": "marie-dupont",
+               "specifics": {} if member_id is None else {"member_id": member_id}}
+    monkeypatch.setitem(globals(), "_reponse", lambda m, u, b: reponse)
+    out = _tool("linkedin_unipile_profile").fn(op="person", identifier=demande,
+                                               variant="linkedin_recruiter")
+    assert out["public_identifier"] == "marie-dupont"
+    _valide_envoi("getUserProfile", envoye[0])
+
+
+# --- le corps d'un refus d'Unipile, par le vrai client, jusqu'au message de l'agent -----------
+
+def test_le_corps_d_un_400_d_unipile_arrive_jusqu_a_l_agent(monkeypatch):
+    from oto.tools.unipile.client import UnipileClient
+    from oto_mcp.error_taxonomy import classify
+    from oto_mcp.tools import unipile as U
+
+    class _Refus(_Reponse):
+        def __init__(self):
+            super().__init__({"status": 400, "type": "errors/invalid_parameters",
+                              "title": "Invalid parameters", "detail": "Invalid body",
+                              "errors": [{"path": "job_title.0.name", "message": "Required"}]})
+            self.status_code = 400
+            self.reason = "Bad Request"
+
+    c = UnipileClient(api_key="k", dsn=DSN, account_id=COMPTE)
+    monkeypatch.setattr(c.session, "request", lambda *a, **k: _Refus())
+    monkeypatch.setattr(U, "unipile_client", lambda *a, **k: c)
+    monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "sub-1")
+    monkeypatch.setattr(U, "_rate_limit_guard", lambda sub: None)
+    with pytest.raises(Exception) as e:
+        _tool("linkedin_unipile_search").fn(api="recruiter", recruiter_filters={
+            "job_title": [{"name": "Data engineer"}]})
+    info = classify(e.value)
+    assert info.code == "upstream_4xx"
+    assert "job_title.0.name" in info.message
