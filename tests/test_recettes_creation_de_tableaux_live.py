@@ -578,3 +578,19 @@ def test_une_charge_enfilee_a_la_main_perd_la_marque(monkeypatch):
             outils_du_travail.LIEN_A_LA_CREATION: True}))
     assert outils_du_travail.LIEN_A_LA_CREATION not in charge
     assert charge["model_family"] == "anthropic"
+
+
+def test_un_continue_enfile_a_la_main_perd_la_marque_meme_en_famille_recette(monkeypatch):
+    """Un `continue` reprend la famille de son run (`modele_du_run`, qui peut être
+    `recette`) : la marque, elle, ne passe que par la charge du serveur — retirée ici."""
+    from oto_mcp import outils_du_travail
+    from oto_mcp.capabilities import runner_jobs
+    from oto_mcp.capabilities._types import ResolvedCtx
+    monkeypatch.setattr(runner_jobs.db, "modele_du_run",
+                        lambda run_id, org_id: {"model": None, "model_family": "recette"})
+    charge = runner_jobs.charge_et_modele(
+        ResolvedCtx(sub="sub-x", org_id=1),
+        runner_jobs.JobsInput(op="enqueue", kind="continue", run_id="r-1", payload={
+            "tools": [OUTIL], outils_du_travail.LIEN_A_LA_CREATION: True}))
+    assert charge["model_family"] == "recette"
+    assert outils_du_travail.LIEN_A_LA_CREATION not in charge
