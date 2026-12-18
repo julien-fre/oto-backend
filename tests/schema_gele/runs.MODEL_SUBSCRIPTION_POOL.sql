@@ -17,3 +17,5 @@ CONSTRAINT user_model_subscription_loans_compte_pkey PRIMARY KEY (subscription_i
 );
 CREATE INDEX IF NOT EXISTS idx_user_model_subscription_loans_org
 ON user_model_subscription_loans(org_id, famille);
+CREATE INDEX IF NOT EXISTS idx_user_model_subscription_loans_sub
+ON user_model_subscription_loans(sub);

@@ -688,6 +688,9 @@ CREATE TABLE IF NOT EXISTS user_model_subscription_loans (
 );
 CREATE INDEX IF NOT EXISTS idx_user_model_subscription_loans_org
     ON user_model_subscription_loans(org_id, famille);
+-- par personne : la fusion de comptes (`migrate_sub`) réécrit `sub` d'un bloc
+CREATE INDEX IF NOT EXISTS idx_user_model_subscription_loans_sub
+    ON user_model_subscription_loans(sub);
 """
 
 # le REPLI d'un abonnement épuisé vers la clé API de l'org (OTO-130, #1086)
@@ -745,6 +748,9 @@ CREATE TABLE IF NOT EXISTS user_model_subscription_orgs (
     subscription_id BIGINT NOT NULL,
     CONSTRAINT user_model_subscription_orgs_compte_pkey PRIMARY KEY (subscription_id, org_id)
 );
+-- par personne : la fusion de comptes (`migrate_sub`) réécrit `sub` d'un bloc
+CREATE INDEX IF NOT EXISTS idx_user_model_subscription_orgs_sub
+    ON user_model_subscription_orgs(sub);
 """
 
 # le REPLI d'un abonnement épuisé sur la clé de PLATEFORME (19/11/2026,
