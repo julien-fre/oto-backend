@@ -152,10 +152,15 @@ en Python. Une recette-code se range comme les autres (mêmes tables, même cycl
   leur code NOMMÉ (`not_group_member`, `forbidden`, `owner_not_in_project_org`,
   `tool_not_in_job`…) : `executer_cible` le garde dans `IssueCible.refus_nomme` (sa
   classe reste `invalid_input` pour tout autre appelant), cette seule branche le rend
-  au code. ⚠️ Lancée par un agent-recette, une création AVEC `project_id` est refusée
-  `tool_not_in_job` : sa liste (`oto_recipe` + les `oto.call` cités) n'a pas
-  `oto_project`, que `project_id` exige (`tools/datastore._exiger_le_lien_dans_le_travail`)
-  — à trancher ; la réponse est celle de l'outil
+  au code. Lancée par un AGENT-RECETTE, une création avec `project_id` lie aussi
+  (décision du 18/12/2026) : sa liste (`oto_recipe` + les `oto.call` cités) n'a pas
+  `oto_project`, que `project_id` exige (`tools/datastore._exiger_le_lien_dans_le_travail`),
+  mais une recette qui DÉCLARE et CITE `data_create_datastore` donne à son travail la
+  marque `link_on_create` (`_declencheur_recette.lie_a_la_creation`), qui ouvre ce SEUL
+  lien (`outils_du_travail.refus_du_lien_a_la_creation`) — pas `oto_project` : le pont
+  le refuse toujours, aucun autre chemin du travail ne le gagne. Marque posée par le
+  serveur seul (retirée d'une charge enfilée à la main), lue pour la famille `recette`
+  seule ; un agent à modèle liste `oto_project` lui-même ; la réponse est celle de l'outil
   (`{results, created, linked, failed, project_id}` pour un lot). Lancée par un agent
   hébergé, la recette n'appelle que les outils de la liste de son travail : un
   agent-recette la reçoit d'office (`_declencheur_recette.outils` lit les `oto.call`

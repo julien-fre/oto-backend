@@ -444,31 +444,89 @@ def test_par_oto_recipe_l_epreuve_ne_cree_rien_et_le_run_cree_dans_l_org_epingle
     assert _nb_tableaux() == avant + 3
 
 
-def test_un_agent_recette_qui_range_dans_un_projet_bute_sur_oto_project(
-        serveur, monde, monkeypatch):
-    """L'état d'aujourd'hui, constaté (pas tranché) : la liste d'un agent-recette est
-    `oto_recipe` + les `oto.call` littéraux (`_declencheur_recette.outils`) — elle porte
-    `data_create_datastore`, pas `oto_project`. Or `project_id` exige `oto_project` dans
-    la liste du travail (`tools/datastore._exiger_le_lien_dans_le_travail`, PR A) : le
-    run est refusé `tool_not_in_job` AVANT toute création, par l'outil appelé via
-    `executer_cible`. Sans `project_id`, il crée."""
+def _travail_d_agent_recette(monkeypatch, monde, *, declaree=True, famille=None):
+    """La VRAIE charge d'un agent-recette (`_declencheur_recette.charge`) pour une version
+    épinglée qui appelle `data_create_datastore` (déclarée ou non dans `writes`), posée
+    comme travail porté par le jeton. Rend la charge."""
     from oto_mcp import outils_du_travail, verrou_org
     from oto_mcp.capabilities import _declencheur_recette as dr
     source = ("async def run(oto, params):\n"
               "    return await oto.call(\"data_create_datastore\", params['appel'])\n")
+    corps = {"kind": "code", "sources": {"r.py": source},
+             "writes": [OUTIL] if declaree else []}
     monkeypatch.setattr(dr.db_recipes, "get_recipe", lambda *a: {"id": 1})
-    monkeypatch.setattr(dr.db_recipes, "get_version", lambda rid, v: {
-        "body": {"kind": "code", "sources": {"r.py": source}}})
-    liste = dr.outils(monde["org_a"], {"slug": "x", "version": 1})
-    assert liste == ["oto_recipe", OUTIL]
+    monkeypatch.setattr(dr.db_recipes, "get_version", lambda rid, v: {"body": corps})
+    charge = dr.charge({"id": 7, "org_id": monde["org_a"], "label": "t",
+                        "recipe": {"slug": "x", "version": 1}}, "schedule", project_id=None)
+    if famille is not None:
+        charge["model_family"] = famille
     monkeypatch.setattr(verrou_org, "travail_de_la_requete",
                         lambda: types.SimpleNamespace(job_id=41))
-    monkeypatch.setattr(outils_du_travail.db, "charge_du_travail",
-                        lambda job: {"tools": list(liste), "trigger_id": 7})
+    monkeypatch.setattr(outils_du_travail.db, "charge_du_travail", lambda job: charge)
+    return charge
+
+
+def test_un_agent_recette_qui_declare_la_creation_cree_et_range(serveur, monde,
+                                                               monkeypatch):
+    """Décision du 18/12/2026 : la recette déclare et cite `data_create_datastore` → son
+    travail porte la marque `link_on_create`, qui ouvre le SEUL lien de
+    `data_create_datastore(project_id=…)`. `oto_project` n'entre pas dans la liste."""
+    from oto_mcp import outils_du_travail
+    charge = _travail_d_agent_recette(monkeypatch, monde)
+    assert charge["tools"] == ["oto_recipe", OUTIL]
+    assert charge[outils_du_travail.LIEN_A_LA_CREATION] is True
+    reponse = _creer(serveur, monde, {"datastores": [{"datastore": _nom()}],
+                                      "project_id": monde["projet_a"]})
+    assert reponse["ok"], reponse
+    assert reponse["result"]["linked"] == 1
+    assert int(reponse["result"]["results"][0]["ns_id"]) in _lies(monde["projet_a"])
+    # La marque n'ouvre rien d'autre : `oto_project` reste hors de la liste du travail…
+    assert outils_du_travail.refus("oto_project") is not None
+    # … et le pont refuse toujours de l'appeler directement.
+    direct = _creer(serveur, monde, {"op": "link", "project_id": monde["projet_a"],
+                                     "target_type": "tableau", "target_ref": "1"},
+                    outil="oto_project", declarees=(OUTIL, "oto_project:link"))
+    assert direct["code"] == "tool_not_allowed"
+
+
+def test_une_recette_qui_ne_declare_pas_la_creation_n_a_pas_la_marque(serveur, monde,
+                                                                     monkeypatch):
+    from oto_mcp import outils_du_travail
+    charge = _travail_d_agent_recette(monkeypatch, monde, declaree=False)
+    assert outils_du_travail.LIEN_A_LA_CREATION not in charge
     avant = _nb_tableaux()
     refus = _creer(serveur, monde, {"datastores": [{"datastore": _nom()}],
                                     "project_id": monde["projet_a"]})
-    assert refus["ok"] is False and refus["code"] == "tool_not_in_job", refus
-    assert "oto_project" in refus["message"] and _nb_tableaux() == avant
-    assert _creer(serveur, monde, {"datastores": [{"datastore": _nom()}]})["ok"]
-    assert _nb_tableaux() == avant + 1
+    assert refus["code"] == "tool_not_in_job" and "oto_project" in refus["message"]
+    assert _nb_tableaux() == avant
+
+
+def test_la_marque_ne_vaut_que_pour_un_travail_de_recette(serveur, monde, monkeypatch):
+    """Une marque sur un travail À MODÈLE (forgée) ne lie rien : il liste `oto_project`
+    lui-même. Et une charge enfilée à la main perd la marque (`charge_et_modele`)."""
+    _travail_d_agent_recette(monkeypatch, monde, famille="anthropic")
+    avant = _nb_tableaux()
+    assert _creer(serveur, monde, {"datastores": [{"datastore": _nom()}],
+                                   "project_id": monde["projet_a"]})["code"] == \
+        "tool_not_in_job"
+    assert _nb_tableaux() == avant
+
+
+def test_une_charge_enfilee_a_la_main_perd_la_marque(monkeypatch):
+    """La marque est posée par le serveur seul : `charge_et_modele` (un travail enfilé à
+    la main) la retire, comme `model_family`."""
+    from oto_mcp import outils_du_travail
+    from oto_mcp.capabilities import runner_jobs
+    from oto_mcp.capabilities._types import ResolvedCtx
+    monkeypatch.setattr(runner_jobs._modele, "famille_declaree", lambda m: None)
+    monkeypatch.setattr(runner_jobs._modele, "exige_modele_permis", lambda o, m: None)
+    monkeypatch.setattr(runner_jobs._abonnement, "exiger_a_la_pose", lambda *a, **k: None)
+    monkeypatch.setattr(runner_jobs.runner_models, "charge",
+                        lambda m, *a: {"model": m, "model_family": "anthropic"})
+    charge = runner_jobs.charge_et_modele(
+        ResolvedCtx(sub="sub-x", org_id=1),
+        runner_jobs.JobsInput(op="enqueue", kind="start", payload={
+            "model": "m", "model_family": "recette",
+            outils_du_travail.LIEN_A_LA_CREATION: True}))
+    assert outils_du_travail.LIEN_A_LA_CREATION not in charge
+    assert charge["model_family"] == "anthropic"
