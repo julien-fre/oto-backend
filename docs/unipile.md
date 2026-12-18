@@ -350,6 +350,27 @@ publier ou inviter : l'autorisation se perd, on l'ajoute explicitement), une lis
 masque masque aussi `linkedin_unipile_act`. Si le lot des messageries a été joué seul
 avant, `linkedin_unipile_act` autorisé (pour la messagerie) se perd de même.
 
+## LinkedIn Recruiter : un lecteur, et l'acteur unique
+
+Un siège Recruiter (activé à la connexion, `unipile_connect_start(premium="recruiter")`) se
+lit par **`linkedin_unipile_recruiter`** (`LECTURE` : paramètres, projets, pipeline, vivier,
+CV rendu comme `source` de fichier, offres du siège) et agit par **`linkedin_unipile_act`**,
+comme tout geste LinkedIn : InMail, projets, offres, vérification d'email d'entreprise,
+sessions (`tools/unipile_recruiter.py`). La recherche « Open to Work » reste
+`linkedin_unipile_search(api="recruiter", spotlights=["OPEN_TO_WORK"])`.
+
+- **Aperçu par défaut de ce qui coûte ou met fin à quelque chose** (`A_CONFIRMER` : InMail,
+  publication, fermeture d'offre, sessions) : la requête est construite par le client
+  d'oto-core sur une copie dont le transport enregistre au lieu d'envoyer — l'aperçu est
+  exactement ce que `dry_run=False` envoie. `dry_run` est refusé sur les autres ops : un
+  `dry_run=True` sur un envoi ordinaire aurait envoyé en croyant simuler.
+- **L'InMail compte dans la limite de messages** du propriétaire (`unipile_limites.MESSAGE`),
+  comme un message ; l'aperçu ne la consomme pas.
+- **Aucun id deviné** : une étape de pipeline et un canal du vivier sont des ids lus sur le
+  projet, une boîte un id de `linkedin_unipile(op="inboxes")`. Sans siège réel pour essayer,
+  la forme des requêtes est tenue par les tests de contrat d'oto-core contre la référence
+  v2 d'Unipile.
+
 ## « Mon LinkedIn est-il connecté ? » → `linkedin_unipile_account(op="status")`
 
 Ajouté le 28/08/2026 (signal **#452**, 14/08). Le NOM du tool promettait l'état

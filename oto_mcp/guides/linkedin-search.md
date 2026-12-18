@@ -77,6 +77,19 @@ combinaison ne prouve rien** — ne conclus pas « personne ne correspond ». Re
 seule facette (`company=[<id>]`, sans `keywords`) et trie les intitulés toi-même sur les
 résultats : la facette seule est fiable.
 
+## Candidats « Open to Work » (siège Recruiter)
+
+Seul un siège **Recruiter** filtre sur la disponibilité déclarée :
+`linkedin_unipile_search(api="recruiter", spotlights=["OPEN_TO_WORK"], …)`. Chaque résultat le dit
+lui-même (`is_open_to_work`, `is_recently_open_to_work`, `can_send_inmail`) et porte son
+`candidate_id`. Les autres champs Recruiter (intitulés recherchés avec `preferences:
+"OPEN_TO_WORK"`, séniorité, années d'expérience, télétravail, code postal + rayon…) passent par
+`recruiter_filters`, sous les noms d'Unipile ; leurs ids viennent de `linkedin_unipile_facets` ou de
+`linkedin_unipile_recruiter(op="parameters")`. Ensuite : pipeline d'un projet
+(`linkedin_unipile_act(op="update_member", api="recruiter", …)`, `stage` = un id lu par
+`linkedin_unipile_recruiter(op="project")`) et InMail (`linkedin_unipile_act(op="send_inmail")`,
+aperçu par défaut). Le palier classic n'a pas ce filtre.
+
 ## Paginer, quand c'est possible
 
 Sur un produit premium : repasse le `cursor` renvoyé (`linkedin_unipile_search(cursor=…)`) — il
