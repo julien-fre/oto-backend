@@ -9,9 +9,12 @@ def conforme(manifest: dict) -> dict:
     if not manifest or manifest.get("roles"):
         return manifest
     tables = manifest.get("tables") or {}
+    # `member` avant `viewer` : l'ordre où JSONB range les clés (longueur, puis octets).
+    # Un ordre de rôles différent, relu de la base, ne déclare plus « les mêmes rôles »
+    # (`apps._auteur_garde` compare `role_order`) — défaut à part, hors de ce banc.
     return {**manifest,
-            "roles": {"viewer": {"tables": {a: {"set": {}, "add": []} for a in tables}},
-                      "member": {}},
+            "roles": {"member": {},
+                      "viewer": {"tables": {a: {"set": {}, "add": []} for a in tables}}},
             "default_role": "viewer"}
 
 
