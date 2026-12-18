@@ -276,7 +276,7 @@ def message(vs: list[dict], exposition: list[str], geste: str) -> str:
             + (f"\n- … and {reste} more (see `details`)." if reste > 0 else "")
             + "\nThe app keeps serving as it is. Write the corrected manifest (op=update "
             "with `manifest`, or op=validate to check it first): a write that makes the "
-            "app compliant is accepted. Or stop exposing it (unshare View/Use shares, "
+            "app compliant is accepted. Or stop exposing it (unshare its Use shares, "
             "op=act_as enabled=false).")
 
 

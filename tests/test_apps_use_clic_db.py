@@ -9,6 +9,8 @@ import uuid
 
 import pytest
 
+from _apps_standard import conforme, membre
+
 HOTE = "https://manage.oto.cx"   # une origine que le banc déclare (`conftest.ORIGINES_CORS`)
 SCHEMA = {"fields": [{"key": "name", "type": "text"}, {"key": "status", "type": "text"}]}
 
@@ -30,8 +32,8 @@ def monde(live, monkeypatch):
     st = make_store(auteur)
     st.set_schema(str(ns_id), SCHEMA)
     ligne = st.append_row(str(ns_id), {"name": "Acme", "status": "open"})
-    manifest = {"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
-                                     "set": {"status": ["won", "lost"]}, "add": []}}}
+    manifest = conforme({"tables": {"leads": {"table": str(ns_id), "fields": ["name", "status"],
+                                              "set": {"status": ["won", "lost"]}, "add": []}}})
     app = db.apps.create(("user", auteur), org, title=f"Desk {u}", manifest=manifest,
                          html="", thumbnail=None, by=auteur)
     return {"auteur": auteur, "lecteur": lecteur, "org": org, "ns_id": ns_id,
@@ -45,10 +47,19 @@ def _partager_app(m, role, **principal):
     audience = ("org" if "org_id" in principal else "team" if "group_id" in principal
                 else "person")
     principal = principal or {"email": f"{m['lecteur']}@example.test"}
-    return R._resources(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
-                        ResourceInputV2(op="share", resource_type="app",
-                                        resource_id=str(m["app"]), audience=audience,
-                                        role=role, **principal))
+    out = R._resources(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
+                       ResourceInputV2(op="share", resource_type="app",
+                                       resource_id=str(m["app"]), audience=audience,
+                                       role=role, **principal))
+    if role == "contributor":
+        # Écrire par l'app : le rôle `member` du manifeste au standard (`_apps_standard`).
+        from oto_mcp.capabilities import apps as A
+        qui = (("org", principal["org_id"]) if "org_id" in principal else
+               ("group", principal["group_id"]) if "group_id" in principal else
+               ("user", m["lecteur"]))
+        membre(lambda **k: A._app(ResolvedCtx(sub=m["auteur"], org_id=m["org"]),
+                                  A.AppInput(app_id=m["app"], **k)), *qui)
+    return out
 
 
 def _tableau_au_lecteur(m, role):
