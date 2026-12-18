@@ -384,10 +384,14 @@ atteint ne s'écrit que si son manifeste respecte ce standard. Avant, ces règle
 n'étaient que des avertissements, et des apps partagées en lecture laissaient chaque
 lecteur écrire les droits de tous.
 
-**Exposée** = un partage Voir ou Utiliser vivant (un partage Modifier / Gérer n'expose
-rien : son titulaire réécrit le manifeste ; un partage à qui possède l'app non plus ;
-un partage échu non plus), un prêt d'accès (`acts_as`), ou le partage par défaut de
-l'org en Voir / Utiliser à la naissance (`partage_par_defaut`). Une app n'est jamais
+**Exposée** = quelqu'un ÉCRIT par l'app sans pouvoir la modifier : un partage Utiliser
+(`contributor`) vivant, un prêt d'accès (`acts_as`), ou le partage par défaut de l'org en
+Utiliser à la naissance (`partage_par_defaut`). Un partage Voir n'expose pas : il ne
+fait rien par l'app (403 `app_view_only`). Un partage Modifier / Gérer non plus : son
+titulaire réécrit le manifeste et aucun rôle ne le borne — c'est une limite connue du
+standard (les membres d'une org qui possède l'app, ou qu'un partage par défaut fait
+éditeurs, écrivent tout ce qu'elle déclare). Un partage à qui possède l'app, ou échu,
+n'expose rien. Une app n'est jamais
 publique (seuls les projets le sont).
 
 **Les règles** (`violations`, sur le manifeste normalisé, rôles résolus par
@@ -416,7 +420,7 @@ un avant / après :
 - `create` (avec le partage par défaut de l'org), `update` (direct et au brouillon),
   `patch` (un fichier ou l'arbre), `restore`, `publish` : refusés AVANT d'écrire ;
 - `oto_apps op=act_as enabled=true`, `op=set_role`, `op=grant_through_app`, `op=set_scope`
-  qui LÈVE un périmètre, et `oto_resource op=share` d'une app en Voir / Utiliser (partage
+  qui LÈVE un périmètre, et `oto_resource op=share` d'une app en Utiliser (partage
   en attente d'une adresse sans compte compris) : jugés sur l'app EN LIGNE ;
 - `op=validate` rend les violations dans `problems` (`ok: false`) et
   `security_violations`, sans rien écrire.
@@ -438,7 +442,7 @@ tableau, champ, op, rôle. Fix: …` avec la correction exacte à écrire dans l
 et la face MCP dans les données de l'erreur, à côté de `code` et `status`.
 
 **Une app que personne d'autre n'atteint** (un brouillon privé de son auteur) n'est pas
-bloquée : ses violations reviennent EN TÊTE de `warnings` (« Not shared yet, but … »),
+bloquée : ses violations reviennent EN TÊTE de `warnings` (« Not exposed yet, but … »),
 avant ceux du HTML (`MAX_WARNINGS` ne coupe que ceux-là). Restent aussi des
 **avertissements**, jamais des refus (`a_surveiller`) : les tableaux dont le nom
 ressemble à des comptes, profils, sessions, jetons, invitations ou clés, et les champs

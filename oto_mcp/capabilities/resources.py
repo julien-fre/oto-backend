@@ -551,21 +551,22 @@ def _share_credentials(sub: str, inp: ResourceInput, rid: str) -> Optional[str]:
 
 def _standard_d_app(inp: ResourceInput, rid: str, role: str,
                     principal: Optional[tuple[str, str]]) -> None:
-    """Partager une app en Voir ou Utiliser l'EXPOSE à qui ne la modifie pas : son
+    """Partager une app en Utiliser l'EXPOSE (on écrit par elle sans la modifier) : son
     manifeste en ligne doit respecter le standard de sécurité des apps
     (`apps.exiger_le_standard_de_l_app`, `docs/apps.md` § App security standard), sinon
-    400 `app_security_standard`, avant tout partage ou invitation. Un partage Modifier
-    / Gérer, ou à qui possède déjà l'app, n'expose rien de plus."""
-    if inp.resource_type != "app" or role in ("editor", "manager"):
-        return
+    400 `app_security_standard`, avant tout partage ou invitation. Voir n'écrit rien
+    par l'app (`app_view_only`) ; Modifier / Gérer réécrit le manifeste, aucun rôle ne
+    le borne ; un partage à qui possède déjà l'app n'expose rien de plus."""
     from . import apps
+    if inp.resource_type != "app" or role not in apps.ROLES_QUI_ECRIVENT_PAR_L_APP:
+        return
     row = db.apps.get(int(rid))
     if row is None:
         return
     if principal is not None and principal == (row.get("owner_type"), str(row.get("owner_id"))):
         return
     apps.exiger_le_standard_de_l_app(row, "op=share",
-                                     f"would be shared as {role} (View or Use)")
+                                     f"would be shared as Use ({role})")
 
 
 def _share_pending(ctx: ResolvedCtx, inp: ResourceInput, rid: str, kind: str,

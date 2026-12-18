@@ -620,16 +620,18 @@ def _preter(ctx: ResolvedCtx, row: dict, enabled: Optional[bool],
 
 
 def _partagee_au_dela(row: dict) -> bool:
-    """L'app a un partage VIVANT qui ne modifie pas (Voir, Utiliser) : quelqu'un la lit
-    sans pouvoir réécrire son manifeste, donc borné par lui seul. Un partage à qui la
-    POSSÈDE ne compte pas : l'org ou l'équipe propriétaire la modifie déjà
-    (`ownership._owner_match_content` donne lecture ET écriture à ses membres)."""
+    """L'app a un partage Utiliser (`contributor`) VIVANT : quelqu'un ÉCRIT par elle
+    sans pouvoir réécrire son manifeste, donc borné par lui seul. Voir (`viewer`) ne
+    compte pas : il ne fait rien par l'app (403 `app_view_only`, `apps_appel`). Modifier
+    / Gérer non plus : son titulaire réécrit le manifeste, aucun rôle ne le borne. Un
+    partage à qui POSSÈDE l'app ne compte pas : l'org ou l'équipe propriétaire la modifie
+    déjà (`ownership._owner_match_content` donne lecture ET écriture à ses membres)."""
     proprietaire = (row.get("owner_type"), str(row.get("owner_id")))
     for g in ownership.list_grants(APP_RTYPE, str(row["id"])):
         if g.get("expired"):
             continue
         role = g.get("role") or ("editor" if g.get("permission") == "write" else "viewer")
-        if role in _ROLES_QUI_MODIFIENT:
+        if role not in ROLES_QUI_ECRIVENT_PAR_L_APP:
             continue
         if (g.get("principal_type"), str(g.get("principal_id"))) == proprietaire:
             continue
@@ -637,18 +639,20 @@ def _partagee_au_dela(row: dict) -> bool:
     return False
 
 
-_ROLES_QUI_MODIFIENT = frozenset({"editor", "manager"})
+# Le partage qui ÉCRIT par l'app sans la modifier : Utiliser. Voir ne fait rien par l'app
+# (`app_view_only`) ; Modifier / Gérer réécrit le manifeste.
+ROLES_QUI_ECRIVENT_PAR_L_APP = frozenset({"contributor"})
 
 
 def exposition(row: Optional[dict]) -> list[str]:
     """Ce qui EXPOSE l'app à d'autres que ses éditeurs (`apps_garde_fous`) : un
-    partage Voir / Utiliser vivant, un prêt d'accès. Vide = seuls ses éditeurs
+    partage Utiliser vivant, un prêt d'accès (Voir n'écrit rien par l'app). Vide = seuls ses éditeurs
     l'atteignent (un brouillon privé de son auteur) : rien n'y est bloqué."""
     if row is None:
         return []
     out = []
     if _partagee_au_dela(row):
-        out.append("is shared beyond its editors (View or Use)")
+        out.append("is shared as Use (contributor): people write through it without editing it")
     if row.get("acts_as"):
         out.append("lends access (act_as)")
     return out
@@ -669,7 +673,7 @@ def exiger_le_standard(manifest: Optional[dict], expose: list[str], geste: str) 
 
 def exiger_le_standard_de_l_app(row: dict, geste: str, en_plus: Optional[str] = None) -> None:
     """Le standard sur l'app EN LIGNE, avant un geste qui l'expose ou garde son
-    exposition (partage Voir / Utiliser, prêt, rôle d'un partage) : `en_plus` = ce que
+    exposition (partage Utiliser, prêt, rôle d'un partage) : `en_plus` = ce que
     le geste ajoute à l'exposition."""
     expose = exposition(row) + ([en_plus] if en_plus else [])
     exiger_le_standard(row.get("manifest"), expose, geste)
@@ -799,14 +803,14 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         if not problems and (app is None or _can(sub, app["id"], "write")):
             manifeste = app["manifest"] if inp.manifest is None and app is not None else clean
             html = inp.html if inp.html is not None else (app or {}).get("html")
-            # Une app à créer est exposée si l'org la partage Voir / Utiliser à sa
+            # Une app à créer est exposée si l'org la partage en Utiliser à sa
             # naissance : la même question que `create` se poserait.
             expose = None
             if app is None and org is not None:
                 role = partage_par_defaut.role_a_la_naissance(int(org), "app")
-                expose = (["will be shared with its organization at creation (default "
-                           "sharing, View or Use)"]
-                          if role and role not in _ROLES_QUI_MODIFIENT else [])
+                expose = (["will be shared as Use with its organization at creation "
+                           "(default sharing)"]
+                          if role in ROLES_QUI_ECRIVENT_PAR_L_APP else [])
             try:
                 out.update(_avertir(manifeste, html, row=app, expose=expose,
                                     geste="this manifest"))
@@ -828,10 +832,10 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         manifest, _ = _checked_manifest(ctx, int(ctx.org_id), inp.manifest)
         # À qui la crée, dans l'org active : privée, comme un agent — l'org l'ouvre
         # seulement si un admin l'a réglé (`partage_par_defaut`, type `app`). Un partage
-        # Voir / Utiliser à la naissance l'EXPOSE : le standard se juge avant de créer.
+        # Utiliser à la naissance l'EXPOSE : le standard se juge avant de créer.
         role = partage_par_defaut.role_a_la_naissance(int(ctx.org_id), "app")
-        expose = (["will be shared with its organization at creation (default sharing, "
-                   "View or Use)"] if role and role not in _ROLES_QUI_MODIFIENT else [])
+        expose = (["will be shared as Use with its organization at creation (default "
+                   "sharing)"] if role in ROLES_QUI_ECRIVENT_PAR_L_APP else [])
         extra = _avertir(manifest, inp.html, expose=expose, geste="op=create")
         row = db.apps.create(("user", sub), int(ctx.org_id), title=inp.title.strip(),
                              manifest=manifest, html=inp.html or "",
@@ -1692,8 +1696,8 @@ def description_app(liens: bool) -> str:
             "always sortable and filterable) — the open app would refuse them, so fix "
             "them first.\n"
             "SECURITY STANDARD (a prerequisite, refused otherwise): once an app is reachable "
-            "by people who can't edit it (a View / Use share, act_as lending, the org's "
-            "default View sharing at creation), every write, publish, share, act_as or role "
+            "by people who write through it without editing it (a Use share, act_as "
+            "lending, the org's default Use sharing at creation; View shares can't write), every write, publish, share, act_as or role "
             "change needs a manifest where (1) any write (set / add / remove / files) comes "
             "with `roles`; (2) the `default_role` is read-only, or writes only rows scoped "
             "to the viewer (`rows` {field: \"$email\" | \"$share\"}); (3) tables that grant "

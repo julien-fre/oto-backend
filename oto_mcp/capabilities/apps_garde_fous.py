@@ -2,8 +2,8 @@
 son manifeste ouvre à qui ne la modifie pas, jugé à chaque écriture.
 
 **Un refus, dès que l'app est exposée.** Une app que quelqu'un d'autre que ses
-éditeurs atteint — un partage Voir ou Utiliser vivant, un prêt d'accès (`acts_as`), le
-partage par défaut de l'org à sa naissance — ne s'écrit, ne se partage, ne se prête et
+éditeurs fait ÉCRIRE — un partage Utiliser vivant, un prêt d'accès (`acts_as`), le
+partage par défaut de l'org en Utiliser à sa naissance (Voir n'écrit rien par l'app) — ne s'écrit, ne se partage, ne se prête et
 ne change de rôles que si son manifeste respecte le standard (`violations` vide) :
 sinon 400 `app_security_standard`, chaque violation nommée (règle, tableau, geste,
 rôle) avec la correction exacte. Le refus EST l'alerte à l'agent qui écrit. Une app
@@ -282,6 +282,6 @@ def message(vs: list[dict], exposition: list[str], geste: str) -> str:
 
 def apercu(vs: list[dict]) -> list[str]:
     """Les violations d'une app que personne d'autre n'atteint, en avertissements."""
-    return [f"Not shared yet, but sharing it (View / Use), lending it (act_as) or any "
+    return [f"Not exposed yet, but sharing it as Use, lending it (act_as) or any "
             f"write once shared would be refused (app security standard): {_ligne(v)}"
             for v in vs]

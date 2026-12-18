@@ -554,7 +554,7 @@ def test_ecrire_rend_les_avertissements_du_html(seams):
     ok = A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD,
                                 html='<script>oto.rows("leads", {orderBy: "_created_at"})</script>'))
     # Seul l'aperçu du standard (app privée qui écrit sans rôles), rien du HTML.
-    assert all(w.startswith("Not shared yet") for w in ok.get("warnings", []))
+    assert all(w.startswith("Not exposed yet") for w in ok.get("warnings", []))
 
 
 def test_un_defaut_du_lecteur_de_html_n_ecrit_rien(seams, monkeypatch):
@@ -582,7 +582,8 @@ def test_validate_ne_juge_pas_le_html_d_un_manifeste_a_corriger(seams):
 
 # ── Standard de sécurité : refusé dès que l'app est exposée ─────────────────
 
-VOIR = {"principal_type": "user", "principal_id": "u2", "role": "viewer", "expired": False}
+UTILISER = {"principal_type": "user", "principal_id": "u2", "role": "contributor",
+            "expired": False}
 # Au standard : le rôle par défaut lit seulement, `member` (donné par partage) écrit.
 CONFORME = {**GOOD, "roles": {"viewer": {"tables": {"leads": {"set": {}, "add": []}}},
                               "member": {"label": "Member"}},
@@ -598,7 +599,7 @@ def _hors_standard(fn) -> AuthzDenied:
 def test_une_app_partagee_qui_ecrit_sans_roles_est_refusee(seams):
     """Le refus EST l'alerte : code, chaque violation (tableau, geste, rôle) et la
     correction, dans le message (ce qu'un agent lit en MCP) et dans `details`."""
-    seams["partages"] = [VOIR]
+    seams["partages"] = [UTILISER]
     e = _hors_standard(lambda: A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD)))
     (v,) = e.details["violations"]
     assert (v["rule"], v["table"], v["op"], v["role"]) == ("writes_without_roles", "leads",
@@ -608,15 +609,17 @@ def test_une_app_partagee_qui_ecrit_sans_roles_est_refusee(seams):
     assert seams["update"] == []  # rien d'écrit
 
 
-def test_un_partage_modifier_echu_ou_au_proprietaire_n_expose_pas(seams, monkeypatch):
-    for g in ({"role": "editor", "expired": False}, {"role": "manager", "expired": False},
-              {"role": "viewer", "expired": True}):
+def test_voir_modifier_echu_ou_au_proprietaire_n_expose_pas(seams, monkeypatch):
+    """Voir n'écrit rien par l'app (`app_view_only`) ; Modifier / Gérer réécrit le
+    manifeste ; un partage échu ou à qui possède l'app n'ouvre rien."""
+    for g in ({"role": "viewer", "expired": False}, {"role": "editor", "expired": False},
+              {"role": "manager", "expired": False}, {"role": "contributor", "expired": True}):
         seams["partages"] = [{"principal_type": "user", "principal_id": "u2", **g}]
         out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
-        assert out["warnings"][0].startswith("Not shared yet")
+        assert out["warnings"][0].startswith("Not exposed yet")
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, owner_type="org",
                                                        owner_id="42") if i == 5 else None)
-    seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "viewer",
+    seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "contributor",
                           "expired": False}]
     assert A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))["app"]
 
@@ -626,7 +629,7 @@ def test_un_brouillon_prive_n_est_pas_bloque_il_est_averti_en_tete(seams):
                                  for i in range(40)) + "</script>"
     out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD, html=html))
     assert len(out["warnings"]) == A.MAX_WARNINGS
-    assert out["warnings"][0].startswith("Not shared yet") and "writes_without_roles" in \
+    assert out["warnings"][0].startswith("Not exposed yet") and "writes_without_roles" in \
         out["warnings"][0]
     assert seams["update"]
 
@@ -637,7 +640,7 @@ def test_une_app_d_avant_le_standard_refuse_toute_ecriture_qui_la_laisse_dehors(
     publication qui ne corrigent rien sont refusés ; rien n'est écrit."""
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
                         else None)
-    seams["partages"] = [VOIR]
+    seams["partages"] = [UTILISER]
     seams["old_manifest"] = GOOD
     for inp in (A.AppInput(op="patch", app_id=5, edits=[{"find": "x", "replace": "y"}]),
                 A.AppInput(op="update", app_id=5, title="Renamed"),
@@ -650,9 +653,9 @@ def test_une_app_d_avant_le_standard_refuse_toute_ecriture_qui_la_laisse_dehors(
 def test_l_ecriture_qui_corrige_seule_passe(seams, monkeypatch):
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
                         else None)
-    seams["partages"] = [VOIR]
+    seams["partages"] = [UTILISER]
     out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=CONFORME))
-    assert out["app"] and not any("Not shared yet" in w for w in out.get("warnings", []))
+    assert out["app"] and not any("Not exposed yet" in w for w in out.get("warnings", []))
     (_, _, champs), = seams["update"]
     assert champs["manifest"]["default_role"] == "viewer"
 
@@ -685,39 +688,42 @@ def test_preter_une_app_hors_standard_est_refuse(seams, monkeypatch):
     A._app(CTX, A.AppInput(op="act_as", app_id=5, enabled=False))
 
 
-def test_partage_par_defaut_en_lecture_a_la_naissance_refuse_la_creation(seams):
-    seams["defaut"] = "viewer"
+def test_partage_par_defaut_en_utiliser_a_la_naissance_refuse_la_creation(seams):
+    seams["defaut"] = "contributor"
     e = _hors_standard(lambda: A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD)))
     assert "default sharing" in e.message
     assert seams["create"] == [] and seams["grants"] == []
     assert A._app(CTX, A.AppInput(op="validate", manifest=GOOD))["ok"] is False
     assert A._app(CTX, A.AppInput(op="create", title="x", manifest=CONFORME))["app"]
-    seams["defaut"] = "editor"  # ses lecteurs la modifient : rien d'exposé
-    assert A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))["app"]
+    for role in ("viewer", "editor"):  # Voir n'écrit pas ; Modifier réécrit le manifeste
+        seams["defaut"] = role
+        assert A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))["app"]
 
 
 def test_poser_un_role_sur_une_app_hors_standard_est_refuse(seams, monkeypatch):
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest={
         **GOOD, "roles": {"viewer": {}}, "default_role": "viewer"}) if i == 5 else None)
     monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
-    seams["partages"] = [VOIR]
+    seams["partages"] = [UTILISER]
     e = _hors_standard(lambda: A._app(CTX, A.AppInput(
         op="set_role", app_id=5, principal_type="user", principal_id="u2", role="viewer")))
     assert e.details["violations"][0]["rule"] == "default_role_writes"
 
 
-def test_partager_en_voir_une_app_hors_standard_est_refuse(seams, monkeypatch):
+def test_partager_en_utiliser_une_app_hors_standard_est_refuse(seams, monkeypatch):
     from oto_mcp.capabilities import resources
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
                         else None)
     inp = resources.ResourceInput(op="share", resource_type="app", resource_id="5")
-    e = _hors_standard(lambda: resources._standard_d_app(inp, "5", "viewer", ("user", "u2")))
-    assert "would be shared as viewer" in e.message
+    e = _hors_standard(lambda: resources._standard_d_app(inp, "5", "contributor",
+                                                         ("user", "u2")))
+    assert "would be shared as Use" in e.message
     _hors_standard(lambda: resources._standard_d_app(inp, "5", "contributor", None))
-    resources._standard_d_app(inp, "5", "editor", ("user", "u2"))  # Modifier : rien d'exposé
-    resources._standard_d_app(inp, "5", "viewer", ("user", "u1"))  # à qui la possède
+    resources._standard_d_app(inp, "5", "viewer", ("user", "u2"))  # Voir : n'écrit rien
+    resources._standard_d_app(inp, "5", "editor", ("user", "u2"))  # Modifier : réécrit
+    resources._standard_d_app(inp, "5", "contributor", ("user", "u1"))  # à qui la possède
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=CONFORME))
-    resources._standard_d_app(inp, "5", "viewer", ("user", "u2"))
+    resources._standard_d_app(inp, "5", "contributor", ("user", "u2"))
 
 
 # ── op=patch : changer une ligne sans renvoyer le HTML ──────────────────────
