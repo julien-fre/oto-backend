@@ -493,8 +493,10 @@ def _cards(sub: str, rows: list[dict], writable: Optional[set[int]] = None) -> l
 
 def _view(sub: str, row: dict, as_role: Optional[str] = None) -> dict:
     from . import apps_appel, apps_roles, apps_sections
-    pret = _pret_vu(row)
     row = _cards(sub, [row])[0]
+    # Le prêt tableau par tableau ne se dit qu'aux éditeurs : un lecteur n'en paie
+    # pas le jugement (deux lectures par tableau déclaré) à chaque ouverture.
+    pret = _pret_vu(row) if row.get("can_edit") else None
     row["can_use"] = bool(row.get("can_edit")) or apps_appel.peut_cliquer(sub, int(row["id"]))
     if "manifest" in row:
         # Un lecteur reçoit le manifeste de SON rôle, sans la définition des rôles ;
@@ -537,11 +539,14 @@ def _pret_vu(row: dict) -> Optional[dict]:
     qui = row.get("acts_as")
     if not qui:
         return None
-    tables = {}
-    for alias, t in ((row.get("manifest") or {}).get("tables") or {}).items():
-        if isinstance(t, dict) and str(t.get("table") or "").isdigit():
-            _, raison = apps_appel._preteur(row, str(t["table"]), t, "read")
-            tables[alias] = raison or None
+    # Ce qui ne dépend pas du tableau (org, appartenance, gestion de l'app) : une fois ;
+    # ce qui en dépend, d'un coup pour tous (`_preteurs`).
+    de_l_app = apps_appel._pret_de_l_app(row)
+    declares = {alias: t for alias, t in
+                ((row.get("manifest") or {}).get("tables") or {}).items()
+                if isinstance(t, dict) and str(t.get("table") or "").isdigit()}
+    tables = {alias: raison or None for alias, (_, raison) in
+              apps_appel._preteurs(row, declares, "read", de_l_app).items()}
     return {"sub": qui, "email": db.emails_by_subs([qui]).get(qui),
             "at": row.get("acts_as_at"),
             "current": bool(row.get("acts_as_current")),
@@ -1120,6 +1125,34 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
             **_avec(extra, _avertir_pret(row, changed))}
 
 
+class _gouverne_les_tableaux:
+    """`ownership.can_govern(sub, tableau, ns)`, jugé d'un coup pour une liste
+    (`juger` : propriétaires en une requête, puis `can_govern_many`) et retenu le temps
+    de CE geste — un numéro jugé ne se relit pas. Un numéro non jugé d'avance l'est seul,
+    par `can_govern` même."""
+
+    def __init__(self, sub: str):
+        self.sub, self.vus = sub, {}
+
+    def juger(self, ns_ids) -> None:
+        neufs = sorted({int(n) for n in ns_ids} - set(self.vus))
+        if not neufs:
+            return
+        lus = db.datastore_owners(neufs)
+        owners = {str(n): ownership.proprietaire_de_ligne(lus[n]) if n in lus else None
+                  for n in neufs}
+        verdicts = ownership.can_govern_many(self.sub, ownership.TYPE_RESSOURCE_DATASTORE,
+                                             owners)
+        self.vus.update({n: verdicts[str(n)] for n in neufs})
+
+    def __call__(self, ns) -> bool:
+        n = int(ns)
+        if n not in self.vus:
+            self.vus[n] = ownership.can_govern(self.sub, ownership.TYPE_RESSOURCE_DATASTORE,
+                                               str(n))
+        return self.vus[n]
+
+
 def _lectures(sub: str, inp: AppInput) -> dict:
     """Le journal des lectures d'app (`app_reads`, `docs/apps.md` § Journal des
     lectures), à qui gouverne ce qu'il concerne — et rien d'autre :
@@ -1129,11 +1162,12 @@ def _lectures(sub: str, inp: AppInput) -> dict:
     - sans `app_id`, `tables` = des NUMÉROS de tableaux qu'on gouverne : leurs lectures,
       par toutes les apps."""
     jours = int(inp.days or 30)
-    gere = lambda ns: ownership.can_govern(sub, ownership.TYPE_RESSOURCE_DATASTORE, str(ns))
+    gere = _gouverne_les_tableaux(sub)
     if inp.app_id is None:
         _require(bool(inp.tables) and all(str(t).isdigit() for t in inp.tables),
                  "missing_tables", "Name an app (`app_id`), or tables by number in `tables`.")
         ns_ids = sorted({int(t) for t in inp.tables})
+        gere.juger(ns_ids)
         _require(all(gere(n) for n in ns_ids), "forbidden",
                  "Only who can share these tables reads who read them.", 403)
         lignes = db.apps.reads_of_tables(ns_ids, jours)
@@ -1158,6 +1192,7 @@ def _lectures(sub: str, inp: AppInput) -> dict:
         if isinstance(t, dict) and str(t.get("table") or "").isdigit()}
     if inp.tables:
         candidats &= {int(t) for t in inp.tables if str(t).isdigit()}
+    gere.juger(candidats)
     gouvernes = {n for n in candidats if gere(n)}
     if not gouvernes:
         _require(_can(sub, int(app["id"]), "read"), "unknown_app",
@@ -1727,7 +1762,11 @@ def description_app(liens: bool) -> str:
             "stays who it was.\n"
             "In the HTML, `window.oto`: rows(table, {filter, orderBy, limit}) / "
             "aggregate(table, {groupBy, metrics, filter}) / set(table, rowId, field, value) / "
-            "add(table, values) / upload(file) → {id, name, mediaType, size} (manifest "
+            "update(table, rowId, {field: value}) (each field in `set`; `set` may declare "
+            "\"number\", \"boolean\", \"date\" for typed values) / "
+            "add(table, values) / upsert(table, values) (add or update the row of the "
+            "table's unique key; key in `add`, other fields in `add` and `set`) / "
+            "upload(file) → {id, name, mediaType, size} (manifest "
             "`files: true`; PDF, Word, Excel, text, CSV, JSON; 20 MB a file, 1 GB per "
             "viewer per app, kept 30 days) / files() → each with origin upload or agent / "
             "download(fileId) (opens the viewer's own file) / "
@@ -1735,7 +1774,7 @@ def description_app(liens: bool) -> str:
             "text and reads it in full with op=read_file / job(jobId) / runs(agent) / "
             "go(route)"
             + (_PONT_LIENS_EXTERIEURS if liens else ".") + " "
-            "A click in the app does NOT approve anything: every set, add, "
+            "A click in the app does NOT approve anything: every set, update, add, upsert, "
             "upload and runAgent is shown by the HOST screen (outside the app) with what "
             "it writes, and runs only once the viewer confirms there — cancelled, it "
             "rejects. Ask for one gesture at a time, from a click. One run of "
