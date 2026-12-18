@@ -157,6 +157,9 @@ def test_un_jeton_d_axe_est_refuse(serveur, monde, axe):
     {"datastore": "x", "owner": {"type": "user", "id": 3}},
     {"datastore": "x", "owner": "org"},
     {"datastore": "x", "project_id": True},
+    # `"²".isdigit()` est vrai et `int("²")` lève : un refus, jamais une panne du pont.
+    {"datastore": "x", "project_id": "\u00b2"},
+    {"datastore": "x", "owner": {"type": "org", "id": "\u00b2"}},
 ])
 def test_des_arguments_hors_contrat_sont_refuses(serveur, monde, arguments):
     avant = _nb_tableaux()
@@ -221,6 +224,51 @@ def test_un_lot_compte_tableau_par_tableau_et_ne_se_joue_pas_en_partie(serveur, 
     assert _creer(serveur, monde, {"datastore": _nom()}, max_ecritures=3,
                   compteur=compteur)["code"] == "budget_exhausted"
     assert _nb_tableaux() == avant + 3
+
+
+def test_des_appels_en_parallele_ne_passent_pas_le_plafond(serveur, monde):
+    """Le pont sert des appels en parallèle : le reste se réserve sans `await` entre le
+    jugement et la réservation, deux lots de 2 sur un plafond de 3 → un seul passe."""
+    from oto_mcp import session_org
+    from oto_mcp.recipes import pont
+    compteur = pont.compteur_neuf()
+    avant = _nb_tableaux()
+
+    async def jouer():
+        jeton = session_org.set_call_org(monde["org_a"])
+        try:
+            appeler = pont.appeleur_de_recette(
+                serveur, monde["moi"], datastore=None, ecrire=True,
+                ecritures=frozenset({OUTIL}), max_ecritures=3, compteur=compteur,
+                org_id=monde["org_a"])
+            return await asyncio.gather(*(
+                appeler(OUTIL, {"datastores": [{"datastore": _nom()} for _ in range(2)]})
+                for _ in range(2)))
+        finally:
+            session_org.reset_call_org(jeton)
+    reponses = asyncio.run(jouer())
+    assert sorted(bool(r.get("ok")) for r in reponses) == [False, True], reponses
+    assert [r["code"] for r in reponses if not r.get("ok")] == ["budget_exhausted"]
+    assert compteur["total"] == 2
+    assert _nb_tableaux() == avant + 2
+
+
+def test_l_outil_recoit_les_identifiants_juges_en_entiers(serveur, monde, monkeypatch):
+    """`"12"` jugé 12 par le pont arrive 12 à l'outil : une seule lecture de l'id."""
+    from oto_mcp.recipes import pont
+    vus = []
+    vrai = pont._executer
+
+    async def espion(tool, sub, outil, arguments, **kw):
+        vus.append(arguments)
+        return await vrai(tool, sub, outil, arguments, **kw)
+    monkeypatch.setattr(pont, "_executer", espion)
+    reponse = _creer(serveur, monde, {
+        "datastore": _nom(), "owner": {"type": "org", "id": f" {monde['org_a']} "},
+        "project_id": str(monde["projet_a"])})
+    assert reponse["ok"], reponse
+    assert vus[0]["owner"] == {"type": "org", "id": monde["org_a"]}
+    assert vus[0]["project_id"] == monde["projet_a"]
 
 
 def test_cent_dix_tableaux_d_org_ranges_en_un_appel(serveur, monde):

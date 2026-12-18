@@ -291,6 +291,9 @@ def appeleur_de_recette(fastmcp, sub: Optional[str], *, datastore: Any, ecrire: 
         fiches, refus = _tableaux_a_creer(arguments)
         if refus:
             return refus
+        # L'outil reçoit les identifiants que le pont a JUGÉS, entiers : jamais une
+        # chaîne qu'il relirait à sa façon après le contrôle de l'org du run.
+        arguments = _identifiants_normalises(arguments)
         refus = await run_in_threadpool(_refus_hors_org_du_run, arguments, org_id)
         if refus:
             return refus
@@ -466,14 +469,30 @@ def _tableaux_a_creer(arguments: dict) -> tuple[Optional[int], Optional[dict]]:
 
 
 def _entier(valeur: Any) -> Optional[int]:
-    """Un identifiant entier (`12` ou `"12"`), sinon None — jamais un booléen."""
+    """Un identifiant entier (`12` ou `"12"`), sinon None — jamais un booléen, jamais
+    des chiffres hors ASCII (`"²"` passe `isdigit` et fait lever `int`)."""
     if isinstance(valeur, bool):
         return None
     if isinstance(valeur, int):
         return valeur
-    if isinstance(valeur, str) and valeur.strip().isdigit():
-        return int(valeur.strip())
+    if isinstance(valeur, str):
+        v = valeur.strip()
+        if v.isascii() and v.isdigit():
+            return int(v)
     return None
+
+
+def _identifiants_normalises(arguments: dict) -> dict:
+    """`owner.id` et `project_id` en entiers quand ils en sont : ce que le pont juge et ce
+    que l'outil reçoit sont la MÊME valeur. Un identifiant illisible reste tel quel, et
+    `_refus_hors_org_du_run` le refuse."""
+    out = dict(arguments)
+    owner = out.get("owner")
+    if isinstance(owner, dict) and _entier(owner.get("id")) is not None:
+        out["owner"] = {**owner, "id": _entier(owner["id"])}
+    if _entier(out.get("project_id")) is not None:
+        out["project_id"] = _entier(out["project_id"])
+    return out
 
 
 def _refus_hors_org_du_run(arguments: dict, org_id: Optional[int]) -> Optional[dict]:
