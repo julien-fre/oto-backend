@@ -216,3 +216,36 @@ def test_l_org_de_l_app_suspendue_ferme_l_app_et_n_ouvre_rien(monde):
         org_store.resume_org(maison)
         org_store.resume_org(m["org"])
         org_suspension.invalider()
+
+
+def test_une_app_d_avant_le_standard_sert_et_ne_s_ecrit_que_pour_se_corriger(monde):
+    """Une app d'avant le standard de sécurité (sans rôles, elle écrit), partagée en
+    Utiliser — posée en base comme la prod les a : son lecteur y clique toujours ; un
+    `patch` qui ne la corrige pas est refusé (`app_security_standard`), rien d'écrit ;
+    la mise à jour qui la met au standard passe."""
+    from oto_mcp import db
+    from oto_mcp.capabilities import apps as A
+    from oto_mcp.capabilities._types import AuthzDenied
+    m = monde
+    vieux = {"tables": {"leads": {"table": str(m["ns_id"]), "fields": ["name", "status"],
+                                  "set": {"status": ["won", "lost"]}, "add": []}}}
+    app = db.apps.create(("user", m["auteur"]), m["org"], title="Old desk", manifest=vieux,
+                         html="<p>v1</p>", thumbnail=None, by=m["auteur"])
+    db.grant_resource("app", str(app["id"]), "user", m["lecteur"], role="contributor",
+                      granted_by=m["auteur"])
+    _tableau_au_lecteur(m, "editor")
+    m = {**m, "app": int(app["id"])}
+    with _comme(m["lecteur"]):
+        accord = _accord(m, m["lecteur"], **_ecrire(m))
+        out = _appel(m, m["lecteur"], consent=accord["consent"], **_ecrire(m))
+    assert out["row"]["status"] == "won"
+
+    def ecrire(**kw):
+        return A._app(_ctx(m, m["auteur"]), A.AppInput(app_id=m["app"], **kw))
+    with pytest.raises(AuthzDenied) as e:
+        ecrire(op="patch", edits=[{"find": "v1", "replace": "v2"}])
+    assert e.value.code == "app_security_standard"
+    assert db.apps.get(m["app"])["html"] == "<p>v1</p>"
+    out = ecrire(op="update", manifest=conforme(vieux), html="<p>v2</p>")
+    assert out["app"]["manifest"]["default_role"] == "viewer"
+    assert db.apps.get(m["app"])["html"] == "<p>v2</p>"

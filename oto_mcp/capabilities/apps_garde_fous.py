@@ -162,14 +162,11 @@ def violations(manifest: dict) -> list[dict]:
             if ops:
                 out.append(_v(
                     "writes_without_roles", alias, ops, None,
-                    'Declare `roles` with a read-only `default_role`, e.g. "roles": '
-                    '{"viewer": {"tables": {' + ", ".join(
-                        f'"{a}": {{"set": {{}}, "add": []}}' if gestes(tables[a])
-                        else f'"{a}": true' for a in sorted(tables)) + '}}, '
-                    '"member": {"label": "Member"}}, "default_role": "viewer"; then give '
-                    "writes to the people who need them with op=set_role role=member (or "
-                    "scope the default role's rows to the viewer: roles.viewer.rows."
-                    f'{alias} = {{"<email column>": "$email"}}).'))
+                    "Declare `roles` with a read-only `default_role` (the `roles_example` "
+                    f"of this refusal) where \"{alias}\" is read-only for the default role, "
+                    "and give its writes with op=set_role role=member; or scope the default "
+                    f'role\'s rows to the viewer: roles.viewer.rows.{alias} = '
+                    '{"<email column>": "$email"}.'))
         if m.get("files"):
             out.append(_v("writes_without_roles", None, ["upload"], None,
                           'Declare `roles` and a `default_role` (e.g. "roles": {"viewer": {}}, '
@@ -258,6 +255,21 @@ def a_surveiller(manifest: dict) -> list[str]:
     return out
 
 
+def roles_a_declarer(manifest: dict) -> Optional[str]:
+    """Le manifeste sans rôles qui écrit : les `roles` à y ajouter, UNE fois par refus
+    (pas dans chaque violation — un manifeste de cent tableaux ferait un refus de cent
+    fois cent noms). Chaque tableau y est nommé : une clé `tables` dans un rôle n'ouvre
+    que ceux qu'elle nomme."""
+    m = manifest or {}
+    if m.get("roles") or not ecrit(m):
+        return None
+    tables = m.get("tables") or {}
+    vues = ", ".join(f'"{a}": {{"set": {{}}, "add": []}}' if gestes(tables[a])
+                     else f'"{a}": true' for a in sorted(tables))
+    return ('"roles": {"viewer": {"label": "Viewer", "tables": {' + vues + '}}, '
+            '"member": {"label": "Member"}}, "default_role": "viewer"')
+
+
 def _ligne(v: dict) -> str:
     ou = f"table “{v['table']}”" if v.get("table") else "files"
     champ = f", field “{v['field']}”" if v.get("field") else ""
@@ -265,8 +277,10 @@ def _ligne(v: dict) -> str:
     return f"[{v['rule']}] {ou}{champ}, op {v['op']}{role}. Fix: {v['fix']}"
 
 
-def message(vs: list[dict], exposition: list[str], geste: str) -> str:
-    """Le texte du refus : seul ce texte atteint un agent en MCP — il porte tout."""
+def message(vs: list[dict], exposition: list[str], geste: str,
+            roles: Optional[str] = None) -> str:
+    """Le texte du refus : seul ce texte atteint un agent en MCP — il porte tout (au
+    plus `MAX_DANS_LE_MESSAGE` violations détaillées ; toutes dans `details`)."""
     lignes = [_ligne(v) for v in vs[:MAX_DANS_LE_MESSAGE]]
     reste = len(vs) - len(lignes)
     return (f"APP_SECURITY_STANDARD: {geste} refused. This app {' and '.join(exposition)}, "
@@ -274,6 +288,7 @@ def message(vs: list[dict], exposition: list[str], geste: str) -> str:
             f"security standard), and it has {len(vs)} violation"
             f"{'s' if len(vs) > 1 else ''}:\n- " + "\n- ".join(lignes)
             + (f"\n- … and {reste} more (see `details`)." if reste > 0 else "")
+            + (f"\nroles_example (add to the manifest): {roles}" if roles else "")
             + "\nThe app keeps serving as it is. Write the corrected manifest (op=update "
             "with `manifest`, or op=validate to check it first): a write that makes the "
             "app compliant is accepted. Or stop exposing it (unshare its Use shares, "
@@ -281,7 +296,13 @@ def message(vs: list[dict], exposition: list[str], geste: str) -> str:
 
 
 def apercu(vs: list[dict]) -> list[str]:
-    """Les violations d'une app que personne d'autre n'atteint, en avertissements."""
-    return [f"Not exposed yet, but sharing it as Use, lending it (act_as) or any "
-            f"write once shared would be refused (app security standard): {_ligne(v)}"
-            for v in vs]
+    """Les violations d'une app que personne d'autre n'atteint : UN avertissement (il
+    passe en tête, sans pousser dehors ceux du HTML)."""
+    if not vs:
+        return []
+    noms = sorted({f"{v['rule']} on “{v['table'] or 'files'}”" for v in vs})
+    return [f"Not exposed yet, but sharing it as Use, lending it (act_as) or any write "
+            f"once shared would be refused (app security standard): {len(vs)} violation"
+            f"{'s' if len(vs) > 1 else ''} ({', '.join(noms[:5])}"
+            f"{', …' if len(noms) > 5 else ''}). op=validate with the manifest lists "
+            "each one and its fix."]

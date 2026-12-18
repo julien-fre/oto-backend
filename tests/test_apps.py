@@ -605,7 +605,9 @@ def test_une_app_partagee_qui_ecrit_sans_roles_est_refusee(seams):
     assert (v["rule"], v["table"], v["op"], v["role"]) == ("writes_without_roles", "leads",
                                                            "set", None)
     assert "APP_SECURITY_STANDARD" in e.message and "leads" in e.message
-    assert '"default_role": "viewer"' in v["fix"] and v["fix"] in e.message
+    assert v["fix"] in e.message and "roles_example" in v["fix"]
+    assert '"default_role": "viewer"' in e.details["roles_example"]
+    assert e.details["roles_example"] in e.message
     assert seams["update"] == []  # rien d'écrit
 
 
@@ -708,6 +710,21 @@ def test_poser_un_role_sur_une_app_hors_standard_est_refuse(seams, monkeypatch):
     e = _hors_standard(lambda: A._app(CTX, A.AppInput(
         op="set_role", app_id=5, principal_type="user", principal_id="u2", role="viewer")))
     assert e.details["violations"][0]["rule"] == "default_role_writes"
+
+
+def test_poser_un_role_que_le_brouillon_corrige_passe(seams, monkeypatch):
+    """Une app d'avant le standard prépare ses rôles au brouillon : `set_role` se juge
+    sur lui, puis la publication la corrige."""
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
+                        else None)
+    monkeypatch.setattr(db.app_versions, "draft", lambda i: {"manifest": CONFORME})
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    monkeypatch.setattr(db.apps, "through_app_of", lambda i: [])
+    monkeypatch.setattr(db.apps, "set_app_role", lambda *a: True)
+    monkeypatch.setattr(db.apps, "app_role_grants", lambda rid: [])
+    seams["partages"] = [UTILISER]
+    A._app(CTX, A.AppInput(op="set_role", app_id=5, principal_type="user",
+                           principal_id="u2", role="member"))
 
 
 def test_partager_en_utiliser_une_app_hors_standard_est_refuse(seams, monkeypatch):

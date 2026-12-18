@@ -419,7 +419,8 @@ un avant / après :
 
 - `create` (avec le partage par défaut de l'org), `update` (direct et au brouillon),
   `patch` (un fichier ou l'arbre), `restore`, `publish` : refusés AVANT d'écrire ;
-- `oto_apps op=act_as enabled=true`, `op=set_role`, `op=grant_through_app`, `op=set_scope`
+- `oto_apps op=act_as enabled=true`, `op=set_role` (sur le brouillon s'il y en a un : on y
+  prépare les rôles avant de publier la version qui corrige), `op=grant_through_app`, `op=set_scope`
   qui LÈVE un périmètre, et `oto_resource op=share` d'une app en Utiliser (partage
   en attente d'une adresse sans compte compris) : jugés sur l'app EN LIGNE ;
 - `op=validate` rend les violations dans `problems` (`ok: false`) et
@@ -437,13 +438,15 @@ manifeste corrigé (`update` avec `manifest`), ou cesser de l'exposer.
 **Le refus EST l'alerte** : 400 `app_security_standard`, message qui commence par
 `APP_SECURITY_STANDARD:`, nomme le geste, l'exposition, et chaque violation `[règle]
 tableau, champ, op, rôle. Fix: …` avec la correction exacte à écrire dans le manifeste
-(au plus 12 dans le message) ; toutes dans `details = {code, exposure, violations:
-[{rule, table, op, role, field?, fix}]}`, que la face REST rend dans l'enveloppe d'erreur
+(au plus 12 dans le message) ; sans `roles`, les rôles à ajouter (`roles_example`, qui
+nomme chaque tableau) une seule fois, pas dans chaque violation ; tout dans `details =
+{code, exposure, violations: [{rule, table, op, role, field?, fix}], roles_example?}`, que la face REST rend dans l'enveloppe d'erreur
 et la face MCP dans les données de l'erreur, à côté de `code` et `status`.
 
 **Une app que personne d'autre n'atteint** (un brouillon privé de son auteur) n'est pas
-bloquée : ses violations reviennent EN TÊTE de `warnings` (« Not exposed yet, but … »),
-avant ceux du HTML (`MAX_WARNINGS` ne coupe que ceux-là). Restent aussi des
+bloquée : ses violations reviennent en UN avertissement EN TÊTE de `warnings` (« Not
+exposed yet, but … », leur compte et leurs règles ; `op=validate` les détaille), avant
+ceux du HTML. Restent aussi des
 **avertissements**, jamais des refus (`a_surveiller`) : les tableaux dont le nom
 ressemble à des comptes, profils, sessions, jetons, invitations ou clés, et les champs
 secrets (`password`, `*_token`…), écrits par un rôle non administrateur — un nom ne dit

@@ -666,8 +666,10 @@ def exiger_le_standard(manifest: Optional[dict], expose: list[str], geste: str) 
     from . import apps_garde_fous as G
     vs = G.violations(manifest or {})
     if vs and expose:
-        raise AuthzDenied(400, G.CODE, G.message(vs, expose, geste),
-                          details={"code": G.CODE, "exposure": expose, "violations": vs})
+        roles = G.roles_a_declarer(manifest or {})
+        raise AuthzDenied(400, G.CODE, G.message(vs, expose, geste, roles),
+                          details={"code": G.CODE, "exposure": expose, "violations": vs,
+                                   **({"roles_example": roles} if roles else {})})
     return vs
 
 
@@ -820,6 +822,8 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
                 out = {"ok": False, "problems": [e.message]}
                 if e.details:
                     out["security_violations"] = e.details["violations"]
+                    if e.details.get("roles_example"):
+                        out["roles_example"] = e.details["roles_example"]
         return out
 
     if inp.op == "create":
@@ -1232,7 +1236,13 @@ def _roles(sub: str, row: dict, inp: AppInput) -> dict:
     # standard d'abord. Retirer (revoke, poser un périmètre) ne se bloque jamais.
     if inp.op in ("set_role", "grant_through_app") or (inp.op == "set_scope"
                                                        and not inp.scope):
-        exiger_le_standard_de_l_app(row, f"op={inp.op}")
+        # `set_role` accepte un rôle que seul le brouillon déclare (on prépare les rôles
+        # avant de publier) : jugé alors sur le brouillon, ce qui va être servi — une app
+        # d'avant le standard pose ses rôles, puis publie la version qui la corrige.
+        brouillon = (db.app_versions.draft(int(row["id"])) if inp.op == "set_role"
+                     else None)
+        exiger_le_standard_de_l_app(
+            {**row, "manifest": brouillon["manifest"]} if brouillon else row, f"op={inp.op}")
     if inp.op == "grant_through_app" or (inp.op == "set_scope" and inp.scope):
         # Qui MODIFIE l'app (Edit, Manage) n'est borné ni par un rôle ni par un
         # périmètre, et l'app ne lui ouvre aucun tableau (`apps_appel._ouvre_par_l_app`) :

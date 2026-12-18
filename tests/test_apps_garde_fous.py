@@ -155,3 +155,23 @@ def test_le_message_porte_le_code_chaque_violation_et_sa_correction():
         assert f"table “{v['table']}”" in texte and v["fix"] in texte
     beaucoup = vs * 10
     assert "and 8 more" in G.message(beaucoup, ["lends access (act_as)"], "op=patch")
+
+
+def test_cent_tableaux_un_refus_borne():
+    """Les `roles` à déclarer partent UNE fois (pas dans chaque violation) : le refus
+    d'un manifeste de cent tableaux croît comme lui, pas comme son carré ; une app
+    privée n'en reçoit qu'un avertissement."""
+    import json
+    raw = {"tables": {f"t{i:03}": {"table": str(i + 1), "set": {"status": "text"}}
+                      for i in range(100)}}
+    m = _m(raw)
+    vs = G.violations(m)
+    roles = G.roles_a_declarer(m)
+    assert len(vs) == 100 and roles.count('"t0') == 100
+    assert all('"t0' not in v["fix"].replace(f'"{v["table"]}"', "") for v in vs)
+    texte = G.message(vs, ["lends access (act_as)"], "op=update", roles)
+    assert "and 88 more" in texte and roles in texte and len(texte) < 12_000
+    assert len(json.dumps(vs)) < 60_000
+    (w,) = G.apercu(vs)
+    assert "100 violations" in w and len(w) < 600
+    assert G.roles_a_declarer(_m({"tables": {"notes": TABLES["notes"]}})) is None

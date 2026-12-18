@@ -295,14 +295,11 @@ def test_un_jeton_de_l_apercu_ne_vaut_pas_pour_l_app_publiee():
 
 # ── Une app d'avant le standard de sécurité continue de servir ──────────────
 
-def test_une_app_exposee_hors_standard_sert_toujours(seams, monkeypatch):
+def test_une_app_exposee_hors_standard_sert_toujours(seams):
     """Le standard (`apps_garde_fous`) refuse l'ÉCRITURE d'une app exposée qui ne le
     respecte pas, jamais son appel : l'app partagée en Utiliser, qui écrit sans rôles,
     sert ses lecteurs comme avant."""
     from oto_mcp.capabilities import apps_garde_fous as G
-    assert G.violations(MANIFEST)
-    monkeypatch.setattr(ownership, "list_grants", lambda t, rid: [
-        {"principal_type": "user", "principal_id": LECTEUR, "role": "contributor",
-         "expired": False}])
+    assert G.violations(MANIFEST)  # sans rôles, il écrit : hors standard
     out = call(action="read_rows", table="leads")
     assert out["rows"] and seams["list"]
