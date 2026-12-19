@@ -30,11 +30,17 @@ _APPS = ("SELECT id, archived_at IS NOT NULL AS archivee, owner_type, owner_id, 
          "acts_as IS NOT NULL AS prete, "
          "CASE WHEN draft_html IS NOT NULL THEN draft_manifest END AS brouillon "
          "FROM apps ORDER BY id")
-# Le rôle d'un partage d'avant les rôles : `permission` seule (`ownership.list_grants`).
-_PARTAGES = ("SELECT resource_id, principal_type, principal_id, app_scope, "
-             "COALESCE(role, CASE WHEN permission = 'write' THEN 'editor' ELSE 'viewer' "
-             "END) AS role FROM resource_grants "
-             f"WHERE resource_type = 'app' AND {PARTAGE_VIVANT}")
+
+
+def _partages_sql() -> str:
+    """Les partages VIVANTS des apps (`PARTAGE_VIVANT`). Le rôle d'un partage d'avant
+    les rôles : `permission` seule (`ownership.list_grants`)."""
+    return ("SELECT resource_id, principal_type, principal_id, app_scope, "
+            "COALESCE(role, CASE WHEN permission = 'write' THEN 'editor' ELSE 'viewer' "
+            "END) AS role FROM resource_grants "
+            f"WHERE resource_type = 'app' AND {PARTAGE_VIVANT}")
+
+
 _EN_ATTENTE = ("SELECT resource_id, count(*) AS n FROM org_invitations "
                "WHERE resource_kind = 'app' AND resource_role = 'contributor' "
                "AND accepted_at IS NULL AND declined_at IS NULL AND expires_at > NOW() "
@@ -95,7 +101,7 @@ def compter() -> list[dict]:
         for sql in _BORNES:
             conn.execute(sql)
         apps = [dict(r) for r in conn.execute(_APPS).fetchall()]
-        partages = [dict(r) for r in conn.execute(_PARTAGES).fetchall()]
+        partages = [dict(r) for r in conn.execute(_partages_sql()).fetchall()]
         en_attente = {str(r["resource_id"]): int(r["n"])
                       for r in conn.execute(_EN_ATTENTE).fetchall()}
     return juger(apps, partages, en_attente)
