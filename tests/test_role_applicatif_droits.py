@@ -160,3 +160,19 @@ def test_un_objet_sans_droits_declares_fait_echouer_la_livraison(base):
         conn.rollback()
         # Rien n'a été appliqué : la transaction est annulée avec la table intruse.
         assert role_applicatif.ecarts(conn, base[2]) == (set(), set())
+
+
+def test_migrer_rejoue_la_table_sous_le_proprietaire(base, monkeypatch):
+    """Une migration lancée à la main est suivie du rejeu : un écart posé avant
+    disparaît sans `base preparer`."""
+    role = base[2]
+    with _proprio(base) as conn:
+        conn.execute(f"REVOKE DELETE ON projects FROM {role}")
+        conn.execute(f"GRANT TRUNCATE ON orgs TO {role}")
+        conn.commit()
+    monkeypatch.setenv(ROLE_ENV, role)
+    monkeypatch.setenv(URL_ENV, base[0])
+    monkeypatch.setenv("DATABASE_URL", base[0])
+    assert role_applicatif.rejouer_les_droits() is True
+    with _proprio(base) as conn:
+        assert role_applicatif.ecarts(conn, role) == (set(), set())

@@ -49,10 +49,12 @@ def refuser_l_url_des_migrations() -> None:
             "l'étape des migrations de la livraison (docs/role-applicatif.md)")
 
 
-def prendre_l_url_des_migrations() -> str:
-    """Pour l'étape des migrations, et elle seule (`oto-mcp base preparer`, `oto-mcp
-    migrer`, la garde des migrations d'une instance cible) : rend le nom de la variable
-    sous laquelle la base est jointe.
+def prendre_l_url_des_migrations(geste: str = "l'étape des migrations") -> str:
+    """Pour l'étape des migrations (`oto-mcp base preparer`, `oto-mcp migrer`, la garde
+    des migrations d'une instance cible) et les commandes d'exploitation qui exigent le
+    propriétaire (`perimetre naitre|import|journal import`, `maintenance check-boot`,
+    `maintenance index-concurrents`) : rend le nom de la variable sous laquelle la base
+    est jointe. `geste` nomme la commande dans le refus.
 
     Régime d'avant la bascule : rien ne change, `DATABASE_URL`. Rôle applicatif déclaré :
     l'URL du propriétaire est exigée, et elle REMPLACE `DATABASE_URL` dans
@@ -64,8 +66,9 @@ def prendre_l_url_des_migrations() -> str:
     url = os.environ.get(URL_DES_MIGRATIONS, "").strip()
     if not url:
         raise RegimeIncoherent(
-            f"{REGIME} est posée mais {URL_DES_MIGRATIONS} manque : l'étape des migrations "
-            "se joue sous le propriétaire, avec le fichier d'environnement des migrations "
+            f"{geste} se joue sous le propriétaire de la base, jamais sous le rôle "
+            f"applicatif : {REGIME} est posée mais {URL_DES_MIGRATIONS} manque. Lancer la "
+            "commande avec le fichier d'environnement des migrations "
             "(docs/role-applicatif.md)")
     os.environ["DATABASE_URL"] = url
     return URL_DES_MIGRATIONS
@@ -197,6 +200,20 @@ def verifier_le_role(conn, role: str) -> None:
 def _nommer(droits: set, n: int = 10) -> str:
     noms = sorted(f"{o}.{c}:{p}" if c else f"{o}:{p}" for o, p, c in droits)
     return ", ".join(noms[:n]) + (f" (+{len(noms) - n})" if len(noms) > n else "")
+
+
+def rejouer_les_droits() -> bool:
+    """Rejoue la table des droits dans sa propre transaction, sous l'URL déjà prise par
+    `prendre_l_url_des_migrations` (`DATABASE_URL` est alors celle du propriétaire). Pour
+    `oto-mcp migrer` : une migration lancée à la main est suivie du rejeu, comme la
+    livraison. Rend False sans rôle déclaré (rien à rejouer)."""
+    role = role_declare()
+    if role is None:
+        return False
+    import psycopg
+    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+        appliquer(conn, role)
+    return True
 
 
 def controler_le_demarrage() -> None:

@@ -49,7 +49,8 @@ cible (`docs/instance-cible.md`). Le tout sous `DATABASE_URL`, celle du proprié
 |---|---|---|
 | le démarrage | joue `init_db` sous `DATABASE_URL` | ne joue AUCUN DDL ; le dit au journal (`boot: schéma non joué`) |
 | le schéma du démarrage | — | `oto-mcp base preparer`, par la livraison, avant le démarrage de la couleur |
-| `oto-mcp migrer`, `perimetre naitre`, la garde des migrations d'une cible | sous `DATABASE_URL` | sous `OTO_MCP_MIGRATION_DATABASE_URL`, qui remplace `DATABASE_URL` dans CE processus |
+| `oto-mcp migrer`, la garde des migrations d'une cible, les commandes d'exploitation du propriétaire (ci-dessous) | sous `DATABASE_URL` | sous `OTO_MCP_MIGRATION_DATABASE_URL`, qui remplace `DATABASE_URL` dans CE processus ; sans elle, refus nommé |
+| `oto-mcp migrer upgrade/downgrade/stamp` | — | rejoue la table des droits juste après (`role_applicatif.rejouer_les_droits`) |
 | `OTO_MCP_MIGRATION_DATABASE_URL` dans l'environnement du service | refus de démarrer | refus de démarrer |
 
 `role_applicatif.prendre_l_url_des_migrations` est le seul lieu qui lit l'URL du
@@ -100,6 +101,32 @@ PRIVILEGES` : une table née d'une migration reçoit ses droits dans la même tr
   après un geste de l'hébergeur sur les droits d'un rôle, qui REMPLACE ses `GRANT`.
 - Régime d'avant la bascule : le démarrage le dit au journal, la sonde n'a rien à comparer.
 
+## Les commandes d'exploitation du propriétaire
+
+Certaines commandes posent ou rejouent du DDL, ou des gestes réservés au propriétaire.
+Elles sont admises sous le propriétaire, lancées par la livraison ou par un opérateur avec
+`migration.env`, **jamais depuis le service en marche** ni depuis `maintenance all` (que le
+timer joue sous le rôle applicatif) :
+
+| commande | ce qui exige le propriétaire |
+|---|---|
+| `oto-mcp perimetre naitre` | le schéma entier (`init_db`) |
+| `oto-mcp perimetre import`, `perimetre journal import` | `ALTER TABLE … DISABLE/ENABLE TRIGGER USER`, `setval` |
+| `oto-mcp maintenance check-boot` | rejoue le DDL du démarrage (transaction annulée) |
+| `oto-mcp maintenance index-concurrents` | `CREATE INDEX CONCURRENTLY` |
+
+Régime déclaré sans `OTO_MCP_MIGRATION_DATABASE_URL` : chacune refuse avant toute
+connexion, en nommant la commande (`prendre_l_url_des_migrations(geste)`). Aucune n'est
+appelée par le code servi (vérifié : `export_perimetre` n'est importé que par sa commande,
+`check_boot` et `index_concurrents` ne le sont que par `maintenance`), ni n'est dans
+`maintenance._ALL` (garde : `tests/test_role_applicatif.py`). Les exports de périmètre ne
+font que lire : ils restent sous `DATABASE_URL`.
+
+**Une migration lancée à la main** (`oto-mcp migrer upgrade|downgrade|stamp`, hors
+`--sql`) rejoue la table des droits juste après, dans sa propre transaction, comme la
+livraison. Si le rejeu échoue, la migration reste faite et la commande sort en erreur en le
+disant ; la sonde (`maintenance role-applicatif`) fait foi.
+
 ## L'étape des migrations à la livraison
 
 **Notre box** (`deploy/oto-backend.sh`, crochet `bg_garde_avant_demarrage` de la
@@ -147,7 +174,8 @@ Pour notre box ; une cible, au même ordre, avec `$ETC_ROLE` et sa déclaration.
 7. Vérifier : `oto-mcp maintenance role-applicatif --strict` par le lanceur (sortie 0), et les
    lignes `boot: schéma non joué` au journal de la couleur.
 8. Ajouter `-p EnvironmentFile=/etc/oto-mcp/migration.env` aux lignes `migrer` de
-   l'exploitation.
+   l'exploitation (le rejeu des droits suit alors chaque `migrer upgrade`), et aux
+   commandes d'exploitation du propriétaire.
 
 Retour en arrière : retirer `OTO_MCP_APP_ROLE` de `.env`, remettre l'URL du propriétaire
 dans `DATABASE_URL`, supprimer `migration.env`, remonter.
@@ -178,13 +206,15 @@ Ils ne bloquent pas ce code, qui ne bascule rien ; ils bloquent la bascule.
   forme avant la bascule — par exemple une colonne de clé normalisée sur
   `datastore_rows` et UN index unique partiel `(ns_id, clé)` posé par le schéma, sans
   plus aucun index par tableau.
-- **`oto-mcp perimetre import`** (`export_perimetre/importation.py`) joue `ALTER TABLE …
-  DISABLE/ENABLE TRIGGER USER` et `setval` : il exige le propriétaire. C'est un geste
-  d'exploitation sur une base neuve ; à ranger dans l'étape des migrations ou à réécrire.
-- **`oto-mcp maintenance check-boot`, `index-concurrents`, `key-index-rebuild`** :
-  gestes manuels de DDL ; sous le régime, ils se jouent avec `migration.env`.
-- **`deploy/archive_connector_acl.py`** pose un `COMMENT ON TABLE` (attestation lue par
-  la révision `0053`) : même chose.
+  `maintenance key-index-rebuild` relève du même chantier.
+- **`deploy/archive_connector_acl.py`** pose un `COMMENT ON TABLE` : l'attestation d'export
+  que la révision `0053_connector_acl_retiree` exige avant de supprimer la table
+  (`db/export_avant_retrait.py`). La ranger dans une ligne de table demande une table
+  d'attestations, donc une migration : en attente d'arbitrage. D'ici là, c'est un geste
+  d'opérateur sous le propriétaire (lanceur avec `migration.env`).
+
+Tranchés : l'import de périmètre et les maintenances `check-boot` et `index-concurrents`
+sont des commandes d'exploitation du propriétaire (section plus haut).
 - **`backfill_unipile_member_scope`**, au démarrage, porte un DDL one-shot (clé primaire
   de `unipile_accounts`) ; il ne fait plus rien sur une base où il a déjà tourné, et
   échoue en avertissement sinon.
@@ -195,3 +225,5 @@ Ils ne bloquent pas ce code, qui ne bascule rien ; ils bloquent la bascule.
   (`oto-mcp base preparer`), le refus de l'URL du propriétaire dans le service.
 - 2026-12-19 : la table des droits rejouée dans la transaction du schéma, le contrôle du
   rôle au démarrage, la sonde `maintenance role-applicatif`.
+- 2026-12-19 : arbitrage — import de périmètre, `check-boot`, `index-concurrents` sous le
+  propriétaire seulement (refus nommé sinon) ; `migrer` rejoue la table des droits.

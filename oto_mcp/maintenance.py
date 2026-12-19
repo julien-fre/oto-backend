@@ -1552,8 +1552,29 @@ def empreintes_2fa(argv: list[str]) -> int:
     return EMPREINTES_RESTE if pose.reste(rapport) else EMPREINTES_FAIT
 
 
+#: Les commandes qui posent ou rejouent du DDL : sous le propriétaire, lancées par un
+#: opérateur avec le fichier des migrations, jamais par le service ni par `all` (que le
+#: timer joue sous le rôle applicatif). Régime déclaré sans l'URL du propriétaire :
+#: refus nommé, avant toute connexion (docs/role-applicatif.md).
+SOUS_LE_PROPRIETAIRE = ("check-boot", "index-concurrents")
+
+
+def _exiger_le_proprietaire(nom: str) -> int | None:
+    from . import role_applicatif
+    try:
+        role_applicatif.prendre_l_url_des_migrations(f"oto-mcp maintenance {nom}")
+    except role_applicatif.RegimeIncoherent as refus:
+        print(f"refus : {refus}", file=sys.stderr)
+        return 2
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in SOUS_LE_PROPRIETAIRE:
+        refus = _exiger_le_proprietaire(argv[0])
+        if refus is not None:
+            return refus
     if argv and argv[0] == "index-concurrents":
         return index_concurrents(argv[1:])
     if argv and argv[0] == "orphelins":
