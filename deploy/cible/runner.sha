@@ -2,4 +2,4 @@
 # (#2269) : le runner d'une instance suit son back-end, tag pour tag. Un commit de la
 # branche principale du runner, 40 caractères, seul sur sa ligne. Le changer = un commit
 # ici, livré par le tag suivant (docs/instance-cible.md, § Le runner de l'instance).
-5fb92ec24212742a0d14a2446d99a57138da738d
+c05d60909aae45346da5d492dc63f187f8337712
