@@ -3498,6 +3498,12 @@ CAPABILITIES += [
                           "un champ d'agent à modèle (`procedure`, `model`, `input`, "
                           "`tools`, `max_steps`…) passé avec `recipe` ou sur un "
                           "agent-recette"),
+            DeclaredError(400, "recipe_event_param_missing",
+                          "agent-recette webhook en `payload_mode` inline|fields dont la "
+                          "recette épinglée déclare des params sans `event`"),
+            DeclaredError(400, "recipe_event_param_pinned",
+                          "agent-recette webhook en `payload_mode` inline|fields avec "
+                          "`event` épinglé dans `recipe.params`"),
             DeclaredError(400, "recipe_immutable",
                           "`update recipe=…` sur un agent à modèle : `recipe` se pose à "
                           "la création d'un agent-recette"),

@@ -193,13 +193,11 @@ def exiger_le_parametre_evenement(org_id: int, recette: dict, mode: Optional[str
 
     - `recipe_event_param_missing` : la recette déclare des params, mais pas `event`
       (`contrat.params_resolus` refuserait chaque livraison en `unknown param`) ;
-    - `recipe_event_param_required` : `event` déclaré REQUIS — `run_now` et la
-      revérification à l'enfilage n'ont pas de corps, la recette serait injouable
-      hors livraison ; il se déclare sans `required` (lu par `params.get("event")`) ;
     - `recipe_event_param_pinned` : `event` épinglé dans `recipe.params` — la
       livraison le remplacerait, l'épingle mentirait.
 
-    `ignore` (le défaut) ne transmet rien et n'exige rien."""
+    Un `event` REQUIS est déjà refusé à la pose (`recipe_missing_params` : ni la pose
+    ni `run_now` n'ont de corps). `ignore` (le défaut) ne transmet rien et n'exige rien."""
     if (mode or "ignore") == "ignore":
         return
     if PARAM_EVENEMENT in (recette.get("params") or {}):
@@ -214,12 +212,6 @@ def exiger_le_parametre_evenement(org_id: int, recette: dict, mode: Optional[str
                           f"`params.{PARAM_EVENEMENT}`, and recipe `{recette.get('slug')}` "
                           f"v{v.get('version')} does not declare `{PARAM_EVENEMENT}`. "
                           "Declare it (not required) in a new version, then re-pin.")
-    spec = declares.get(PARAM_EVENEMENT)
-    if isinstance(spec, dict) and spec.get("required"):
-        raise AuthzDenied(400, "recipe_event_param_required",
-                          f"`{PARAM_EVENEMENT}` must not be required: `run_now` and the "
-                          "checks before each run have no received body. Declare it "
-                          "without `required` and read `params.get(\"event\")`.")
 
 
 def motif_de_refus(t: dict) -> Optional[tuple[str, str]]:
