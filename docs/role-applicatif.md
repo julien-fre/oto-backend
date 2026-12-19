@@ -61,6 +61,45 @@ garde d'une cible lisent la même base sous le même rôle, sans seconde source.
 que le démarrage, sa transaction, son verrou consultatif, ses nouvelles tentatives. Le DDL
 n'a pas changé d'un ordre ; seul change QUI le joue et QUAND.
 
+## La table des droits
+
+`db/droits_du_role.py` dit, objet par objet, ce que le rôle a le droit de faire. Première
+version, au grain de la table : `SELECT, INSERT, UPDATE, DELETE` sur chacune des tables du
+schéma né par `init_db`, `SELECT` sur la vue, `USAGE` sur chaque séquence ; rien sur
+`alembic_version`. Ce que le rôle perd par rapport au propriétaire : tout DDL, la
+propriété, `TRUNCATE`, `REFERENCES`, `TRIGGER`, le registre des migrations.
+
+Pourquoi pas plus fin d'emblée : le service écrit aussi par SQL composé (purges et imports
+de périmètre, ré-adressage des comptes sur toutes les colonnes `*_sub`, `ON CONFLICT DO
+UPDATE` qui exige `UPDATE`), qu'un relevé textuel ne voit pas — un premier relevé laissait
+sans `UPDATE` des tables écrites par `ON CONFLICT DO UPDATE`. Resserrer une table (ajout
+seul, `UPDATE` par colonne) se fera table par table, prouvé par la suite jouée sous le rôle.
+
+Rôle déclaré, `oto-mcp base preparer` rejoue la table DANS la transaction du schéma
+(`init_db(apres=…)` → `role_applicatif.appliquer`) : contrôle que le rôle désigné est un
+rôle applicatif (ni `public`, ni `pg_*`, ni le rôle des migrations, ni superutilisateur,
+ni membre de ce rôle), puis `REVOKE ALL` sur toutes les tables et séquences du schéma —
+ce qui emporte aussi les droits par colonne —, puis les `GRANT` de la table. Un objet du
+schéma absent de la table, ou l'inverse, fait échouer la livraison et rien n'est appliqué :
+**une table neuve déclare ses droits dans le commit qui la crée**. Jamais d'`ALTER DEFAULT
+PRIVILEGES` : une table née d'une migration reçoit ses droits dans la même transaction.
+
+## Le contrôle au démarrage et la sonde
+
+- **Démarrage** (`role_applicatif.controler_le_demarrage`, en tête de
+  `_prepare_database`) : sous le régime, refus si la base est jointe sous un autre rôle que
+  `OTO_MCP_APP_ROLE`, si ce rôle est superutilisateur, a `CREATEROLE`, `CREATEDB`,
+  `BYPASSRLS`, `CREATE` sur le schéma ou la base, ou est propriétaire (ou membre du
+  propriétaire) d'un objet du schéma, ou s'il lui MANQUE un droit de la table. En
+  bleu/vert, la couleur neuve ne devient pas saine et l'ancienne continue de servir. Un
+  droit EN TROP est dit sans refuser : c'est l'état d'un retour arrière, dont le code
+  précède une table accordée depuis.
+- **Sonde** : `oto-mcp maintenance role-applicatif` relit sous la connexion du service les droits
+  réels (ACL de `pg_class` et `pg_attribute`) et lève sur tout écart, manquant ou en trop.
+  Elle est dans `maintenance all` (timer quotidien) ; `--strict` rend 1, pour un contrôle
+  après un geste de l'hébergeur sur les droits d'un rôle, qui REMPLACE ses `GRANT`.
+- Régime d'avant la bascule : le démarrage le dit au journal, la sonde n'a rien à comparer.
+
 ## L'étape des migrations à la livraison
 
 **Notre box** (`deploy/oto-backend.sh`, crochet `bg_garde_avant_demarrage` de la
@@ -103,13 +142,26 @@ Pour notre box ; une cible, au même ordre, avec `$ETC_ROLE` et sa déclaration.
 5. Remplacer `DATABASE_URL` dans le Secret Manager (`/prod`) par l'URL du rôle applicatif,
    et poser `OTO_MCP_APP_ROLE=<rôle>` dans `/opt/oto-mcp/.env`.
 6. Recopier `deploy/oto-backend.sh` du tag dans `/opt/deploy/` (copie posée à la main,
-   `docs/deploiement.md`), puis monter un tag : l'étape des migrations joue le schéma, la
-   couleur démarre sous le rôle.
-7. Ajouter `-p EnvironmentFile=/etc/oto-mcp/migration.env` aux lignes `migrer` de
+   `docs/deploiement.md`), puis monter un tag : l'étape des migrations joue le schéma et
+   la table des droits, la couleur démarre sous le rôle (ou refuse, en nommant l'écart).
+7. Vérifier : `oto-mcp maintenance role-applicatif --strict` par le lanceur (sortie 0), et les
+   lignes `boot: schéma non joué` au journal de la couleur.
+8. Ajouter `-p EnvironmentFile=/etc/oto-mcp/migration.env` aux lignes `migrer` de
    l'exploitation.
 
 Retour en arrière : retirer `OTO_MCP_APP_ROLE` de `.env`, remettre l'URL du propriétaire
 dans `DATABASE_URL`, supprimer `migration.env`, remonter.
+
+## Risques
+
+- **Le service tourne en root sur notre box** (`deploy/oto-mcp.service`, `User=root`) :
+  il peut lire `/etc/oto-mcp/migration.env` sur le disque. La règle 4 tient pour son
+  ENVIRONNEMENT, pas contre une faille qui lirait des fichiers ; la fermer demande de faire
+  tourner les couleurs sous un utilisateur dédié.
+- La table au grain de la table laisse au service `UPDATE` et `DELETE` partout où il les
+  avait (journaux et preuves compris) ; c'est le resserrement suivant.
+- Le retour arrière vers un code d'AVANT ce régime, régime posé, rejouerait le schéma au
+  démarrage sous le rôle et échouerait : d'où l'étape 1 de la bascule.
 
 ## Conflits avec la règle, ouverts
 
@@ -141,3 +193,5 @@ Ils ne bloquent pas ce code, qui ne bascule rien ; ils bloquent la bascule.
 
 - 2026-12-19 : les deux régimes, l'étape des migrations à la livraison
   (`oto-mcp base preparer`), le refus de l'URL du propriétaire dans le service.
+- 2026-12-19 : la table des droits rejouée dans la transaction du schéma, le contrôle du
+  rôle au démarrage, la sonde `maintenance role-applicatif`.

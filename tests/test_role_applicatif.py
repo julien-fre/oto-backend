@@ -70,9 +70,11 @@ def test_sans_role_le_demarrage_joue_le_schema(monkeypatch):
 def test_role_declare_le_demarrage_ne_joue_aucun_ddl(monkeypatch, caplog):
     monkeypatch.setenv(ROLE, "oto_app")
     appels = _compter_init_db(monkeypatch)
+    controles: list[int] = []
+    monkeypatch.setattr(role_applicatif, "controler_le_demarrage", lambda: controles.append(1))
     with caplog.at_level("INFO", logger="oto_mcp"):
         server._prepare_database()
-    assert appels == []
+    assert appels == [] and controles == [1]
     assert "boot: schéma non joué" in caplog.text
 
 
@@ -109,7 +111,12 @@ def test_preparer_joue_le_schema_du_demarrage_sous_le_proprietaire(pg_module_dsn
     monkeypatch.setenv("DATABASE_URL", "postgresql://role-applicatif.invalid:1/nope")
     monkeypatch.setenv(ROLE, "oto_app")
     monkeypatch.setenv(URL, pg_module_dsn)
+    # La table des droits (rejouée dans la même transaction) a son banc, sous un vrai rôle :
+    # `tests/test_role_applicatif_droits.py`. Ici, seulement l'appel, et son rôle.
+    rejoues: list[str] = []
+    monkeypatch.setattr(role_applicatif, "appliquer", lambda conn, role: rejoues.append(role))
     assert preparer_base.main(["preparer"]) == 0
+    assert rejoues == ["oto_app"]
     with psycopg.connect(pg_module_dsn) as conn:
         tables = conn.execute("SELECT count(*) FROM pg_tables WHERE schemaname = "
                               "current_schema()").fetchone()[0]

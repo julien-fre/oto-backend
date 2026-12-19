@@ -1023,6 +1023,17 @@ def effacements(*, dry_run: bool = False) -> dict:
     return travail.passer(dry_run=dry_run)
 
 
+def role_applicatif(*, dry_run: bool = False) -> dict:
+    """La sonde du rôle applicatif (docs/role-applicatif.md) : relit, sous la connexion du
+    service, que le rôle déclaré n'est qu'un rôle applicatif et que ses droits sont
+    EXACTEMENT ceux de la table (`db/droits_du_role.py`). Lève sur tout écart — un geste de
+    l'hébergeur sur les droits d'un rôle REMPLACE ses GRANT ; seule l'étape des migrations
+    les rejoue. Lecture seule : `--dry-run` n'y change rien. Régime d'avant la bascule :
+    rien à comparer."""
+    from . import role_applicatif as regime
+    return regime.sonde()
+
+
 _TRAVAUX: dict[str, Callable[..., dict]] = {
     "journal-jour": journal_jour,
     "retention": retention,
@@ -1049,6 +1060,7 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "higgsfield-jobs": higgsfield_jobs,
     "effacements": effacements,
     "lectures-sensibles": lectures_sensibles,
+    "role-applicatif": role_applicatif,
 }
 # Travaux dont l'écriture est un ACTE, pas une routine : à blanc par défaut, et
 # c'est `--apply` qui écrit. Ils ne sont dans aucun timer et jamais dans `all`.
@@ -1078,7 +1090,7 @@ _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "aler
         "instagram-tokens", "unipile-fin-de-droit", "unipile-orphelins", "apollo-phones",
         "activation", "digest-lecteurs", "copilot",
         "app-files", "app-reads", "slack-agent-posts", "higgsfield-jobs", "effacements",
-        "lectures-sensibles")
+        "lectures-sensibles", "role-applicatif")
 
 
 def run(noms: list[str], *, dry_run: bool = False, strict: bool = False) -> int:
