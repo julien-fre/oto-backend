@@ -63,8 +63,9 @@ def test_les_tableaux_bornes_sous_plusieurs_alias_se_comptent():
     m = {"tables": {"fiches": vue, "fiches2": vue, "autre": {"table": "22"}},
          "roles": {"viewer": {"rows": {"fiches": {"email": "$email"},
                                        "fiches2": {"team": "$share"}}},
-                   "partner": {"rows": {"fiches": {"email": "$email"}}}}}
-    assert K.alias_multiples(m) == 1
+                   "partner": {"rows": {"fiches": {"email": "$email"}}},
+                   "seul": {"rows": {"autre": {"x": "$share"}}}}}
+    assert K.alias_multiples(m) == 2
 
 
 def test_le_rapport_ne_porte_que_des_identifiants_et_des_comptes():

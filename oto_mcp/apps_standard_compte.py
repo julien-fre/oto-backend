@@ -11,7 +11,8 @@ doit savoir quelles apps il refuserait. Ce module les compte avec le jugement se
 - **les violations de la version en ligne**, avec les périmètres posés par `set_scope`
   sur ses partages vivants, puis **celles du brouillon** (avec les mêmes périmètres) ;
 - **les tableaux bornés sous plusieurs alias** : un rôle qui déclare des `rows` sous
-  deux alias d'un même tableau (leur périmètre se combine en ET, `lignes_du_lecteur`).
+  un alias d'un tableau que le manifeste déclare sous plusieurs alias (son périmètre
+  vaut sous tous, en ET, `lignes_du_lecteur` ; avant, le dernier alias l'emportait).
 
 Lecture seule : UNE transaction `READ ONLY`, bornée (`statement_timeout` 15 s). Le
 rapport ne porte que des identifiants d'app et des comptes, jamais un nom, un manifeste
@@ -41,16 +42,16 @@ _EN_ATTENTE = ("SELECT resource_id, count(*) AS n FROM org_invitations "
 
 
 def alias_multiples(manifest: dict) -> int:
-    """Le nombre de (rôle, tableau) dont les `rows` sont déclarés sous plusieurs alias
-    d'un même tableau."""
+    """Le nombre de (rôle, tableau) où le rôle borne (`rows`) un tableau que le
+    manifeste déclare sous plusieurs alias."""
     m = manifest or {}
     numero = {a: str((t or {}).get("table")) for a, t in (m.get("tables") or {}).items()
               if isinstance(t, dict)}
+    plusieurs = {ns for ns, c in Counter(numero.values()).items() if c > 1}
     n = 0
     for r in (m.get("roles") or {}).values():
-        par = Counter(numero[a] for a, champs in ((r or {}).get("rows") or {}).items()
-                      if a in numero and champs)
-        n += sum(1 for c in par.values() if c > 1)
+        n += len({numero[a] for a, champs in ((r or {}).get("rows") or {}).items()
+                  if a in numero and champs and numero[a] in plusieurs})
     return n
 
 
