@@ -139,14 +139,13 @@ _AXES_HORS_RUN = frozenset({"_org", "_group", "_project"})
 #: Les outils de PLATEFORME qu'une recette-code peut LIRE (19/12/2026) : une liste
 #: fermée de lentilles d'observation, op par op (`None` = toutes ses ops lisent). Appels
 #: ORDINAIRES (`meta.executer_cible`) sous l'identité de l'exécutant : la garde de
-#: chaque outil (rôle d'org, rôle plateforme ramené à `member` sous un jeton de
-#: délégation sauf `platform_tools` tenus — jamais pour un agent-recette, sans modèle
-#: personnel —, liste du travail) décide, le pont n'élève rien. Aucune écriture de
-#: plateforme : c'est le travail d'une personne ou d'un agent.
+#: chaque outil (rôle d'org, liste du travail) décide, le pont n'élève rien. Aucune
+#: écriture de plateforme : c'est le travail d'une personne ou d'un agent. ⚠️ AUCUN
+#: `oto_admin_*` : tout membre publie une recette-code, et l'opérateur qui la lancerait
+#: de sa session lui prêterait le rôle plateforme sans l'avoir nommé — la règle des
+#: agents (`platform_tools`, nommés par le propriétaire seul) n'a pas d'équivalent ici.
 PLATEFORME_EN_LECTURE: dict[str, Optional[frozenset]] = {
     "oto_org_monitoring": None,
-    "oto_admin_monitoring": None,
-    "oto_admin_model_spend": None,
     "oto_trigger": frozenset({"list", "get", "deliveries", "links", "graph", "shares"}),
 }
 

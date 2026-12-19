@@ -63,12 +63,16 @@ def test_un_outil_de_plateforme_hors_liste_reste_refuse(serveur):
     assert r["ok"] is False and appels == []
 
 
-def test_un_membre_ne_lit_pas_l_admin_par_une_recette(serveur, monkeypatch):
-    """Le VRAI outil, sa vraie garde : un compte qui n'est pas opérateur plateforme est
-    refusé par le pont comme il le serait en direct."""
+@pytest.mark.parametrize("outil", ["oto_admin_monitoring", "oto_admin_model_spend"])
+def test_aucun_outil_d_admin_meme_pour_un_operateur(serveur, monkeypatch, outil):
+    """Un `oto_admin_*` reste hors de la liste : un opérateur qui lance une recette
+    écrite par un autre ne lui prête pas son rôle plateforme. Refusé AVANT la garde de
+    l'outil — l'exécutant est opérateur ici."""
     from _mcp_app import static_mcp
 
+    from oto_mcp import access
     from oto_mcp.capabilities import _mcp_adapter
     monkeypatch.setattr(_mcp_adapter, "current_user_sub_from_token", lambda: SUB)
-    r = _appeler(static_mcp(), "oto_admin_monitoring", {"op": "summary"})
-    assert r["ok"] is False
+    monkeypatch.setattr(access, "is_platform_operator", lambda sub: True)
+    r = _appeler(static_mcp(), outil, {"op": "summary"})
+    assert r["ok"] is False and r["code"] == "tool_not_allowed"
