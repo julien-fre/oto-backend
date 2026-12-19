@@ -120,6 +120,16 @@ en Python. Une recette-code se range comme les autres (mêmes tables, même cycl
   comme tout appel du pont) : leurs gardes (droits sur le tableau, org suspendue, org du
   run), leur ligne dans `tool_calls`. Le pont rétrécit ce que le code leur passe, il
   n'ouvre jamais le store lui-même.
+- **Lectures de plateforme** (19/12/2026) : une liste FERMÉE de lentilles, op par op
+  (`pont.PLATEFORME_EN_LECTURE` : `oto_org_monitoring`, `oto_admin_monitoring`,
+  `oto_admin_model_spend`, `oto_trigger` list|get|deliveries|links|graph|shares) — tout
+  autre outil de plateforme reste refusé, une op qui écrit aussi
+  (`write_op_not_allowed`, rien d'appelé). Appels ordinaires (`meta.executer_cible`)
+  sous l'identité de l'EXÉCUTANT : la garde de chaque outil décide (rôle d'org ; rôle
+  plateforme ramené à `member` sous un jeton de délégation, `verrou_org`, sauf
+  `platform_tools` tenus — jamais pour un agent-recette, qui n'a pas de modèle
+  personnel). Le pont n'élève rien : un admin plateforme lit l'admin par sa recette
+  lancée de SA session ; un agent-recette planifié ne lit que ce qu'un membre lit.
 - **Le budget** est `limits` : unités facturées (`max_units`, obligatoire), appels,
   secondes. Les `units` du reçu additionnent la `quantity` de chaque appel, **dans l'unité
   de chaque outil** (crédits Serper, profils AI Ark… ; **micro-dollars** pour Apify,
