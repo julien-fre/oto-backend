@@ -162,10 +162,13 @@ CAPABILITIES += [
         errors=_ERREURS,
         description=(
             "[service commerce] Suspend or resume an org (trial ended without a plan, "
-            "plan taken): op=suspend (`reason` required) stops the org from acting — "
+            "unpaid subscription, plan taken or invoice paid): op=suspend (`reason` required) stops the org from acting — "
             "capabilities, tools, its agents' jobs, webhooks and schedules — without "
             "deleting anything; op=resume lifts it. Idempotent both ways. Same effect "
-            "as the super admin's `admin.org_suspension`."),
+            "as the super admin's `admin.org_suspension`. A `reason` starting with "
+            "`payment_failed` (optionally carrying the invoice's payment page URL) "
+            "marks an unpaid subscription: refusals then read `org_unpaid: payment "
+            "failed, pay invoice at <url>` (error code still `org_suspended`)."),
         rest=RestBinding("POST", "/api/service/orgs/{id}/suspension", {"id": "org_id"}),
     ),
 ]

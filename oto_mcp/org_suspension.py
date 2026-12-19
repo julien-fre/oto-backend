@@ -4,7 +4,8 @@
 compte arrête une PERSONNE, dans toutes ses orgs. Une suspension d'org arrête un
 ESPACE, pour tous ses membres — et seulement lui : un membre garde ses autres orgs.
 C'est le geste d'un tenant qui facture ses orgs (02/10/2026 : un essai fini sans
-abonnement arrête l'app, pas seulement les clés payées par le tenant).
+abonnement arrête l'app, pas seulement les clés payées par le tenant ; 19/12/2026 : un
+abonnement impayé aussi, motif `payment_failed`, refus `org_unpaid: …`).
 
 **Où il tombe.** Il n'y a pas UN point d'entrée par org, donc cinq gardes, toutes
 sur ce module :
@@ -46,6 +47,7 @@ suspension posée n'est pas oubliée) et retente sous `RETRY_S` secondes.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from typing import Optional
@@ -145,9 +147,40 @@ def etat(org_id: Optional[int]) -> Optional[dict]:
 #: Le motif que pose la confirmation d'un effacement (`capabilities/org_erasure.py`).
 MOTIF_EFFACEMENT = "effacement confirmé"
 
+#: Le motif que pose le commerce quand l'abonnement de l'org est IMPAYÉ (prélèvement
+#: refusé, abonnement annulé sur une facture restée ouverte). Il peut porter la page de
+#: paiement de la facture : `payment_failed: <montant> due, pay at https://…`. Le refus
+#: commence alors par `org_unpaid:` — un agent ou un intégrateur lit QUOI faire (payer)
+#: au lieu d'un « aucune clé configurée » ou d'un « pas d'abonnement » trompeur. Le code
+#: d'erreur reste `org_suspended` : c'est le contrat que lisent déjà le commerce et l'app.
+MOTIF_IMPAYE = "payment_failed"
+
+_URL = re.compile(r"https://\S+")
+
+
+def impaye(pause: Optional[dict]) -> bool:
+    """La suspension est-elle un impayé (motif `payment_failed…`) ?"""
+    return (((pause or {}).get("suspended_reason") or "").startswith(MOTIF_IMPAYE))
+
+
+def message_impaye(org_id: int, motif: str) -> str:
+    """Le refus d'une org suspendue pour impayé, avec la page de paiement si le motif
+    la porte."""
+    url = _URL.search(motif or "")
+    ou = (f"pay invoice at {url.group(0).rstrip('.,;)')}" if url
+          else "pay the open invoice from the workspace's billing settings")
+    return (f"org_unpaid: payment failed, {ou}. L'espace #{org_id} est suspendu pour "
+            "impayé : ni l'app, ni les outils, ni les agents, ni les recettes ne tournent "
+            "pour ses membres tant que la facture n'est pas réglée. Rien n'a été supprimé, "
+            "et l'accès revient tout seul quelques minutes après le paiement. Un "
+            "administrateur de l'espace peut aussi changer de carte depuis la facturation "
+            "de l'app.")
+
 
 def message(org_id: int) -> str:
     pause = org_store.get_org_suspension(int(org_id)) or {}
+    if impaye(pause):
+        return message_impaye(int(org_id), pause.get("suspended_reason") or "")
     if (pause.get("suspended_reason") or "").startswith(MOTIF_EFFACEMENT):
         # Pendant le délai de grâce d'un effacement, payer ne rouvre rien : le seul
         # geste est de RESTAURER l'espace (annuler l'effacement) depuis ses réglages.

@@ -464,3 +464,55 @@ def test_invalider_avant_toute_lecture_ne_vaut_pas_une_liste_vide(monkeypatch):
     monkeypatch.setattr(org_store, "suspended_org_ids", boom)
     with pytest.raises(RuntimeError):
         org_suspension.etat(35)
+
+
+# ── l'IMPAYÉ : même suspension, refus qui dit quoi faire ─────────────────────
+#
+# Un abonnement impayé suspend l'org comme une fin d'essai (motif `payment_failed`,
+# posé par le commerce). Le refus doit dire PAYER — pas « aucune clé configurée »,
+# pas « pas d'abonnement » — et porter la page de paiement quand le motif la donne.
+
+URL = "https://invoice.stripe.com/i/acct_X/live_Y"
+IMPAYE = {**SUSP, "suspended_reason": f"payment_failed: 299.00 EUR due, pay at {URL}"}
+
+
+@pytest.fixture
+def impayee(monkeypatch):
+    monkeypatch.setattr(org_store, "suspended_org_ids", lambda: [35])
+    monkeypatch.setattr(org_store, "get_org_suspension",
+                        lambda org_id: IMPAYE if org_id == 35 else None)
+
+
+def test_le_refus_dun_impaye_porte_la_page_de_paiement(impayee):
+    texte = org_suspension.refus(35)
+    assert texte.startswith(f"org_unpaid: payment failed, pay invoice at {URL}.")
+    assert "abonnement" not in texte.split("org_unpaid")[0]
+
+
+def test_un_impaye_sans_lien_renvoie_a_la_facturation(monkeypatch):
+    monkeypatch.setattr(org_store, "get_org_suspension",
+                        lambda o: {**SUSP, "suspended_reason": "payment_failed"})
+    texte = org_suspension.message(35)
+    assert texte.startswith("org_unpaid: payment failed, pay the open invoice from")
+
+
+def test_une_fin_dessai_garde_son_message(suspendue):
+    texte = org_suspension.refus(35)
+    assert not texte.startswith("org_unpaid") and "abonnement" in texte
+
+
+def test_une_capacite_dune_org_impayee_est_refusee_avec_le_meme_code(
+        monkeypatch, impayee, sans_handler):
+    """Le CODE reste `org_suspended` (contrat lu par le commerce et l'app) ; le
+    détail dit `org_unpaid` et où payer."""
+    stub_authz(monkeypatch, org_id=35)
+    status, body = call("me.tools.list")
+    assert status == 403 and body["error"] == "org_suspended"
+    assert URL in str(body)
+
+
+def test_un_outil_dune_org_impayee_dit_org_unpaid(monkeypatch, impayee):
+    g = _gate_env(monkeypatch, 35)
+    err = g._refus("serper")
+    assert err.data["code"] == "org_suspended"
+    assert "org_unpaid: payment failed" in err.message and URL in err.message
