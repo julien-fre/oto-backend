@@ -80,17 +80,24 @@ lanceur_de() {
 # --- $ETC_ROLE/migration.env (root 600, posé par l'exploitant, jamais par la déclaration).
 # --- Absent des deux : le régime d'avant, gestes inchangés. À moitié posé : refus.
 MIGRATION_ENV_ROLE="$ETC_ROLE/migration.env"
+valeur_de() { sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -n 1; }
 regime_des_migrations() {
-  local role_app=0
-  grep -q '^OTO_MCP_APP_ROLE=..*' "$ETC_ROLE/app.env" 2>/dev/null && role_app=1
+  local role_app role_migration droits
+  role_app=$(valeur_de OTO_MCP_APP_ROLE "$ETC_ROLE/app.env")
   if [ ! -f "$MIGRATION_ENV_ROLE" ]; then
-    [ "$role_app" = 0 ] && { echo avant; return 0; }
+    [ -z "$role_app" ] && { echo avant; return 0; }
     echo "déploiement : REFUS — OTO_MCP_APP_ROLE est déclarée pour ${ROLE} mais $MIGRATION_ENV_ROLE manque : personne ne jouerait le schéma" >&2
     return 1
   fi
-  if [ "$role_app" = 0 ] || ! grep -q '^OTO_MCP_APP_ROLE=..*' "$MIGRATION_ENV_ROLE" \
+  droits=$(stat -c '%U:%G %a' "$MIGRATION_ENV_ROLE") || return 1
+  if [ "$droits" != "root:root 600" ]; then
+    echo "déploiement : REFUS — $MIGRATION_ENV_ROLE doit être root:root 600 (trouvé : $droits)" >&2
+    return 1
+  fi
+  role_migration=$(valeur_de OTO_MCP_APP_ROLE "$MIGRATION_ENV_ROLE")
+  if [ -z "$role_app" ] || [ "$role_app" != "$role_migration" ] \
      || ! grep -q '^OTO_MCP_MIGRATION_DATABASE_URL=..*' "$MIGRATION_ENV_ROLE"; then
-    echo "déploiement : REFUS — régime incohérent pour ${ROLE} : OTO_MCP_APP_ROLE doit être déclarée (app.env) ET dans $MIGRATION_ENV_ROLE, qui porte aussi OTO_MCP_MIGRATION_DATABASE_URL" >&2
+    echo "déploiement : REFUS — régime incohérent pour ${ROLE} : OTO_MCP_APP_ROLE doit être déclarée (app.env) ET dans $MIGRATION_ENV_ROLE, à la même valeur, avec OTO_MCP_MIGRATION_DATABASE_URL" >&2
     return 1
   fi
   echo applicatif

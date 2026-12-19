@@ -630,5 +630,5 @@ bg_run() {
   bg_schedule_drain "$old"
 
   bg_log "=== ${BG_ENV} OK : ${old} -> ${new} en $((SECONDS - t_start))s (démarrage ${BG_BOOT_SECONDS:-?}s) — déploiement TERMINÉ, la vidange continue en fond ==="
-  journalctl -u "${BG_UNIT}@${new}" -n 10 --no-pager
+  bg_log "journal de la couleur ${new} : journalctl -u ${BG_UNIT}@${new}"
 }
