@@ -125,6 +125,7 @@ timer joue sous le rôle applicatif) :
 | `oto-mcp perimetre import`, `perimetre journal import` | `ALTER TABLE … DISABLE/ENABLE TRIGGER USER`, `setval` |
 | `oto-mcp maintenance check-boot` | rejoue le DDL du démarrage (transaction annulée) |
 | `oto-mcp maintenance index-concurrents` | `CREATE INDEX CONCURRENTLY` |
+| `deploy/archive_connector_acl.py` (par le lanceur, `--script`) | `COMMENT ON TABLE` (l'attestation d'export) |
 
 Régime déclaré sans `OTO_MCP_MIGRATION_DATABASE_URL` : chacune refuse avant toute
 connexion, en nommant la commande (`prendre_l_url_des_migrations(geste)`). Aucune n'est
@@ -198,8 +199,10 @@ dans `DATABASE_URL`, supprimer `migration.env`, remonter.
 `migration.env` root:root 600 ; `OTO_MCP_APP_ROLE` à la même valeur dans l'environnement
 du service et dans `migration.env` ; l'URL du propriétaire absente de l'environnement du
 service. La sortie de `base preparer` va au journal système (`journalctl -t
-oto-mcp-preparer`), jamais dans celle du déploiement, qui n'en dit que le statut ; le
-journal de la couleur démarrée n'y est plus recopié (`journalctl -u oto-mcp@<couleur>`).
+oto-mcp-preparer` sur notre box, `journalctl -t oto-preparer-<rôle>` sur une cible),
+jamais dans celle du déploiement, qui n'en dit que le statut. Le journal d'une couleur
+n'y est plus recopié, ni après une montée ni après un échec : le déploiement donne la
+commande `journalctl -u <unité>@<couleur>` à lancer en root sur la machine.
 
 **L'URL du propriétaire est un secret hors serveur** (`env_secrets.HORS_SERVEUR`,
 `DU_FICHIER_DES_MIGRATIONS`) : jamais tirée du Secret Manager ni déclarée ; le lanceur
@@ -233,14 +236,11 @@ Ils ne bloquent pas ce code, qui ne bascule rien ; ils bloquent la bascule.
   `datastore_rows` et UN index unique partiel `(ns_id, clé)` posé par le schéma, sans
   plus aucun index par tableau.
   `maintenance key-index-rebuild` relève du même chantier.
-- **`deploy/archive_connector_acl.py`** pose un `COMMENT ON TABLE` : l'attestation d'export
-  que la révision `0053_connector_acl_retiree` exige avant de supprimer la table
-  (`db/export_avant_retrait.py`). La ranger dans une ligne de table demande une table
-  d'attestations, donc une migration : en attente d'arbitrage. D'ici là, c'est un geste
-  d'opérateur sous le propriétaire (lanceur avec `migration.env`).
 
-Tranchés : l'import de périmètre et les maintenances `check-boot` et `index-concurrents`
-sont des commandes d'exploitation du propriétaire (section plus haut).
+Tranchés : l'import de périmètre, les maintenances `check-boot` et `index-concurrents`, et
+`deploy/archive_connector_acl.py` (son `COMMENT ON TABLE` est l'attestation d'export
+qu'exige la révision `0053_connector_acl_retiree`) sont des commandes d'exploitation du
+propriétaire (section plus haut).
 - **`backfill_unipile_member_scope`**, au démarrage, porte un DDL one-shot (clé primaire
   de `unipile_accounts`) ; il ne fait plus rien sur une base où il a déjà tourné, et
   échoue en avertissement sinon.

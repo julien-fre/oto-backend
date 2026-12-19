@@ -110,9 +110,14 @@ bg_garde_avant_demarrage() {
   [ "$regime" = applicatif ] && lanceur="${lanceur/ -p LoadCredential=/ -p EnvironmentFile=$MIGRATION_ENV_ROLE -p LoadCredential=}"
   if $lanceur --script deploy/cible/migrations_a_jour.py --migrer; then
     [ "$regime" = avant ] && return 0
-    echo "migrations : schéma du tag joué sous le propriétaire (oto-mcp base preparer)"
-    $lanceur base preparer && return 0
-    echo "déploiement : REFUS — le schéma de ${TAG} n'a pas pu être joué sur la base du rôle ${ROLE} (motif ci-dessus) : la couleur ne démarre pas." >&2
+    # La sortie de l'étape va au journal système, jamais dans celle du déploiement :
+    # seul le statut s'affiche ici.
+    local journal="oto-preparer-${ROLE}"
+    if ${lanceur/ --pipe / -p StandardOutput=journal -p StandardError=journal -p SyslogIdentifier=$journal } base preparer; then
+      echo "migrations : schéma et droits de ${TAG} joués sous le propriétaire (oto-mcp base preparer) — OK"
+      return 0
+    fi
+    echo "déploiement : REFUS — le schéma de ${TAG} n'a pas pu être joué sur la base du rôle ${ROLE} : la couleur ne démarre pas. Détail, en root sur la machine : journalctl -t ${journal}" >&2
     return 1
   fi
   echo "déploiement : REFUS — la base du rôle ${ROLE} ne peut pas porter ${TAG} (motif ci-dessus) : la couleur ne démarre pas." >&2
