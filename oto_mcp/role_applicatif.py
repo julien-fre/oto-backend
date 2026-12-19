@@ -116,23 +116,103 @@ def ecarts(conn, role: str) -> tuple[set, set]:
     return voulus - reels, reels - voulus
 
 
-def _verifier_le_role_a_accorder(conn, role: str) -> None:
-    """Le rôle désigné doit être un rôle applicatif : ni `public`, ni `pg_*`, ni le rôle qui
-    joue les migrations, ni un superutilisateur, ni un membre de ce rôle. Lève sinon."""
-    if role.lower() == "public" or role.startswith("pg_"):
-        raise RegimeIncoherent(f"{REGIME} : « {role} » n'est pas un rôle applicatif")
-    r = conn.execute(
-        "SELECT current_user AS moi, r.rolsuper AS superutilisateur, "
-        "pg_has_role(r.oid, current_user, 'MEMBER') AS membre "
-        "FROM pg_roles r WHERE r.rolname = %s", (role,)).fetchone()
+#: Les rôles dont le rôle applicatif peut être membre. Vide : il n'est membre d'aucun
+#: rôle, NOINHERIT compris (SET ROLE suffit à prendre les droits d'un rôle dont on est
+#: membre). Y ajouter un nom est un choix explicite, relu.
+APPARTENANCES_ADMISES: frozenset[str] = frozenset()
+
+#: Les seuls droits qu'un objet du schéma peut donner au rôle, ou à PUBLIC.
+PRIVILEGES_ADMIS: frozenset[str] = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "USAGE"})
+
+# Ce qui fait d'un rôle autre chose qu'un rôle applicatif. UN prédicat, évalué pour un rôle
+# NOMMÉ : par le propriétaire avant d'accorder (`appliquer`), par le service sur lui-même
+# au démarrage et par la sonde (`verifier_le_role`).
+_EXCES = """
+    WITH r AS (SELECT * FROM pg_roles WHERE rolname = %(role)s)
+    SELECT
+      r.rolsuper AS superutilisateur, r.rolcreaterole AS createrole,
+      r.rolcreatedb AS createdb, r.rolbypassrls AS bypassrls, r.rolreplication AS replication,
+      ARRAY(SELECT b.rolname FROM pg_roles b
+            WHERE b.oid <> r.oid AND pg_has_role(r.oid, b.oid, 'MEMBER')
+              AND b.rolname <> ALL(%(admises)s::text[])
+            ORDER BY 1) AS membre_de,
+      ARRAY(SELECT n.nspname FROM pg_namespace n
+            WHERE has_schema_privilege(r.oid, n.oid, 'CREATE') ORDER BY 1) AS create_schemas,
+      has_database_privilege(r.oid, current_database(), 'CREATE') AS create_base,
+      EXISTS (SELECT 1 FROM pg_class c WHERE pg_has_role(r.oid, c.relowner, 'MEMBER'))
+        OR EXISTS (SELECT 1 FROM pg_proc f WHERE pg_has_role(r.oid, f.proowner, 'MEMBER'))
+        OR EXISTS (SELECT 1 FROM pg_type t WHERE pg_has_role(r.oid, t.typowner, 'MEMBER'))
+        OR EXISTS (SELECT 1 FROM pg_namespace n WHERE pg_has_role(r.oid, n.nspowner, 'MEMBER'))
+        AS proprietaire,
+      ARRAY(SELECT DISTINCT format('%%s:%%s%%s', c.relname, a.privilege_type,
+                                   CASE WHEN a.grantee = 0 THEN ' (PUBLIC)' ELSE '' END)
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+                 aclexplode(c.relacl) a
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+              AND a.grantee IN (r.oid, 0) AND a.privilege_type <> ALL(%(admis)s::text[])
+            UNION
+            SELECT DISTINCT format('%%s.%%s:%%s%%s', c.relname, att.attname, a.privilege_type,
+                                   CASE WHEN a.grantee = 0 THEN ' (PUBLIC)' ELSE '' END)
+            FROM pg_attribute att JOIN pg_class c ON c.oid = att.attrelid
+                 JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(att.attacl) a
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND NOT att.attisdropped
+              AND a.grantee IN (r.oid, 0) AND a.privilege_type <> ALL(%(admis)s::text[])
+            ORDER BY 1) AS hors_dml
+    FROM r
+"""
+
+
+def exces_du_role(conn, role: str) -> list[str]:
+    """Ce qui fait de `role` autre chose qu'un rôle applicatif, en clair ; vide s'il n'est
+    qu'un rôle applicatif. Lève s'il n'existe pas.
+
+    Refusé : superutilisateur, CREATEROLE, CREATEDB, BYPASSRLS, REPLICATION ; membre d'un
+    autre rôle (hors `APPARTENANCES_ADMISES`), NOINHERIT compris ; CREATE sur un schéma ou
+    sur la base ; propriétaire (ou membre d'un propriétaire) d'une relation, d'une fonction,
+    d'un type ou d'un schéma ; un droit sur une relation hors `PRIVILEGES_ADMIS`, à lui ou
+    à PUBLIC."""
+    r = conn.execute(_EXCES, {"role": role, "admises": sorted(APPARTENANCES_ADMISES),
+                              "admis": sorted(PRIVILEGES_ADMIS)}).fetchone()
     if r is None:
         raise RegimeIncoherent(f"{REGIME} : le rôle « {role} » n'existe pas")
+    exces = [libelle for libelle, drapeau in (
+        ("superutilisateur", r["superutilisateur"]), ("CREATEROLE", r["createrole"]),
+        ("CREATEDB", r["createdb"]), ("BYPASSRLS", r["bypassrls"]),
+        ("REPLICATION", r["replication"]), ("CREATE sur la base", r["create_base"]),
+        ("propriétaire d'objets", r["proprietaire"]),
+    ) if drapeau]
+    if r["membre_de"]:
+        exces.append("membre de " + ", ".join(r["membre_de"]))
+    if r["create_schemas"]:
+        exces.append("CREATE sur le schéma " + ", ".join(r["create_schemas"]))
+    if r["hors_dml"]:
+        exces.append("droits hors DML " + ", ".join(r["hors_dml"][:10])
+                     + (f" (+{len(r['hors_dml']) - 10})" if len(r["hors_dml"]) > 10 else ""))
+    return exces
+
+
+def _nommer_le_role_a_accorder(conn, role: str) -> None:
+    """Avant tout retrait : un nom de rôle ordinaire, existant, autre que celui qui joue
+    les migrations (un REVOKE sur lui-même lui ôterait ses propres droits)."""
+    if role.lower() == "public" or role.startswith("pg_"):
+        raise RegimeIncoherent(f"{REGIME} : « {role} » n'est pas un rôle applicatif")
+    r = conn.execute("SELECT current_user AS moi, EXISTS (SELECT 1 FROM pg_roles WHERE "
+                     "rolname = %s) AS existe", (role,)).fetchone()
     if r["moi"] == role:
         raise RegimeIncoherent(f"{REGIME} : « {role} » est le rôle qui joue les migrations")
-    if r["superutilisateur"]:
-        raise RegimeIncoherent(f"{REGIME} : « {role} » est superutilisateur")
-    if r["membre"]:
-        raise RegimeIncoherent(f"{REGIME} : « {role} » est membre du rôle des migrations")
+    if not r["existe"]:
+        raise RegimeIncoherent(f"{REGIME} : le rôle « {role} » n'existe pas")
+
+
+def _verifier_le_role_a_accorder(conn, role: str) -> None:
+    """Le rôle désigné doit être un rôle applicatif : le prédicat du démarrage
+    (`exces_du_role`), évalué par le propriétaire. Lève sinon."""
+    exces = exces_du_role(conn, role)
+    if exces:
+        raise RegimeIncoherent(
+            f"{REGIME} : « {role} » n'est pas un rôle applicatif : {'; '.join(exces)}")
 
 
 def appliquer(conn, role: str) -> None:
@@ -147,7 +227,7 @@ def appliquer(conn, role: str) -> None:
     from psycopg import sql
 
     from .db.droits_du_role import DROITS, NON_ACCORDES
-    _verifier_le_role_a_accorder(conn, role)
+    _nommer_le_role_a_accorder(conn, role)
     objets = {r["relname"]: r["sequence"] for r in conn.execute(_OBJETS)}
     presents = set(objets) - set(NON_ACCORDES)
     if presents != set(DROITS):
@@ -165,36 +245,26 @@ def appliquer(conn, role: str) -> None:
         conn.execute(sql.SQL("GRANT {} ON {} {} TO {}").format(
             sql.SQL(", ").join(map(sql.SQL, privileges)), genre,
             sql.Identifier(schema, objet), r))
+    # Le prédicat du démarrage, sur l'état obtenu : ce que le retrait n'a pas pu ôter
+    # (attributs, appartenances, CREATE, propriété, droits à PUBLIC) annule la transaction.
+    _verifier_le_role_a_accorder(conn, role)
 
 
 def verifier_le_role(conn, role: str) -> None:
-    """Lève si la connexion n'est pas sous `role`, ou si ce rôle peut plus que du DML :
-    superutilisateur, CREATEROLE, CREATEDB, BYPASSRLS, CREATE sur le schéma ou sur la base,
-    propriétaire — ou membre du propriétaire, même NOINHERIT (SET ROLE lui suffit) — d'un
-    objet du schéma."""
-    r = conn.execute("""
-        SELECT current_user AS role, r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls,
-               has_schema_privilege(current_schema(), 'CREATE') AS schema_create,
-               has_database_privilege(current_database(), 'CREATE') AS database_create,
-               EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                       WHERE n.nspname = current_schema() AND pg_has_role(c.relowner, 'MEMBER'))
-                 AS proprietaire
-        FROM pg_roles r WHERE r.rolname = current_user
-    """).fetchone()
-    if r["role"] != role:
+    """Lève si la session n'est pas ouverte ET jouée sous `role` (`session_user` et
+    `current_user`), ou si ce rôle est plus qu'un rôle applicatif (`exces_du_role`, le
+    prédicat qu'applique aussi le propriétaire avant d'accorder)."""
+    r = conn.execute("SELECT session_user AS session, current_user AS courant").fetchone()
+    if r["session"] != role or r["courant"] != role:
         raise RegimeIncoherent(
-            f"la base est jointe sous « {r['role']} », pas sous le rôle applicatif « {role} » "
-            f"({REGIME}) : DATABASE_URL doit le désigner")
-    exces = [libelle for libelle, drapeau in (
-        ("superutilisateur", r["rolsuper"]), ("CREATEROLE", r["rolcreaterole"]),
-        ("CREATEDB", r["rolcreatedb"]), ("BYPASSRLS", r["rolbypassrls"]),
-        ("CREATE sur le schéma", r["schema_create"]), ("CREATE sur la base", r["database_create"]),
-        ("propriétaire d'objets du schéma", r["proprietaire"]),
-    ) if drapeau]
+            f"la base est jointe sous « {r['session']} » (rôle courant « {r['courant']} »), "
+            f"pas sous le rôle applicatif « {role} » ({REGIME}) : DATABASE_URL doit le "
+            "désigner")
+    exces = exces_du_role(conn, role)
     if exces:
         raise RegimeIncoherent(
             f"la base est jointe sous « {role} », qui n'est pas un rôle applicatif : "
-            f"{', '.join(exces)}. Le propriétaire ne sert qu'à l'étape des migrations.")
+            f"{'; '.join(exces)}. Le propriétaire ne sert qu'à l'étape des migrations.")
 
 
 def _nommer(droits: set, n: int = 10) -> str:
@@ -211,7 +281,8 @@ def rejouer_les_droits() -> bool:
     if role is None:
         return False
     import psycopg
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    from psycopg.rows import dict_row
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
         appliquer(conn, role)
     return True
 

@@ -87,14 +87,25 @@ PRIVILEGES` : une table née d'une migration reçoit ses droits dans la même tr
 
 ## Le contrôle au démarrage et la sonde
 
+- **Un seul prédicat** (`role_applicatif.exces_du_role`), évalué par le propriétaire
+  après avoir accordé la table (la livraison échoue et rien n'est appliqué) et par le
+  service sur lui-même (démarrage, sonde). Il refuse un rôle :
+  - superutilisateur, `CREATEROLE`, `CREATEDB`, `BYPASSRLS` ou `REPLICATION` ;
+  - membre d'un autre rôle, `NOINHERIT` compris (`SET ROLE` suffit à en prendre les
+    droits), sauf liste blanche explicite `APPARTENANCES_ADMISES`, vide ;
+  - qui a `CREATE` sur un schéma, quel qu'il soit, ou sur la base ;
+  - propriétaire (ou membre d'un propriétaire) d'une relation, d'une fonction, d'un type
+    ou d'un schéma ;
+  - qui reçoit sur une relation, à lui ou à `PUBLIC`, un droit hors `SELECT`, `INSERT`,
+    `UPDATE`, `DELETE`, `USAGE` (`PRIVILEGES_ADMIS`). Les fonctions n'entrent pas dans
+    ce contrôle : `EXECUTE` y est donné à `PUBLIC` par défaut.
 - **Démarrage** (`role_applicatif.controler_le_demarrage`, en tête de
-  `_prepare_database`) : sous le régime, refus si la base est jointe sous un autre rôle que
-  `OTO_MCP_APP_ROLE`, si ce rôle est superutilisateur, a `CREATEROLE`, `CREATEDB`,
-  `BYPASSRLS`, `CREATE` sur le schéma ou la base, ou est propriétaire (ou membre du
-  propriétaire) d'un objet du schéma, ou s'il lui MANQUE un droit de la table. En
-  bleu/vert, la couleur neuve ne devient pas saine et l'ancienne continue de servir. Un
-  droit EN TROP est dit sans refuser : c'est l'état d'un retour arrière, dont le code
-  précède une table accordée depuis.
+  `_prepare_database`) : sous le régime, refus si la session n'est pas ouverte ET jouée
+  sous `OTO_MCP_APP_ROLE` (`session_user` = `current_user` = le rôle), si le prédicat
+  refuse le rôle, ou s'il lui MANQUE un droit de la table. En bleu/vert, la couleur neuve
+  ne devient pas saine et l'ancienne continue de servir. Un droit DML EN TROP est dit sans
+  refuser : c'est l'état d'un retour arrière, dont le code précède une table accordée
+  depuis.
 - **Sonde** : `oto-mcp maintenance role-applicatif` relit sous la connexion du service les droits
   réels (ACL de `pg_class` et `pg_attribute`) et lève sur tout écart, manquant ou en trop.
   Elle est dans `maintenance all` (timer quotidien) ; `--strict` rend 1, pour un contrôle
@@ -160,14 +171,17 @@ Pour notre box ; une cible, au même ordre, avec `$ETC_ROLE` et sa déclaration.
 1. **Deux montées avec ce code** dans les deux couleurs, régime toujours absent : le retour
    arrière redémarre la couleur précédente, qui doit savoir ne pas jouer le schéma.
 2. Créer le rôle applicatif (`LOGIN`, ni superutilisateur, ni `CREATEDB`, ni `CREATEROLE`,
-   ni membre du propriétaire), sans aucun droit.
-3. Écrire `/etc/oto-mcp/migration.env` (root:root 600) : `OTO_MCP_APP_ROLE=<rôle>` et
-   `OTO_MCP_MIGRATION_DATABASE_URL=<URL du propriétaire>` — celle que porte aujourd'hui
-   `DATABASE_URL`.
+   membre d'aucun rôle), sans aucun droit.
+3. **Changer le mot de passe du propriétaire.** Le nouveau ne va que dans
+   `/etc/oto-mcp/migration.env`, écrit root:root 600 (la livraison refuse tout autre
+   propriétaire ou mode) : `OTO_MCP_APP_ROLE=<rôle>` et
+   `OTO_MCP_MIGRATION_DATABASE_URL=<URL du propriétaire, nouveau mot de passe>`.
 4. Retirer `CREATE` sur le schéma `public` à `PUBLIC` et au rôle (`REVOKE CREATE ON
    SCHEMA public FROM PUBLIC`), si la version de PostgreSQL ne l'a pas déjà fait.
 5. Remplacer `DATABASE_URL` dans le Secret Manager (`/prod`) par l'URL du rôle applicatif,
-   et poser `OTO_MCP_APP_ROLE=<rôle>` dans `/opt/oto-mcp/.env`.
+   puis **détruire les anciennes versions** de ce secret (elles portent l'URL du
+   propriétaire), et poser `OTO_MCP_APP_ROLE=<rôle>` dans `/opt/oto-mcp/.env`, à la même
+   valeur que dans `migration.env` (la livraison le vérifie).
 6. Recopier `deploy/oto-backend.sh` du tag dans `/opt/deploy/` (copie posée à la main,
    `docs/deploiement.md`), puis monter un tag : l'étape des migrations joue le schéma et
    la table des droits, la couleur démarre sous le rôle (ou refuse, en nommant l'écart).
@@ -179,6 +193,18 @@ Pour notre box ; une cible, au même ordre, avec `$ETC_ROLE` et sa déclaration.
 
 Retour en arrière : retirer `OTO_MCP_APP_ROLE` de `.env`, remettre l'URL du propriétaire
 dans `DATABASE_URL`, supprimer `migration.env`, remonter.
+
+**Ce que la livraison vérifie** (`deploy/oto-backend.sh`, `deploy/cible/deployer.sh`) :
+`migration.env` root:root 600 ; `OTO_MCP_APP_ROLE` à la même valeur dans l'environnement
+du service et dans `migration.env` ; l'URL du propriétaire absente de l'environnement du
+service. La sortie de `base preparer` va au journal système (`journalctl -t
+oto-mcp-preparer`), jamais dans celle du déploiement, qui n'en dit que le statut ; le
+journal de la couleur démarrée n'y est plus recopié (`journalctl -u oto-mcp@<couleur>`).
+
+**L'URL du propriétaire est un secret hors serveur** (`env_secrets.HORS_SERVEUR`,
+`DU_FICHIER_DES_MIGRATIONS`) : jamais tirée du Secret Manager ni déclarée ; le lanceur
+la laisse passer à une commande (`base preparer`, `migrer`, commandes du propriétaire) et
+la refuse au serveur, qui la refuse aussi lui-même.
 
 ## Risques
 
@@ -225,5 +251,9 @@ sont des commandes d'exploitation du propriétaire (section plus haut).
   (`oto-mcp base preparer`), le refus de l'URL du propriétaire dans le service.
 - 2026-12-19 : la table des droits rejouée dans la transaction du schéma, le contrôle du
   rôle au démarrage, la sonde `maintenance role-applicatif`.
+- 2026-12-19 : prédicat unique du rôle étendu (appartenances, tous les schémas,
+  propriété des fonctions et types, droits hors DML y compris à PUBLIC, session) ;
+  livraison : `migration.env` root:root 600, même rôle des deux côtés, sortie de
+  `preparer` au journal système ; l'URL du propriétaire classée secret hors serveur.
 - 2026-12-19 : arbitrage — import de périmètre, `check-boot`, `index-concurrents` sous le
   propriétaire seulement (refus nommé sinon) ; `migrer` rejoue la table des droits.

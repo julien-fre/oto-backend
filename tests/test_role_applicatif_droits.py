@@ -106,40 +106,123 @@ def test_le_demarrage_refuse_le_proprietaire(base, monkeypatch):
             "SELECT current_user AS u").fetchone()["u"])
 
 
-def test_un_ecart_se_voit_puis_la_livraison_le_rattrape(base, monkeypatch):
-    role = base[2]
-    with _proprio(base) as conn:
-        conn.execute(f"GRANT TRUNCATE ON orgs TO {role}")
-        conn.execute(f"REVOKE DELETE ON projects FROM {role}")
-        conn.execute(f"GRANT UPDATE (name) ON tenants TO {role}")
-        conn.commit()
-        manquants, en_trop = role_applicatif.ecarts(conn, role)
-    assert manquants == {("projects", "DELETE", None)}
-    assert en_trop == {("orgs", "TRUNCATE", None), ("tenants", "UPDATE", "name")}
-
+def _sous_le_service(base, monkeypatch, fn):
+    """Joue `fn` avec la connexion du service (le pool) sous le rôle applicatif."""
     from oto_mcp.db import _conn
-    monkeypatch.setenv(ROLE_ENV, role)
+    monkeypatch.setenv(ROLE_ENV, base[2])
     monkeypatch.setenv("DATABASE_URL", base[1])
+    monkeypatch.delenv(URL_ENV, raising=False)
     monkeypatch.setattr(_conn, "_pool", None)
     try:
-        with pytest.raises(role_applicatif.RegimeIncoherent, match="projects:DELETE"):
-            role_applicatif.controler_le_demarrage()
-        with pytest.raises(role_applicatif.RegimeIncoherent, match="orgs:TRUNCATE"):
-            role_applicatif.sonde()
+        return fn()
     finally:
         if _conn._pool is not None:
             _conn._pool.close()
         monkeypatch.setattr(_conn, "_pool", None)
 
+
+def _livrer(base, monkeypatch):
+    monkeypatch.setenv(ROLE_ENV, base[2])
     monkeypatch.setenv("DATABASE_URL", "postgresql://role-applicatif.invalid:1/nope")
     monkeypatch.setenv(URL_ENV, base[0])
+    from oto_mcp.db import _conn
     try:
-        assert preparer_base.main(["preparer"]) == 0
+        return preparer_base.main(["preparer"])
     finally:
         if _conn._pool is not None:
             _conn._pool.close()
+        monkeypatch.setattr(_conn, "_pool", None)
+
+
+def test_un_droit_manquant_refuse_le_demarrage_puis_la_livraison_le_rattrape(base, monkeypatch):
+    role = base[2]
+    with _proprio(base) as conn:
+        conn.execute(f"REVOKE DELETE ON projects FROM {role}")
+        conn.execute(f"GRANT SELECT (name) ON tenants TO {role}")
+        conn.commit()
+        manquants, en_trop = role_applicatif.ecarts(conn, role)
+    assert manquants == {("projects", "DELETE", None)}
+    assert en_trop == {("tenants", "SELECT", "name")}
+    with pytest.raises(role_applicatif.RegimeIncoherent, match="projects:DELETE"):
+        _sous_le_service(base, monkeypatch, role_applicatif.controler_le_demarrage)
+    with pytest.raises(role_applicatif.RegimeIncoherent, match="tenants.name:SELECT"):
+        _sous_le_service(base, monkeypatch, role_applicatif.sonde)
+    assert _livrer(base, monkeypatch) == 0
     with _proprio(base) as conn:
         assert role_applicatif.ecarts(conn, role) == (set(), set())
+
+
+@pytest.mark.parametrize("geste,motif", [
+    ("GRANT TRUNCATE ON orgs TO {role}", "orgs:TRUNCATE"),
+    ("GRANT REFERENCES (id) ON orgs TO {role}", "orgs.id:REFERENCES"),
+    ("GRANT TRIGGER ON orgs TO PUBLIC", r"orgs:TRIGGER \(PUBLIC\)"),
+])
+def test_un_droit_hors_dml_refuse_le_demarrage(base, monkeypatch, geste, motif):
+    """Hors SELECT, INSERT, UPDATE, DELETE, USAGE : refus au démarrage, au rôle comme à
+    PUBLIC. La livraison retire ce qui est au rôle ; un droit à PUBLIC la fait échouer."""
+    role = base[2]
+    with _proprio(base) as conn:
+        conn.execute(geste.format(role=role))
+        conn.commit()
+    try:
+        with pytest.raises(role_applicatif.RegimeIncoherent, match=motif):
+            _sous_le_service(base, monkeypatch, role_applicatif.controler_le_demarrage)
+        assert _livrer(base, monkeypatch) == (1 if "PUBLIC" in geste else 0)
+    finally:
+        with _proprio(base) as conn:
+            conn.execute("REVOKE TRIGGER ON orgs FROM PUBLIC")
+            conn.commit()
+        assert _livrer(base, monkeypatch) == 0
+
+
+@pytest.mark.parametrize("geste,motif", [
+    ("ALTER ROLE {role} CREATEDB", "CREATEDB"),
+    ("GRANT CREATE ON SCHEMA public TO {role}", "CREATE sur le schéma public"),
+    ("CREATE SCHEMA annexe_{suffixe}; GRANT CREATE ON SCHEMA annexe_{suffixe} TO {role}",
+     "CREATE sur le schéma annexe_"),
+    ("GRANT CREATE ON DATABASE {base} TO {role}", "CREATE sur la base"),
+    ("CREATE ROLE groupe_{suffixe} NOINHERIT; GRANT groupe_{suffixe} TO {role}",
+     "membre de groupe_"),
+    ("CREATE FUNCTION f_{suffixe}() RETURNS int LANGUAGE sql AS 'SELECT 1'; "
+     "ALTER FUNCTION f_{suffixe}() OWNER TO {role}", "propriétaire d'objets"),
+    ("CREATE TYPE t_{suffixe} AS (i int); ALTER TYPE t_{suffixe} OWNER TO {role}",
+     "propriétaire d'objets"),
+])
+def test_un_role_trop_puissant_est_refuse_par_le_demarrage_et_la_livraison(
+        base, pg_dsn, monkeypatch, geste, motif):
+    """Le même prédicat (`exces_du_role`) au démarrage et à la livraison."""
+    role, suffixe = base[2], uuid.uuid4().hex[:6]
+    nom_base = base[0].rsplit("/", 1)[1].split("?")[0]
+    ordres = geste.format(role=role, suffixe=suffixe, base=nom_base).split("; ")
+    defaire = []
+    with psycopg.connect(pg_dsn, autocommit=True) as root, \
+            psycopg.connect(base[0], autocommit=True) as proprio:
+        for ordre in ordres:
+            # Rôles et attributs de rôle : par le superutilisateur du banc.
+            (root if ordre.startswith(("ALTER ROLE", "CREATE ROLE", "GRANT groupe"))
+             else proprio).execute(ordre)
+    try:
+        with pytest.raises(role_applicatif.RegimeIncoherent, match=motif):
+            _sous_le_service(base, monkeypatch, role_applicatif.controler_le_demarrage)
+        assert _livrer(base, monkeypatch) == 1
+    finally:
+        with psycopg.connect(pg_dsn, autocommit=True) as root, \
+                psycopg.connect(base[0], autocommit=True) as proprio:
+            proprio.execute(f"DROP FUNCTION IF EXISTS f_{suffixe}()")
+            proprio.execute(f"DROP TYPE IF EXISTS t_{suffixe}")
+            proprio.execute(f"DROP SCHEMA IF EXISTS annexe_{suffixe}")
+            proprio.execute(f"REVOKE CREATE ON SCHEMA public FROM {role}")
+            proprio.execute(f"REVOKE CREATE ON DATABASE {nom_base} FROM {role}")
+            root.execute(f"ALTER ROLE {role} NOCREATEDB")
+            root.execute(f"DROP ROLE IF EXISTS groupe_{suffixe}")
+        assert _livrer(base, monkeypatch) == 0
+
+
+def test_la_session_doit_etre_ouverte_sous_le_role(base, monkeypatch):
+    """`session_user` ET `current_user` doivent être le rôle déclaré."""
+    with _proprio(base) as conn:
+        with pytest.raises(role_applicatif.RegimeIncoherent, match="jointe sous"):
+            role_applicatif.verifier_le_role(conn, base[2])
 
 
 @pytest.mark.parametrize("cas", ["public", "pg_monitor", "inconnu", "proprietaire"])
