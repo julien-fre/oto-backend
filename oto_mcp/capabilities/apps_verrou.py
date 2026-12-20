@@ -16,19 +16,29 @@ SÉRIALISENT donc par app : `tenir(app_id)` le temps du jugement et de l'écritu
    tenu par un autre processus : l'essai reprend toutes les `_PAUSE_S` jusqu'à
    l'échéance.
 
-**Connexion perdue.** Ses verrous meurent avec elle. Le prochain appel la rouvre et
-REPREND chaque verrou que le processus croit tenir ; un verrou qu'un autre processus a
-pris entre-temps est marqué perdu. `confirmer()`, appelé au jugement du standard
-(`apps.exiger_le_standard`, juste avant l'écriture), sonde la connexion : un verrou
-perdu du geste en cours rend 409 `conflict`, avant que rien ne soit écrit. Relâcher un
-verrou perdu ne fait rien de plus que le journaliser.
+**Connexion perdue.** Ses verrous meurent avec elle, et PostgreSQL les a rendus dès la
+coupure : un autre processus a pu tenir l'app entre-temps. Le prochain appel la rouvre
+SANS rien reprendre : chaque verrou que le processus tenait passe à « perdu », puisque
+rien ne dit qu'il est resté tenu sans interruption. `confirmer()`, appelé au jugement du
+standard (`apps.exiger_le_standard`, juste avant l'écriture), sonde la connexion : un
+verrou perdu du geste en cours rend 409 `conflict`, avant que rien ne soit écrit ; le
+geste se rejoue et reprend un verrou neuf. Relâcher un verrou perdu ne fait rien de plus
+que le journaliser.
 
-Toute échéance dépassée — verrou local, connexion (`connect_timeout`), verrou tenu
-ailleurs — rend 409 `conflict` sans rien écrire, journalisé « verrou refusé » avec sa
-raison : pour le client, « rejoue dans un instant » (pas un 503, qu'un proxy ou une
-sonde lirait comme une panne du service). Réentrant dans un même contexte. Pris APRÈS
-le contrôle d'accès du geste. Ce qui n'a pas à attendre l'écriture des autres (un
-courriel) passe par `apres` : exécuté une fois le verrou rendu.
+**Délais.** L'accès à la connexion (le mutex `garde`) s'attend au plus jusqu'à
+l'échéance du geste, sinon 409. La connexion porte ses délais réseau (`connect_timeout`,
+`tcp_user_timeout`) : une connexion morte se voit comme telle au lieu de retenir le
+mutex. Ses requêtes sont instantanées (essai, relâche, sonde) : `statement_timeout` les
+borne aussi. `idle_session_timeout=0` sur elle seule : elle reste inactive pendant
+qu'elle tient des verrous, le serveur ne doit pas la fermer pour autant.
+
+Toute échéance dépassée — verrou local, accès à la connexion, connexion
+(`connect_timeout`), verrou tenu ailleurs — rend 409 `conflict` sans rien écrire,
+journalisé « verrou refusé » avec sa raison : pour le client, « rejoue dans un
+instant » (pas un 503, qu'un proxy ou une sonde lirait comme une panne du service).
+Réentrant dans un même contexte. Pris APRÈS le contrôle d'accès du geste. Ce qui n'a pas
+à attendre l'écriture des autres (un courriel) passe par `apres` : exécuté une fois le
+verrou rendu.
 
 Pris seulement quand l'instance EXIGE le standard (`apps.standard_exige`) : éteint, rien
 ne se refuse, il n'y a pas de course à fermer — et aucune connexion de plus. La clé
@@ -57,6 +67,10 @@ _FAMILLE = 0x0704_0A99   # « oto app »
 ATTENTE_S = 3.0
 # Entre deux essais du verrou PostgreSQL tenu par un autre processus.
 _PAUSE_S = 0.1
+# Délais de la connexion porte-verrous : données non acquittées (`tcp_user_timeout`)
+# et durée d'une requête (`statement_timeout`), en millisecondes.
+_TCP_USER_TIMEOUT_MS = 3000
+_STATEMENT_TIMEOUT_MS = 2000
 _OCCUPEE = ("Another change to this app's manifest or sharing is in progress: nothing "
             "was written, retry in a moment.")
 
@@ -73,11 +87,19 @@ def _connexion() -> psycopg.Connection:
     from ..db import _hors_boucle
     from ..db._conn import _connect_options, _database_url, _str_dict_row
     _hors_boucle.verifier()
-    return psycopg.connect(_database_url(), options=_connect_options(borne_par_defaut=False),
+    options = (f"{_connect_options(borne_par_defaut=False)}"
+               f" -c statement_timeout={_STATEMENT_TIMEOUT_MS}"
+               " -c idle_session_timeout=0")
+    return psycopg.connect(_database_url(), options=options,
                            row_factory=_str_dict_row, autocommit=True,
                            connect_timeout=max(1, int(ATTENTE_S)),
+                           tcp_user_timeout=_TCP_USER_TIMEOUT_MS,
                            keepalives=1, keepalives_idle=30, keepalives_interval=10,
                            keepalives_count=3)
+
+
+class _GardeOccupee(Exception):
+    """Le mutex de la connexion porte-verrous n'a pas été obtenu à temps."""
 
 
 def _refus(cle: int, pourquoi: str) -> AuthzDenied:
@@ -87,42 +109,58 @@ def _refus(cle: int, pourquoi: str) -> AuthzDenied:
 
 class _PorteVerrous:
     """La connexion du processus qui tient les verrous de session des apps. Tout passe
-    sous `garde` : une connexion psycopg n'exécute qu'une requête à la fois, et l'état
-    (`tenus`, `perdus`) suit la connexion."""
+    sous `garde`, attendu au plus le délai donné (`_sous_garde`) : une connexion psycopg
+    n'exécute qu'une requête à la fois, et l'état (`tenus`, `perdus`) suit la connexion."""
 
     def __init__(self) -> None:
         self.garde = threading.Lock()
         self.conn: Optional[psycopg.Connection] = None
         self.tenus: set[int] = set()
         self.perdus: set[int] = set()
+        # Une relâche n'a pas eu la connexion à temps : la prochaine requête la ferme
+        # d'abord, ce qui rend tous ses verrous (`_vivante`).
+        self.a_fermer = False
         self.pid = os.getpid()
 
-    def _vivante(self) -> psycopg.Connection:
-        """La connexion, rouverte si elle est tombée, chaque verrou tenu REPRIS dessus
-        (ceux qu'un autre processus a pris entre-temps passent à `perdus`). Après un
-        `fork`, l'enfant n'hérite ni de la connexion ni des verrous du parent."""
-        if self.pid != os.getpid():
-            self.conn, self.tenus, self.perdus, self.pid = None, set(), set(), os.getpid()
-        if self.conn is not None and not self.conn.closed and not self.conn.broken:
-            return self.conn
+    @contextmanager
+    def _sous_garde(self, delai: float) -> Iterator[None]:
+        if not self.garde.acquire(timeout=max(0.0, delai)):
+            raise _GardeOccupee()
+        try:
+            yield
+        finally:
+            self.garde.release()
+
+    def _fermer(self) -> None:
+        """Ferme la connexion : PostgreSQL rend ses verrous. Ceux que le processus
+        tenait passent à `perdus`."""
         if self.conn is not None:
             try:
                 self.conn.close()
             except psycopg.Error:
                 pass
             self.conn = None
-            log.warning("verrous d'app : connexion porte-verrous perdue, %d verrou(s) à "
-                        "reprendre", len(self.tenus))
-        conn = _connexion()
-        for cle in sorted(self.tenus):
-            if not conn.execute("SELECT pg_try_advisory_lock(%s, %s) AS tenu",
-                                (_FAMILLE, cle)).fetchone()["tenu"]:
-                self.tenus.discard(cle)
-                self.perdus.add(cle)
-                log.error("app %s : verrou perdu avec la connexion, repris par un autre "
-                          "processus", cle)
-        self.conn = conn
-        return conn
+        if self.tenus:
+            log.error("verrous d'app : connexion porte-verrous perdue, %d verrou(s) "
+                      "perdu(s) (apps %s)", len(self.tenus), sorted(self.tenus))
+        self.perdus |= self.tenus
+        self.tenus = set()
+        self.a_fermer = False
+
+    def _vivante(self) -> psycopg.Connection:
+        """La connexion, rouverte si elle est tombée. Rouverte, elle ne tient AUCUN
+        verrou : ceux d'avant passent à `perdus` (`_fermer`), jamais repris. Après un
+        `fork`, l'enfant n'hérite ni de la connexion ni des verrous du parent."""
+        if self.pid != os.getpid():
+            self.conn, self.tenus, self.perdus, self.pid = None, set(), set(), os.getpid()
+            self.a_fermer = False
+        if self.a_fermer:
+            self._fermer()
+        if self.conn is not None and not self.conn.closed and not self.conn.broken:
+            return self.conn
+        self._fermer()
+        self.conn = _connexion()
+        return self.conn
 
     def _executer(self, sql: str, params: tuple):
         """Une requête sur la connexion vivante ; tombée en route, rouverte UNE fois."""
@@ -133,8 +171,8 @@ class _PorteVerrous:
                 raise
             return self._vivante().execute(sql, params).fetchone()
 
-    def essayer(self, cle: int) -> bool:
-        with self.garde:
+    def essayer(self, cle: int, delai: float) -> bool:
+        with self._sous_garde(delai):
             if self._executer("SELECT pg_try_advisory_lock(%s, %s) AS tenu",
                               (_FAMILLE, cle))["tenu"]:
                 self.tenus.add(cle)
@@ -143,23 +181,35 @@ class _PorteVerrous:
             return False
 
     def rendre(self, cle: int) -> None:
-        with self.garde:
-            if cle in self.perdus:
-                self.perdus.discard(cle)
-                log.error("app %s : verrou rendu après avoir été perdu", cle)
-                return
-            self.tenus.discard(cle)
-            try:
-                if self.conn is not None and not self.conn.closed:
-                    self.conn.execute("SELECT pg_advisory_unlock(%s, %s)", (_FAMILLE, cle))
-            except psycopg.Error as e:
-                # Connexion tombée : le verrou est mort avec elle, rien à rendre.
-                log.warning("app %s : verrou non relâché explicitement (%s)", cle,
-                            type(e).__name__)
+        try:
+            with self._sous_garde(ATTENTE_S):
+                self._rendre(cle)
+        except _GardeOccupee:
+            # Pas de relâche possible à temps : la connexion sera fermée par la
+            # prochaine requête, ce qui rend ce verrou (et passe les autres à perdus).
+            self.a_fermer = True
+            log.error("app %s : verrou non relâché à temps, connexion porte-verrous à "
+                      "fermer", cle)
 
-    def confirmer(self, cles: frozenset) -> set[int]:
-        """Sonde la connexion (reprise au besoin) : les clés de `cles` perdues."""
-        with self.garde:
+    def _rendre(self, cle: int) -> None:
+        if cle in self.perdus:
+            self.perdus.discard(cle)
+            log.error("app %s : verrou rendu après avoir été perdu", cle)
+            return
+        self.tenus.discard(cle)
+        try:
+            if self.conn is not None and not self.conn.closed:
+                self.conn.execute("SELECT pg_advisory_unlock(%s, %s)", (_FAMILLE, cle))
+        except psycopg.Error as e:
+            # Connexion tombée, le verrou est mort avec elle ; sinon (délai de requête),
+            # la fermer est la seule façon sûre de le rendre.
+            self.a_fermer = True
+            log.warning("app %s : verrou non relâché explicitement (%s), connexion "
+                        "porte-verrous à fermer", cle, type(e).__name__)
+
+    def confirmer(self, cles: frozenset, delai: float) -> set[int]:
+        """Sonde la connexion (rouverte au besoin) : les clés de `cles` perdues."""
+        with self._sous_garde(delai):
             self._executer("SELECT 1 AS un", ())
             return {c for c in cles if c in self.perdus}
 
@@ -191,8 +241,11 @@ def _prendre(cle: int, echeance: float) -> None:
     l'échéance ; sinon 409."""
     while True:
         try:
-            if _PORTE.essayer(cle):
+            if _PORTE.essayer(cle, echeance - time.monotonic()):
                 return
+        except _GardeOccupee:
+            raise _refus(cle, "connexion porte-verrous occupée au-delà de l'échéance") \
+                from None
         except psycopg.OperationalError as e:
             raise _refus(cle, f"connexion porte-verrous impossible ({type(e).__name__})") \
                 from None
@@ -208,7 +261,10 @@ def confirmer() -> None:
     if not cles:
         return
     try:
-        perdus = _PORTE.confirmer(cles)
+        perdus = _PORTE.confirmer(cles, ATTENTE_S)
+    except _GardeOccupee:
+        raise _refus(min(cles), "connexion porte-verrous occupée au-delà de "
+                     f"{ATTENTE_S:g} s") from None
     except psycopg.OperationalError as e:
         raise _refus(min(cles), f"connexion porte-verrous impossible ({type(e).__name__})") \
             from None

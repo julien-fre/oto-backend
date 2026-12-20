@@ -116,18 +116,35 @@ def test_plusieurs_apps_sur_la_seule_connexion_porte_verrous(exige):
     assert _tenus_par(pid, {a, b}) == set()
 
 
-def test_connexion_perdue_le_verrou_est_repris(exige):
+def test_connexion_coupee_puis_rouverte_le_verrou_est_perdu_pas_repris(exige):
     from oto_mcp import db
     from oto_mcp.capabilities import apps_verrou as V
+    from oto_mcp.capabilities._types import AuthzDenied
     app_id = exige
     with V.tenir(app_id):
         ancien = V._PORTE.conn.info.backend_pid
         with db._connect() as c:
             c.execute("SELECT pg_terminate_backend(%s)", (ancien,))
-        V.confirmer()                                  # rouverte, verrou repris
+        with pytest.raises(AuthzDenied) as e:          # rouverte, rien de repris : 409
+            V.confirmer()
+        assert e.value.code == "conflict"
         nouveau = V._PORTE.conn.info.backend_pid
-        assert nouveau != ancien and _tenus_par(nouveau, {app_id}) == {app_id}
-    assert _tenus_par(nouveau, {app_id}) == set()
+        assert nouveau != ancien and _tenus_par(nouveau, {app_id}) == set()
+        assert app_id in V._PORTE.perdus and app_id not in V._PORTE.tenus
+    assert app_id not in V._PORTE.perdus
+    with V.tenir(app_id):                              # un geste neuf : verrou neuf
+        V.confirmer()
+        assert _tenus_par(V._PORTE.conn.info.backend_pid, {app_id}) == {app_id}
+
+
+def test_reglages_poses_sur_la_seule_connexion_porte_verrous(exige):
+    from oto_mcp.capabilities import apps_verrou as V
+    with V.tenir(exige):
+        conn = V._PORTE.conn
+        reglage = "SELECT current_setting(%s) AS v"
+        assert conn.execute(reglage, ("idle_session_timeout",)).fetchone()["v"] == "0"
+        assert conn.execute(reglage, ("statement_timeout",)).fetchone()["v"] == "2s"
+        assert conn.info.get_parameters().get("tcp_user_timeout") == "3000"
 
 
 def test_connexion_perdue_et_verrou_pris_ailleurs_le_geste_est_refuse(exige):
