@@ -4,6 +4,8 @@ partage Utiliser en attente d'une app hors standard (`partage_en_attente.honorer
 verrou d'app (`capabilities/apps_verrou`). Logique pure, sans base."""
 from __future__ import annotations
 
+import time
+
 import psycopg
 import pytest
 
@@ -158,6 +160,8 @@ class _Conn:
 
     def close(self):
         self.closed = True
+        for k in [k for k, c in self.base.tenus.items() if c is self]:
+            del self.base.tenus[k]
 
 
 @pytest.fixture
@@ -210,7 +214,7 @@ def test_connexion_impossible_un_conflit(verrou, monkeypatch):
     assert e.value.code == "conflict" and V._LOCAUX == {}
 
 
-def test_connexion_perdue_les_verrous_sont_repris_ou_le_geste_refuse(verrou):
+def test_connexion_coupee_puis_rouverte_les_verrous_sont_perdus_pas_repris(verrou):
     V, base = verrou
     with V.tenir(5):
         with V.tenir(6):
@@ -219,9 +223,84 @@ def test_connexion_perdue_les_verrous_sont_repris_ou_le_geste_refuse(verrou):
             with pytest.raises(AuthzDenied) as e:  # le jugement voit la perte
                 V.confirmer()
             assert e.value.code == "conflict"
-        assert 5 in base.tenus and base.tenus[5] is V._PORTE.conn  # la 5 reprise
+        # Rouverte, la connexion ne tient rien : la 5 libre en base n'est pas reprise,
+        # et le geste qui la tenait est refusé lui aussi.
+        assert 5 not in base.tenus and V._PORTE.perdus == {5}
+        with pytest.raises(AuthzDenied) as e:
+            V.confirmer()
+        assert e.value.code == "conflict"
+    assert V._PORTE.tenus == set() and V._PORTE.perdus == set()
+    assert base.connexions == 2
+    with V.tenir(5):                               # un geste neuf reprend un verrou neuf
         V.confirmer()
-    assert 5 not in base.tenus and base.connexions == 2
+        assert base.tenus[5] is V._PORTE.conn
+    assert 5 not in base.tenus
+
+
+def _garde_tenue_ailleurs(V):
+    """Un autre fil tient le mutex de la connexion porte-verrous jusqu'à `fin`."""
+    import threading
+    tenue, fin = threading.Event(), threading.Event()
+
+    def tenir():
+        with V._PORTE.garde:
+            tenue.set()
+            fin.wait(5)
+    t = threading.Thread(target=tenir)
+    t.start()
+    assert tenue.wait(5)
+    return t, fin
+
+
+def test_l_attente_de_la_connexion_porte_verrous_est_bornee(verrou):
+    V, base = verrou
+    t, fin = _garde_tenue_ailleurs(V)
+    try:
+        debut = time.monotonic()
+        with pytest.raises(AuthzDenied) as e:
+            with V.tenir(5):
+                pass
+        assert (e.value.status, e.value.code) == (409, "conflict")
+        assert time.monotonic() - debut < V.ATTENTE_S + 1
+        assert base.tenus == {} and V._LOCAUX == {}
+    finally:
+        fin.set()
+        t.join(5)
+    with V.tenir(5):
+        t, fin = _garde_tenue_ailleurs(V)
+        try:
+            with pytest.raises(AuthzDenied) as e:  # la sonde aussi est bornée
+                V.confirmer()
+            assert e.value.code == "conflict"
+        finally:
+            fin.set()
+            t.join(5)
+
+
+def test_relache_sans_acces_a_temps_la_connexion_est_fermee_ensuite(verrou):
+    V, base = verrou
+    with V.tenir(6):
+        with V.tenir(5):
+            t, fin = _garde_tenue_ailleurs(V)
+        # La 5 n'a pas pu être relâchée : la connexion est à fermer.
+        assert V._PORTE.a_fermer and 5 in base.tenus
+        fin.set()
+        t.join(5)
+        with pytest.raises(AuthzDenied):           # fermée : la 6 est perdue avec elle
+            V.confirmer()
+    assert base.tenus == {} and not V._PORTE.a_fermer and base.connexions == 2
+
+
+def test_reglages_de_la_connexion_porte_verrous(monkeypatch):
+    from oto_mcp.capabilities import apps_verrou as V
+    vu = {}
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u@h/b")
+    monkeypatch.setattr(V.psycopg, "connect", lambda dsn, **k: vu.update(k) or object())
+    V._connexion()
+    assert "-c idle_session_timeout=0" in vu["options"]
+    assert f"-c statement_timeout={V._STATEMENT_TIMEOUT_MS}" in vu["options"]
+    assert vu["tcp_user_timeout"] == V._TCP_USER_TIMEOUT_MS
+    assert vu["connect_timeout"] >= 1 and vu["autocommit"] is True
 
 
 def test_dans_le_processus_la_seconde_requete_attend_le_verrou_local(verrou):

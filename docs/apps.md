@@ -462,10 +462,13 @@ exposées hors standard (`oto-mcp maintenance apps-standard`, lecture seule,
   consultatif de session (`pg_try_advisory_lock`) sur la connexion PORTE-VERROUS du
   processus — une seule connexion hors pool, qui tient les verrous de toutes ses apps,
   sans prendre de place du plafond hors pool (laissé au DDL à chaud). Tombée, elle est
-  rouverte et reprend ses verrous ; un verrou repris entre-temps par un autre processus
-  est perdu, et le jugement du standard (`apps_verrou.confirmer`, avant l'écriture)
-  refuse alors le geste. Connexion impossible (`connect_timeout`), ou verrou tenu
-  ailleurs au-delà des 3 s : 409 `conflict`, journalisé « verrou refusé » avec sa
+  rouverte sans rien reprendre : PostgreSQL a rendu ses verrous à la coupure, chacun
+  passe donc à « perdu », et le jugement du standard (`apps_verrou.confirmer`, avant
+  l'écriture) refuse alors le geste, qui se rejoue. L'accès à cette connexion s'attend
+  au plus jusqu'à l'échéance du geste ; elle porte `connect_timeout`, `tcp_user_timeout`
+  (3 s), `statement_timeout` (2 s) et `idle_session_timeout=0` (elle reste ouverte,
+  inactive, tant qu'elle tient des verrous). Connexion impossible ou occupée, ou verrou
+  tenu ailleurs au-delà des 3 s : 409 `conflict`, journalisé « verrou refusé » avec sa
   raison ; rien n'est écrit, le geste se rejoue. Les courriels (à l'auteur d'une app
   modifiée par un autre) partent une fois le verrou rendu (`apps_verrou.apres`). Sans lui, un
   partage Utiliser et une écriture hors standard simultanés se jugeraient chacun sur
