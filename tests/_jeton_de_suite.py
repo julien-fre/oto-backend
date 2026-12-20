@@ -53,6 +53,11 @@ _REPERTOIRE = "/tmp/oto-jetons-suite"
 _TENU: list = []
 
 
+def est_worker_xdist() -> bool:
+    """Vrai dans un worker xdist (le contrôleur, lui, n'a pas cette variable)."""
+    return bool(os.environ.get("PYTEST_XDIST_WORKER"))
+
+
 def prendre(attendre_max_s: Optional[int] = None) -> Optional[int]:
     """Occupe une des places, ou lève en DISANT pourquoi. Rend le numéro de la place.
 
@@ -60,6 +65,12 @@ def prendre(attendre_max_s: Optional[int] = None) -> Optional[int]:
     de confort ne doit jamais empêcher la suite de tourner là où elle ne s'applique
     pas (Windows, système de fichiers en lecture seule, bac à sable).
     """
+    if est_worker_xdist():
+        # Le jeton se prend UNE FOIS PAR LANCEMENT : sous xdist, c'est le contrôleur
+        # qui tient la place (`pytest_sessionstart`). Un worker en prenant une aussi
+        # ferait attendre les autres derrière deux tenants qui ne rendent qu'à l'arrêt
+        # du contrôleur, lequel attend leurs tests : impasse mesurée à plus de 10 min.
+        return None
     try:
         import fcntl
     except ImportError:                       # pragma: no cover — pas de flock ici

@@ -672,6 +672,12 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     apprendre qu'on mesurait le mauvais oto-core."""
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     _ecrire_banniere(reporter, session.config)
+    # Sous xdist, le jeton se prend ICI, une fois par lancement, par le contrôleur ; les
+    # workers n'en prennent pas (`jeton.prendre` les ignore). Place tenue jusqu'à la mort
+    # du contrôleur (flock : libérée par le noyau même s'il est tué). Sans xdist, rien ne
+    # change : la prise reste paresseuse, dans `pg_box`.
+    if getattr(session.config.option, "numprocesses", None):
+        jeton.prendre()
     lines = sweep_orphans(time.time())
     if not lines:
         return
