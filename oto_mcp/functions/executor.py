@@ -250,7 +250,7 @@ def _executer_sur_la_ferme(*, sources: dict, entrypoint: str, requirements: list
             code, sortie, erreurs = distant.jouer_aller(
                 requirements=sorted(set(requirements)), tache=tache, duree_max_s=DELAI_S,
                 empreinte=empreinte(), limite_sortie=MAX_REPONSE,
-                queue_erreurs=QUEUE_ERREURS)
+                queue_erreurs=QUEUE_ERREURS, org_id=org_id)
         except distant.FermeIndisponible as e:
             raise BacASableAbsent(str(e)) from None
         except TimeoutError:
