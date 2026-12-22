@@ -90,9 +90,9 @@ _REFUS_DEFINITIF = re.compile(
 _CREDIT_EPUISE_MOTIF = (r"billing_error|credit balance is too low|insufficient_quota"
                         r"|insufficient credits|HTTP 402")
 _CREDIT_EPUISE = re.compile(_CREDIT_EPUISE_MOTIF, re.IGNORECASE)
-RAISON_CREDIT_EPUISE = ("crédit épuisé sur la clé du fournisseur — non rejoué, une "
-                        "nouvelle tentative échouerait pareil tant que le crédit n'est "
-                        "pas rechargé : ")
+RAISON_CREDIT_EPUISE = ("la clé n'a plus de crédit chez le fournisseur — non rejoué, "
+                        "une nouvelle tentative échouerait pareil tant que le crédit "
+                        "n'est pas rechargé : ")
 
 
 def credit_epuise(motif: Optional[str]) -> bool:
@@ -159,6 +159,12 @@ CHAMP_CHAINE = "_chaine"
 #: par champ) ; il sert à lire qu'une relance du même travail est encore en vol
 #: (`relances_en_vol`) et à relier les deux dans l'historique de l'agent.
 CHAMP_RELANCE = "rerun_of"
+
+#: Un travail LANCÉ À LA MAIN par une personne (`runner.triggers op=run_now` hors
+#: chaîne, `op=rerun`) : posé par le serveur seul (`enqueue_job(a_la_main=True)`),
+#: retiré de toute charge reçue. Lu par le repli : une personne qui relance après avoir
+#: rechargé le crédit de son org passe la porte `cle_sans_credit` (22/12/2026).
+CHAMP_A_LA_MAIN = "_lance_a_la_main"
 
 # L'entrée ajoutée à la trace — SQL évalué dans l'UPDATE de la réservation, donc sur
 # les valeurs d'AVANT (`j.run_id`, `j.attempts`). Un run déjà tracé ne l'est pas deux fois.
@@ -331,7 +337,8 @@ def enqueue_job(org_id: int, kind: str, payload: Optional[dict] = None,
                 perime_apres_s: Optional[int] = None,
                 conn=None,
                 seulement_si_servable: bool = False,
-                chaine: Optional[dict] = None) -> Optional[dict]:
+                chaine: Optional[dict] = None,
+                a_la_main: bool = False) -> Optional[dict]:
     """Enfile un travail, éventuellement rattaché à une FLOTTE.
 
     ⚠️ `sub` = **l'identité que l'agent portera en exécutant ce travail**, pas
@@ -397,10 +404,14 @@ def enqueue_job(org_id: int, kind: str, payload: Optional[dict] = None,
     `chaine` : la lignée d'un travail lancé par un autre (`CHAMP_CHAINE`). Seul ce
     paramètre l'écrit — retirée de la charge reçue pour la même raison que les deux
     autres champs du serveur.
+
+    `a_la_main` : une PERSONNE lance ce travail (`CHAMP_A_LA_MAIN`). Même règle :
+    seul ce paramètre l'écrit, jamais la charge reçue.
     """
     if payload is not None:
         payload = {k: v for k, v in payload.items()
-                  if k not in (_CHAMP_PLATEFORME, "_perime_apres_s", CHAMP_CHAINE)}
+                  if k not in (_CHAMP_PLATEFORME, "_perime_apres_s", CHAMP_CHAINE,
+                               CHAMP_A_LA_MAIN)}
     charge = dict(payload) if payload is not None else None
     # Un travail de RECETTE ne se rejoue jamais (ses écritures ont pu être faites) :
     # UNE tentative. Sans ça, un échec repartait en file avec backoff, le worker le
@@ -415,6 +426,9 @@ def enqueue_job(org_id: int, kind: str, payload: Optional[dict] = None,
     if chaine:
         charge = charge or {}
         charge[CHAMP_CHAINE] = dict(chaine)
+    if a_la_main:
+        charge = charge or {}
+        charge[CHAMP_A_LA_MAIN] = True
 
     def _poser(c):
         return c.execute(
@@ -1749,6 +1763,7 @@ def candidats_repli_abonnement(org_id: Optional[int], org_ids: Optional[list],
             SELECT rj.id, rj.org_id, rj.sub, rj.due_at,
                    rj.payload->>'model' AS model,
                    rj.payload->>'model_family' AS model_family,
+                   (rj.payload ? '{CHAMP_A_LA_MAIN}') AS a_la_main,
                    reg.deposee, {_CAUSE} AS cause,
                    {_forfait_de_repli("rj", "voiep")} AS forfait
               FROM runner_jobs rj
@@ -1982,10 +1997,15 @@ def repli_disponible(org_id: Optional[int], org_ids: Optional[list], worker_sub:
             # Une clé d'org SANS CRÉDIT (refus `credit_epuise` récent) ne paie pas le
             # repli : le travail reste en file pour son abonnement, comme une org sans
             # clé (`_cle_ok_pour_repli`). Lu une fois par org et par sondage.
-            if cand["org_id"] not in sans_credit:
-                sans_credit[cand["org_id"]] = cle_sans_credit(cand["org_id"], depot)
-            if sans_credit[cand["org_id"]]:
-                continue
+            # ⚠️ Sauf un travail LANCÉ À LA MAIN (`CHAMP_A_LA_MAIN`) : la personne a
+            # peut-être rechargé entre-temps, et doit pouvoir débloquer sans attendre la
+            # fin de la fenêtre. Réussi, il rouvre la porte pour tous ; refusé, il
+            # conclut une fois (`complete_job`), sans rejeu.
+            if not cand.get("a_la_main"):
+                if cand["org_id"] not in sans_credit:
+                    sans_credit[cand["org_id"]] = cle_sans_credit(cand["org_id"], depot)
+                if sans_credit[cand["org_id"]]:
+                    continue
             payeur = PAYEUR_CLE_ORG
         elif plateforme and plateforme_paie({**cand, "to_model": to_model}):
             payeur = PAYEUR_CLE_PLATEFORME

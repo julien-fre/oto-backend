@@ -133,11 +133,11 @@ def _org_au_plafond(nom):
     return oid, dem
 
 
-def _travail(oid, dem):
+def _travail(oid, dem, *, a_la_main=False, **charge):
     from oto_mcp import db
-    return db.enqueue_job(oid, "start", sub=dem,
+    return db.enqueue_job(oid, "start", sub=dem, a_la_main=a_la_main,
                           payload={"procedure": "p", "model": "sub:sonnet",
-                                   "model_family": _F})["id"]
+                                   "model_family": _F, **charge})["id"]
 
 
 def _fini(oid, status, erreur=None, il_y_a_s=60, famille=_API, plateforme=None):
@@ -223,3 +223,55 @@ def test_seul_un_refus_paye_par_la_cle_de_l_org_compte(live):
     jid = _travail(oid, dem)
     row = _repli(oid)
     assert row is not None and row["id"] == jid
+
+
+
+# ── 3. Un lancement À LA MAIN passe la porte ───────────────────────────────
+# Une personne qui relance (`run_now`, `rerun`) a peut-être rechargé le crédit de son
+# org : elle doit pouvoir débloquer sans attendre la fin de la fenêtre.
+
+def test_un_lancement_a_la_main_passe_la_porte_puis_son_succes_la_rouvre(live):
+    from oto_mcp import db
+    oid, dem = _org_au_plafond("cr6")
+    _fini(oid, "failed", RAISON_CREDIT_EPUISE + _BILLING_CLI)
+    programme = _travail(oid, dem, trigger_id=1)
+    main = _travail(oid, dem, a_la_main=True, trigger_id=1)
+
+    row = _repli(oid)
+    assert row is not None and row["id"] == main, "le lancement à la main seul se replie"
+    assert _statut(programme) == "pending", "le travail programmé attend toujours"
+
+    # Il réussit (l'org avait rechargé) : la porte se rouvre pour tous.
+    db.complete_job(main, "w-api", True)
+    row = _repli(oid)
+    assert row is not None and row["id"] == programme
+
+
+def test_un_lancement_a_la_main_refuse_conclut_une_fois_en_le_disant(live):
+    from oto_mcp import db
+    oid, dem = _org_au_plafond("cr7")
+    _fini(oid, "failed", RAISON_CREDIT_EPUISE + _BILLING_CLI)
+    main = _travail(oid, dem, a_la_main=True)
+
+    row = _repli(oid)
+    assert row is not None and row["id"] == main
+    res = db.complete_job(main, "w-api", False, error=_BILLING_CLI)
+    assert res["status"] == "failed" and res["attempts"] == 1, "aucun rejeu"
+    erreur = db.get_job(main, oid)["last_error"]
+    assert erreur.startswith(RAISON_CREDIT_EPUISE) and "plus de crédit" in erreur
+
+
+@pytest.mark.parametrize("charge", [
+    {"trigger_id": 1},                                     # programmé (horloge)
+    {"trigger_id": 1, "hook": {"delivery_id": 1}},         # webhook
+    {"trigger_id": 1, "_lance_a_la_main": True},          # marqueur glissé dans la charge
+])
+def test_programme_webhook_ou_charge_forgee_respectent_la_porte(live, charge):
+    from oto_mcp import db
+    oid, dem = _org_au_plafond(f"cr8-{len(charge)}-{'hook' in charge}")
+    _fini(oid, "failed", RAISON_CREDIT_EPUISE + _BILLING_CLI)
+    jid = _travail(oid, dem, **charge)
+    assert db.CHAMP_A_LA_MAIN not in db.charge_du_travail(jid), \
+        "seul le serveur pose le marqueur"
+    assert _repli(oid) is None
+    assert _statut(jid) == "pending"
