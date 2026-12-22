@@ -20,6 +20,11 @@ Audiences), into the SAME row: LinkedIn voids the person's previous token when t
 consent to another scope set, so the superset keeps reads and audiences on one token.
 The scopes granted are kept in `meta.scopes`; an audience op checks them
 (`require_audiences`) — a row consented at `read` must be reconnected first.
+⚠️ Rows are per (org, person) but LinkedIn's token is per (member, application): a
+consent at `full` in one org voids the same member's `read` token in another org (and
+back). Not fixed by copying the token across orgs (it would carry `rw_dmp_segments`
+into an org that never opened it): the voided row gets a 401 → marked « reconnect »,
+whose message names this cause. Same level in every org avoids it.
 
 ⚠️ **The application is the platform's**: its `client_id` and `client_secret` (LinkedIn
 Developer Portal, app with the Advertising API product) are set by the operator under

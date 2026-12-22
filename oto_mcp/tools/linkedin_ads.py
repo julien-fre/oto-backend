@@ -299,7 +299,10 @@ def _run(fn, *, analytics: bool = False, audiences: bool = False):
                     continue
                 message = ("LinkedIn rejects the authorization (HTTP 401) even with a "
                            "renewed token: reconnect from your connectors, « LinkedIn "
-                           "Ads ».")
+                           "Ads ». A common cause: the same LinkedIn member signed in to "
+                           "LinkedIn Ads in another organization at a different access "
+                           "level (read vs full) — LinkedIn keeps only the latest "
+                           "consent's token.")
                 li_auth.marquer_rejet(sub, message)
                 raise _bad(message)
             if 400 <= e.status_code < 500:
