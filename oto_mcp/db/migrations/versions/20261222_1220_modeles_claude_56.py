@@ -29,11 +29,19 @@ lire des ids 5.6 inconnus, et chaque livraison de ces agents serait refusée
 (`motif_sans_famille`). D'où : fusion -> tag de prod -> `oto-mcp migrer upgrade head` ->
 comptage. Une instance cible prend le code et la révision ensemble.
 
-**Retour arrière.** La 5.6 redescend à la 5.5, sur les mêmes colonnes et sous la même
-garde. ⚠️ Il ne rend pas l'état d'avant : un agent venu de la 5 redescend à la 5.5, et un
-agent venu de `claude-haiku-4-5` reste sur `claude-haiku-5-5` — plusieurs ids d'avant ont
-le même successeur, et la 5.5 est servie par le code d'avant. Il se joue avant de ramener
-un code qui ne connaîtrait pas la 5.6.
+**Le modèle d'avant est gardé.** La même écriture pose `modele_avant` (colonne de
+`20261222_1215_eteints_claude_56`) : ce que la ligne nommait, `model` et
+`forfait_prete_model`. Une ligne non réécrite garde NULL, un agent déjà sur la 5.6 compris.
+
+**Retour arrière.** Chaque ligne réécrite retrouve EXACTEMENT ce qu'elle nommait : la 5
+revient en 5, la 5.5 en 5.5, `claude-haiku-4-5` en `claude-haiku-4-5`. Un choix fait à la
+main ne redescend jamais : fait avant, la ligne n'a pas de `modele_avant` ; fait après, le
+code l'a effacé (`runner_triggers.update_trigger`), même s'il renomme la 5.6. Une autre
+retouche (horaire, consigne) ne l'efface pas. Un prêt retiré depuis reste retiré.
+Même garde qu'à l'aller : un agent arrêté parce que son org a éteint la 5.6 depuis ne bouge
+pas si son ancien modèle est allumé. ⚠️ Il se joue AVANT de ramener un code qui ne
+connaîtrait pas la 5.6 : ce code-là n'efface pas `modele_avant`, et les choix 5.6 faits à la
+main, laissés en place, y sont à reprendre un par un.
 
 Révision : 20261222_1220_modeles_claude_56
 Précédente : 20261222_1215_eteints_claude_56
@@ -59,13 +67,6 @@ _REMPLACES = (
     ("claude-haiku-4-5", "claude-haiku-5-5"),
 )
 
-#: Plusieurs ids vers un : le retour est écrit, pas déduit.
-_RETOUR = (
-    ("claude-sonnet-5-6", "claude-sonnet-5-5"),
-    ("claude-opus-5-6", "claude-opus-5-5"),
-)
-
-
 def _cas(colonne: str, paires) -> str:
     branches = " ".join(f"WHEN '{de}' THEN '{vers}'" for de, vers in paires)
     return f"CASE {colonne} {branches} ELSE {colonne} END"
@@ -75,35 +76,56 @@ def _liste(ids) -> str:
     return ", ".join(f"'{i}'" for i in ids)
 
 
-def _pas_relance(table: str, paires) -> str:
-    """La ligne n'est pas arrêtée par un modèle éteint que son successeur rallumerait."""
+def _pas_relance(table: str, arrivee: str) -> str:
+    """La ligne n'est pas arrêtée par un modèle éteint que `arrivee` (le modèle qu'on va
+    écrire, en SQL) rallumerait."""
     return (f"NOT EXISTS (SELECT 1 FROM orgs o WHERE o.id = {table}.org_id "
-            f"AND {table}.model IN ({_liste(d for d, _ in paires)}) "
             f"AND {table}.model = ANY(o.disabled_models) "
-            f"AND NOT ({_cas(f'{table}.model', paires)} = ANY(o.disabled_models)))")
+            f"AND NOT ({arrivee} = ANY(o.disabled_models)))")
 
 
-def ordres(paires) -> list[str]:
-    """Les UPDATE qui portent `paires` (`(de, vers)`) sur les colonnes des agents."""
-    de = _liste(d for d, _ in paires)
+def _aller() -> list[str]:
+    de = _liste(d for d, _ in _REMPLACES)
     return [
-        "UPDATE runner_triggers "
-        f"SET model = {_cas('model', paires)}, "
-        f"forfait_prete_model = {_cas('forfait_prete_model', paires)} "
+        "UPDATE runner_triggers SET "
+        "modele_avant = jsonb_build_object('model', model, "
+        "'forfait_prete_model', forfait_prete_model), "
+        f"model = {_cas('model', _REMPLACES)}, "
+        f"forfait_prete_model = {_cas('forfait_prete_model', _REMPLACES)} "
         f"WHERE (model IN ({de}) OR forfait_prete_model IN ({de})) "
-        f"AND {_pas_relance('runner_triggers', paires)}",
-        f"UPDATE runner_fleets SET model = {_cas('model', paires)} WHERE model IN ({de}) "
-        f"AND {_pas_relance('runner_fleets', paires)}",
+        f"AND {_pas_relance('runner_triggers', _cas('runner_triggers.model', _REMPLACES))}",
+        "UPDATE runner_fleets SET modele_avant = jsonb_build_object('model', model), "
+        f"model = {_cas('model', _REMPLACES)} WHERE model IN ({de}) "
+        f"AND {_pas_relance('runner_fleets', _cas('runner_fleets.model', _REMPLACES))}",
+    ]
+
+
+def _retour() -> list[str]:
+    """Rend `modele_avant` aux lignes qui portent encore ce que l'aller a écrit, et l'efface."""
+    avant, pret = "(modele_avant->>'model')", "(modele_avant->>'forfait_prete_model')"
+
+    def encore(table: str) -> str:
+        return ("modele_avant IS NOT NULL "
+                f"AND model IS NOT DISTINCT FROM {_cas(avant, _REMPLACES)} "
+                f"AND {_pas_relance(table, avant)}")
+
+    return [
+        f"UPDATE runner_triggers SET model = {avant}, forfait_prete_model = "
+        f"CASE WHEN forfait_prete_model = {_cas(pret, _REMPLACES)} THEN {pret} "
+        "ELSE forfait_prete_model END, modele_avant = NULL "
+        f"WHERE {encore('runner_triggers')}",
+        f"UPDATE runner_fleets SET model = {avant}, modele_avant = NULL "
+        f"WHERE {encore('runner_fleets')}",
     ]
 
 
 def upgrade() -> None:
     op.execute(_ATTENTE_MAX)
-    for ordre in ordres(_REMPLACES):
+    for ordre in _aller():
         op.execute(ordre)
 
 
 def downgrade() -> None:
     op.execute(_ATTENTE_MAX)
-    for ordre in ordres(_RETOUR):
+    for ordre in _retour():
         op.execute(ordre)

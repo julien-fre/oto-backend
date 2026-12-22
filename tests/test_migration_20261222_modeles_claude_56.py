@@ -1,7 +1,8 @@
 """Les révisions `20261222_1215_eteints_claude_56` puis `20261222_1220_modeles_claude_56`,
 jouées sur une vraie base : une 5.5 éteinte éteint aussi la 5.6 ; les agents et campagnes
 posés sur la 5 ou la 5.5 passent au modèle courant ; aucun agent arrêté par un modèle
-éteint ne repart ; les travaux ne bougent pas ; le retour arrière rend la 5.5.
+éteint ne repart ; les travaux ne bougent pas ; le retour arrière rend à chaque ligne
+réécrite le modèle qu'elle nommait, et ne touche à aucun choix fait à la main.
 """
 from __future__ import annotations
 
@@ -57,6 +58,10 @@ class Base:
     def modeles(self, tid):
         return self.c.execute("SELECT model, forfait_prete_model FROM runner_triggers "
                               "WHERE id = %s", (tid,)).fetchone()
+
+    def avant(self, table, i):
+        return self.c.execute(f"SELECT modele_avant FROM {table} WHERE id = %s",
+                              (i,)).fetchone()[0]
 
     def modele_flotte(self, fid):
         return self.c.execute("SELECT model FROM runner_fleets WHERE id = %s",
@@ -147,21 +152,86 @@ def test_un_agent_de_l_ancienne_5_eteinte_et_de_la_5_5_eteinte_suit(base):
     assert base.modeles(tid)[0] == O56 and O56 in base.eteints(org)
 
 
-def test_le_retour_arriere_rend_la_5_5_et_se_rejoue(base):
+@pytest.mark.parametrize("avant", [S5, S55, O5, O55, H45])
+def test_le_retour_arriere_rend_a_chaque_ligne_son_modele_et_se_rejoue(base, avant):
+    org = base.org()
+    seul, prete, flotte = (base.agent(org, avant), base.agent(org, avant, prete=avant),
+                           base.flotte(org, avant))
+    _monter()
+    assert base.avant("runner_triggers", prete) == {"model": avant,
+                                                    "forfait_prete_model": avant}
+    assert base.avant("runner_fleets", flotte) == {"model": avant}
+    apres = base.modeles(seul)[0]
+    _redescendre(_ETEINTS)
+    assert base.modeles(seul) == (avant, None) and base.modeles(prete) == (avant, avant)
+    assert base.modele_flotte(flotte) == avant
+    assert base.avant("runner_triggers", seul) is None
+    _redescendre()
+    _monter()
+    assert base.modeles(seul)[0] == base.modele_flotte(flotte) == apres
+    _redescendre(_ETEINTS)
+    assert base.modeles(seul)[0] == avant, "le second aller garde aussi le modèle d'avant"
+
+
+def test_un_choix_fait_a_la_main_ne_redescend_pas(base):
+    """Fait avant la révision, ou après, même quand il renomme le modèle déjà écrit."""
+    from oto_mcp import db
+    org = base.org()
+    avant, campagne = base.agent(org, S56), base.flotte(org, O56)
+    haiku = base.agent(org, H55)
+    apres, retour_55, autre, horaire = (base.agent(org, m) for m in (S5, S5, S5, S5))
+    _monter()
+    assert base.avant("runner_triggers", avant) is None
+    db.update_trigger(apres, org, {"model": S56}, par="proprio")
+    db.update_trigger(retour_55, org, {"model": S55}, par="proprio")
+    db.update_trigger(retour_55, org, {"model": S56}, par="proprio")
+    db.update_trigger(autre, org, {"model": "mistral-small-2603"}, par="proprio")
+    db.update_trigger(horaire, org, {"label": "renommé"}, par="proprio")
+    _redescendre(_ETEINTS)
+    assert base.modeles(avant)[0] == base.modeles(apres)[0] == S56
+    assert base.modeles(retour_55)[0] == S56
+    assert base.modeles(autre)[0] == "mistral-small-2603"
+    assert base.modeles(haiku)[0] == H55 and base.modele_flotte(campagne) == O56
+    assert base.modeles(horaire)[0] == S5, "une autre retouche n'est pas un choix de modèle"
+
+
+def test_un_code_d_avant_qui_a_change_le_modele_n_est_pas_defait(base):
+    """Le code d'avant n'efface pas `modele_avant` : la ligne ne porte plus ce que la
+    révision a écrit, elle ne bouge pas."""
+    tid = base.agent(base.org(), S5)
+    _monter()
+    base.c.execute("UPDATE runner_triggers SET model = %s WHERE id = %s", (S55, tid))
+    _redescendre(_ETEINTS)
+    assert base.modeles(tid)[0] == S55
+
+
+def test_le_retour_arriere_ne_relance_ni_ne_reprete_rien(base):
+    from oto_mcp.db import modeles_eteints
     org, eteinte = base.org(), base.org(O55)
-    de_5, de_55 = base.agent(org, S5), base.agent(org, O55, prete=O55)
-    haiku, campagne = base.agent(org, H45), base.flotte(org, S55)
-    arrete = base.agent(eteinte, O55)
+    arrete, suit = base.agent(org, O5), base.agent(eteinte, O55)
+    retire = base.agent(org, S5, prete=S5)
+    _monter()
+    modeles_eteints.poser(org, O56, allume=False)
+    base.c.execute("UPDATE runner_triggers SET forfait_prete_model = NULL WHERE id = %s",
+                   (retire,))
+    _redescendre(_ETEINTS)
+    assert base.modeles(arrete)[0] == O56, "éteinte depuis : la 5 le relancerait"
+    assert base.modeles(suit)[0] == O55, "éteint des deux côtés : il retrouve le sien"
+    assert base.modeles(retire) == (S5, None), "un prêt retiré reste retiré"
+    assert base.eteints(eteinte) == [O55, O56]
+
+
+def test_les_colonnes_du_modele_d_avant_naissent_et_partent(base):
+    def types():
+        return dict(base.c.execute(
+            "SELECT table_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND column_name = 'modele_avant'"
+        ).fetchall())
     _monter()
     _redescendre()
-    assert base.modeles(de_5)[0] == S55, "plusieurs ids vers un : la 5 revient en 5.5"
-    assert base.modeles(de_55) == (O55, O55)
-    assert base.modeles(haiku)[0] == H55
-    assert base.modele_flotte(campagne) == S55
-    assert base.modeles(arrete)[0] == O55 and O55 in base.eteints(eteinte)
-    _monter()
-    assert base.modeles(de_5)[0] == S56 and base.modeles(arrete)[0] == O56
-    assert base.eteints(eteinte) == [O55, O56]
+    assert types() == {}
+    _monter(_ETEINTS)
+    assert types() == {"runner_triggers": "jsonb", "runner_fleets": "jsonb"}
 
 
 def test_ce_que_la_revision_ecrit_le_catalogue_le_sert():
