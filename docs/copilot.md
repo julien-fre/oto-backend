@@ -132,14 +132,13 @@ envoyé, dans le préfixe en cache). Les définitions du socle faisaient l'essen
 qu'emporte une requête. Le point de cache des outils est sur le dernier outil non différé
 (le fournisseur refuse un point de cache sur un outil différé).
 
-**Une conversation posée sur la 5.5** garde son modèle, et son prix : partie de Sonnet 5.5,
-elle monte à Opus 5.6 (qui lit sa réflexion) ; déjà montée sur Opus 5.5, elle y reste
-(`palier.FORTS_D_AVANT`). ⚠️ Opus 5.6 exige 30 jours de conservation des données chez
+**Une conversation posée sur un modèle retiré** tourne sur son successeur
+(`runner_models.SUCCESSEURS`), qui lit la réflexion de l'ancien ; la base garde l'id. ⚠️ Opus 5.6 exige 30 jours de conservation des données chez
 Anthropic : sur la clé d'une org en « zero data retention », il répond 400.
 
-**Une conversation d'avant** (`model` NULL) garde le modèle (`claude-opus-5-5`) et la liste
-d'outils de son début, et ne change jamais de modèle : les changer sous elle invaliderait
-son cache et, sur ces modèles, sa réflexion antérieure.
+**Une conversation d'avant** (`model` NULL) tourne sur `claude-opus-5-6`
+(`palier.HERITE`) et garde la liste d'outils de son début : la changer sous elle invaliderait
+son cache et sa réflexion antérieure.
 
 **Une sortie coupée à `max_tokens` ne finit jamais en silence.** Le cas typique : un long
 texte réécrit en entier dans un appel. L'appel coupé ne s'exécute pas (son entrée est
@@ -376,8 +375,8 @@ refusé `insufficient_credits`.
 Avant d'ouvrir l'agent sur une instance :
 
 1. **les quatre lignes de CHAQUE modèle choisi** — `anthropic/messages:claude-sonnet-5-6`
-   (le défaut, `OTO_COPILOT_MODEL`), `…:claude-opus-5-6` (le fort), `…:claude-sonnet-5-5`
-   et `…:claude-opus-5-5` (les conversations d'avant) — (`input_tokens`,
+   (le défaut, `OTO_COPILOT_MODEL`), `…:claude-opus-5-6` (le fort et les
+   conversations sans modèle) — (`input_tokens`,
    `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`) posées au
    barème par le commerce (`PUT /api/service/credits/scales/{version}`) : sans elles,
    l'agent intégré refuse chaque appel sur une clé refacturée (`credits_unpriced`), **en
@@ -387,9 +386,8 @@ Avant d'ouvrir l'agent sur une instance :
    SELECT unit, budget, per_n FROM credit_scale_lines
    WHERE version = (SELECT max(version) FROM credit_scales)
      AND connector = 'anthropic'
-     AND function IN ('messages:claude-sonnet-5-6', 'messages:claude-opus-5-6',
-                      'messages:claude-sonnet-5-5', 'messages:claude-opus-5-5');
-   -- seize lignes
+     AND function IN ('messages:claude-sonnet-5-6', 'messages:claude-opus-5-6');
+   -- huit lignes
    ```
 
 2. **garder `OTO_CREDITS_MODE=report`** (le défaut) tant que le registre n'est pas

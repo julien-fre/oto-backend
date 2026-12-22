@@ -21,9 +21,9 @@ logger = logging.getLogger(__name__)
 
 URL = "https://api.anthropic.com/v1/messages"
 VERSION = "2023-06-01"
-#: The model of the first version, still the one of a conversation without a model
-#: (`palier.HERITE`); a new one is chosen by `palier`.
-MODELE = "claude-opus-5-5"
+#: The model of a conversation without a model (`palier.HERITE`), which began on an older
+#: Opus; a new conversation's is chosen by `palier`.
+MODELE = "claude-opus-5-6"
 EFFORT = "medium"
 #: Output bound of one call — also what a turn on a re-billed key reserves.
 MAX_TOKENS = 32_000

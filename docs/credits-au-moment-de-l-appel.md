@@ -109,9 +109,8 @@ REST seule) ; le stockage est `db/credits.py`, sur les tables de `db/schema/cred
 
   `<modèle>` est l'identifiant SANS date de version du catalogue des agents hébergés
   (`runner_models`) : aujourd'hui `claude-sonnet-5-6`, `claude-opus-5-6`,
-  `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-sonnet-5`,
-  `claude-opus-5`, `claude-haiku-4-5`, soit trente-deux lignes `anthropic`. Les ids d'avant
-  gardent les leurs une fois les agents passés au modèle courant : des travaux enfilés et des reprises de runs démarrés dessus tournent
+  `claude-haiku-5-5`, soit douze lignes `anthropic`, plus celles des modèles retirés
+  (`runner_models.SUCCESSEURS`), qui gardent les leurs : des travaux enfilés et des reprises de runs démarrés dessus tournent
   et se règlent encore sous elles. ⚠️ Claude Haiku 5.5 a DEUX tarifs selon la longueur du
   prompt (au-delà de 100 000 jetons, cache compris, tout le tour est 5 × plus cher) ; une
   ligne par unité n'en porte qu'un. Un identifiant daté (`…-20261001`) se lit sans sa date :

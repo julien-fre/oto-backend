@@ -98,20 +98,16 @@ def test_monter_est_sans_retour():
     assert not palier.monter(fil, "test") and fil["model"] == palier.FORT
 
 
-def test_une_conversation_de_la_5_5_monte_une_fois_au_plus(monkeypatch):
-    """Started on Sonnet 5.5, it moves up to the current stronger model; already up on Opus
-    5.5, it stays. An instance whose DEFAULT is Opus 5.5 still moves up."""
+def test_une_conversation_d_un_modele_retire_tourne_sur_son_successeur():
+    """What the base stores stays; what is called, and priced, is the current model."""
     fil = _fil(model="claude-sonnet-5-5")
-    assert palier.modele_du_fil(fil) == "claude-sonnet-5-5"
+    assert palier.modele_du_fil(fil) == "claude-sonnet-5-6"
+    assert palier.outils_a_la_demande(fil)
     assert palier.monter(fil, "test") and fil["model"] == palier.FORT
-    deja = _fil(model="claude-opus-5-5")
-    assert not palier.monter(deja, "test") and deja["model"] == "claude-opus-5-5"
-    monkeypatch.setenv("OTO_COPILOT_MODEL", "claude-opus-5-5")
-    assert palier.monter(deja, "test") and deja["model"] == palier.FORT
-
-
-def test_les_modeles_d_avant_gardent_leur_prix():
-    assert {"claude-sonnet-5-5", "claude-opus-5-5"} <= set(depense.PRIX_PAR_MTOK)
+    haut = _fil(model="claude-opus-5-5")
+    assert palier.modele_du_fil(haut) == palier.FORT
+    assert not palier.monter(haut, "test"), "already up"
+    assert {palier.modele_du_fil(f) for f in (fil, haut)} <= set(depense.PRIX_PAR_MTOK)
 
 
 def test_signes_du_travail_difficile():

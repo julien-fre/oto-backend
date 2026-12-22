@@ -17,7 +17,7 @@ def test_efforts_admis_par_famille_et_par_modele():
     assert rm.efforts_admis("claude-sonnet-5-6") == ("low", "medium", "high", "xhigh", "max")
     assert "none" in rm.efforts_admis("deepseek/deepseek-v4-pro")
     assert rm.efforts_admis("mistral-medium-2604") == ("none", "high")
-    assert rm.efforts_admis("claude-haiku-4-5") == ()          # refuse tout effort
+    assert rm.efforts_admis("claude-haiku-5-5") == rm.efforts_admis("claude-sonnet-5-6")
     assert rm.efforts_admis("mistral-large-2512") == ()         # aucun effort réglable
     assert rm.efforts_admis("sub:sonnet") == ()                 # abonnement : le CLI décide
     assert rm.efforts_admis("modele-inconnu") == ()
@@ -34,8 +34,7 @@ def test_sans_effort_declare_le_catalogue_reste():
 
 
 def test_un_effort_inadmissible_ne_part_pas():
-    # Haiku 4.5 refuse tout effort : il garde `none` du catalogue, jamais `high`.
-    assert rm.charge("claude-haiku-4-5", "high")["effort"] == "none"
+    assert rm.charge("mistral-medium-2604", "low")["effort"] == "high"  # celui du catalogue
     assert "effort" not in rm.charge("claude-sonnet-5-6", "none")      # none : pas chez Claude
 
 
@@ -76,7 +75,7 @@ def test_valider_effort_accepte(effort, model):
 
 @pytest.mark.parametrize("effort,model,motif", [
     ("none", "claude-sonnet-5-6", "low, medium"),
-    ("high", "claude-haiku-4-5", "n'accepte pas"),
+    ("high", "mistral-large-2512", "n'accepte pas"),
     ("beaucoup", None, "non admis"),
 ])
 def test_valider_effort_refuse_en_nommant(effort, model, motif):
