@@ -486,14 +486,26 @@ def _first_upstream_message(exc) -> str:
 _CORPS_4XX_MAX = 500
 
 
+def _est_unipile(e) -> bool:
+    """True if `e` ITSELF is oto-core's `UnipileError` or one of its subclasses. By class
+    name, as `_is_upstream_managed_error`: the taxonomy does not import oto-core."""
+    return any(t.__name__ == "UnipileError" for t in type(e).__mro__)
+
+
 def _corps_du_refus(exc, raw: str) -> str:
-    """The upstream's error BODY on a 400/422, when the exception keeps it (`body`, as the
-    Unipile client does) and it says more than the message: a validation error names the
-    field it refuses there (`errors`, `invalid_params`…), which the message often drops.
-    Scrubbed and bounded; "" when absent or already said."""
+    """UNIPILE's error BODY on a 400/422 (`body` of its exception), when it says more than
+    the message: a validation error names the field it refuses there (`errors`,
+    `invalid_params`…), which the message often drops. Scrubbed and bounded; "" when absent
+    or already said.
+
+    Unipile only: another connector's body has not been read for what it may carry (a
+    record, a personal datum, an internal id), so it is not echoed here. Judged on the
+    exception that carries the status, not on any other one of the chain."""
     for e in _chain(exc):
         if _upstream_status(e) is None:
             continue
+        if not _est_unipile(e):
+            return ""
         corps = getattr(e, "body", None)
         if not corps:
             return ""

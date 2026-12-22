@@ -5,7 +5,9 @@ Recruiter d'un profil, solde InMail par produit, boîtes de messagerie).
 Aucun compte Recruiter n'est disponible pour un essai réel : la forme de chaque requête est
 tenue côté oto-core par ses tests de contrat contre la référence v2 d'Unipile. Ce fichier
 tient la SURFACE — quelle op appelle quelle méthode du client, avec quoi —, les refus avant
-tout appel, et l'aperçu (`dry_run`) de ce qui coûte ou met fin à quelque chose.
+tout appel, et l'aperçu (`dry_run`) de ce qui coûte ou met fin à quelque chose. L'envoi d'un
+InMail et la publication d'une offre sont fermés (`ENVOI_REEL_FERME`) : la fixture
+`envoi_reel_ouvert` les ouvre, pour tenir le chemin réel prêt sans le servir.
 """
 import asyncio
 from unittest.mock import MagicMock
@@ -40,6 +42,12 @@ def client(monkeypatch):
     monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "sub-1")
     monkeypatch.setattr(U, "_rate_limit_guard", lambda sub: None)
     return inst
+
+
+@pytest.fixture
+def envoi_reel_ouvert(monkeypatch):
+    """Ce que fera l'ouverture après l'essai réel : vider l'ensemble, rien d'autre."""
+    monkeypatch.setattr(R, "ENVOI_REEL_FERME", frozenset())
 
 
 # --- lecteur -------------------------------------------------------------------
@@ -116,6 +124,51 @@ def test_fields_projette_une_liste_en_gardant_les_ids(client):
     assert out["items"] == [{"id": "1", "candidate_id": "c1", "member_id": "m1", "name": "N"}]
 
 
+def _429(retry_after=120):
+    from oto.tools.unipile.client import UnipileRateLimited
+    return UnipileRateLimited("Unipile 429", retry_after=retry_after)
+
+
+@pytest.fixture
+def pause(request, monkeypatch):
+    """La vraie garde de cadence (la fixture `client` la neutralise), sans pause en cours."""
+    from oto_mcp.tools import unipile as U
+    vraie = U._rate_limit_guard
+    client = request.getfixturevalue("client")
+    monkeypatch.setattr(U, "_rate_limit_guard", vraie)
+    monkeypatch.setattr(U, "_RATE_LIMIT_UNTIL", {})
+    return client
+
+
+@pytest.mark.parametrize("op,kwargs,method,args", LECTURES)
+def test_un_429_met_les_lectures_recruiter_en_pause(pause, op, kwargs, method, args):
+    lit = _tool("linkedin_unipile_recruiter")
+    getattr(pause, method).side_effect = _429()
+    for _ in range(2):
+        with pytest.raises(McpError) as e:
+            lit(op=op, **kwargs)
+        assert e.value.error.data["code"] == "unipile_rate_limited"
+    assert getattr(pause, method).call_count == 1, "la seconde lecture n'est pas partie"
+
+
+def test_une_lecture_recruiter_respecte_la_pause_d_une_autre_lecture(pause):
+    pause.search.side_effect = _429()
+    with pytest.raises(McpError):
+        _tool("linkedin_unipile_search")(keywords="data")
+    with pytest.raises(McpError) as e:
+        _tool("linkedin_unipile_recruiter")(op="projects")
+    assert e.value.error.data["code"] == "unipile_rate_limited"
+    assert not pause.list_hiring_projects.called
+
+
+def test_le_cv_n_appelle_rien_donc_ignore_la_pause(pause):
+    from oto_mcp.tools import unipile as U
+    U._note_rate_limited("sub-1", _429())
+    pause.talent_pool_resume_url.return_value = "https://dsn.example/v2/acc/resume"
+    out = _tool("linkedin_unipile_recruiter")(op="cv", project_id="p1", applicant_id="AEM1")
+    assert out["source"]["url"] == "https://dsn.example/v2/acc/resume"
+
+
 # --- acteur --------------------------------------------------------------------
 
 ACTES = [
@@ -152,7 +205,8 @@ CONFIRMES = [
 
 
 @pytest.mark.parametrize("op,kwargs,method,args", ACTES + CONFIRMES)
-def test_chaque_acte_appelle_sa_methode(client, op, kwargs, method, args, monkeypatch):
+def test_chaque_acte_appelle_sa_methode(client, envoi_reel_ouvert, op, kwargs, method, args,
+                                        monkeypatch):
     from oto_mcp.tools import unipile as U
     monkeypatch.setattr(U, "_within_limits", lambda c, quota, fn: fn())
     confirme = {"dry_run": False} if op in R.A_CONFIRMER else {}
@@ -209,9 +263,8 @@ def test_par_defaut_rien_ne_part(monkeypatch, op, kwargs, method, args):
     ("update_job", {"hiring_project_id": "p1", "fields": {"a": 1}}, "job_id"),
 ])
 def test_un_acte_incomplet_est_refuse_avant_le_client(client, op, kwargs, manque):
-    confirme = {"dry_run": False} if op in R.A_CONFIRMER else {}
     with pytest.raises(McpError, match=manque):
-        _tool("linkedin_unipile_act")(op=op, **confirme, **kwargs)
+        _tool("linkedin_unipile_act")(op=op, **kwargs)
     assert client.appels == 0
 
 
@@ -227,7 +280,47 @@ def test_dry_run_sur_un_acte_sans_apercu_est_refuse(client):
     assert not client.send_message.called
 
 
-def test_l_inmail_compte_dans_la_limite_de_messages(client, monkeypatch):
+FERMES = [c for c in CONFIRMES if c[0] in ("send_inmail", "publish_job")]
+
+
+def test_l_inmail_et_la_publication_sont_fermes():
+    """Ouvrir l'une des deux est un acte : après un essai sur un vrai siège."""
+    assert R.ENVOI_REEL_FERME == {"send_inmail", "publish_job"} <= R.A_CONFIRMER
+
+
+@pytest.mark.parametrize("op,kwargs,method,args", FERMES)
+def test_l_envoi_reel_ferme_est_refuse_avant_tout_appel(client, monkeypatch, op, kwargs, method,
+                                                        args):
+    from oto_mcp.tools import unipile as U
+    monkeypatch.setattr(U, "_within_limits", lambda *a: pytest.fail("compté"))
+    with pytest.raises(McpError) as e:
+        _tool("linkedin_unipile_act")(op=op, dry_run=False, **kwargs)
+    message = e.value.error.message
+    assert "not open for real yet" in message and "preview works" in message
+    assert client.appels == 0 and not getattr(client, method).called
+
+
+@pytest.mark.parametrize("op", ["send_inmail", "publish_job"])
+def test_le_refus_ne_depend_pas_des_arguments(client, op):
+    """Sinon l'agent complète son appel pour se voir refuser ensuite."""
+    with pytest.raises(McpError, match="not open for real yet"):
+        _tool("linkedin_unipile_act")(op=op, dry_run=False)
+    assert client.appels == 0
+
+
+@pytest.mark.parametrize("dry_run", [None, True])
+@pytest.mark.parametrize("op,kwargs,method,args", CONFIRMES)
+def test_l_apercu_dit_si_l_envoi_reel_est_ouvert(monkeypatch, op, kwargs, method, args, dry_run):
+    from oto_mcp.tools import unipile as U
+    reel = _Transport()
+    monkeypatch.setattr(U, "unipile_client", lambda *a, **k: reel)
+    out = _tool("linkedin_unipile_act")(op=op, dry_run=dry_run, **kwargs)
+    assert out["would_send"] and reel.envoye == []
+    assert ("dry_run=False" in out["next_step"]) is (op not in R.ENVOI_REEL_FERME)
+    assert ("not open yet" in out["next_step"]) is (op in R.ENVOI_REEL_FERME)
+
+
+def test_l_inmail_compte_dans_la_limite_de_messages(client, envoi_reel_ouvert, monkeypatch):
     from oto_mcp.tools import unipile as U
     vu = []
     monkeypatch.setattr(U, "_within_limits", lambda c, quota, fn: (vu.append(quota), fn())[1])
@@ -237,7 +330,8 @@ def test_l_inmail_compte_dans_la_limite_de_messages(client, monkeypatch):
     assert vu == ["message"] and client.send_recruiter_inmail.called
 
 
-def test_une_limite_atteinte_refuse_l_inmail_avant_l_envoi(client, monkeypatch):
+def test_une_limite_atteinte_refuse_l_inmail_avant_l_envoi(client, envoi_reel_ouvert,
+                                                           monkeypatch):
     from oto_mcp.tools import unipile as U
 
     def plein(c, quota, fn):
@@ -407,10 +501,14 @@ def test_advanced_keywords_est_refuse_en_recruiter(client):
 
 # --- le corps d'un refus d'Unipile arrive jusqu'à l'agent -------------------------------------
 
+class UnipileError(RuntimeError):
+    """Réplique du type d'oto-core, que la taxonomie reconnaît par son nom de classe."""
+
+
 def test_le_corps_d_un_400_est_rendu_borne():
     from oto_mcp.error_taxonomy import classify
 
-    class Refus400(Exception):
+    class Refus400(UnipileError):
         status_code = 400
         body = {"status": 400, "type": "errors/invalid_parameters", "title": "Invalid parameters",
                 "detail": "Invalid body", "errors": [{"path": "job_title.0.name",
@@ -425,8 +523,33 @@ def test_le_corps_d_un_400_est_rendu_borne():
 def test_un_corps_deja_dit_n_est_pas_repete():
     from oto_mcp.error_taxonomy import classify
 
-    class Refus422(Exception):
+    class Refus422(UnipileError):
         status_code = 422
         body = "Invalid body"
 
     assert "upstream body" not in classify(Refus422("Unipile 422: Invalid body")).message
+
+
+@pytest.mark.parametrize("statut", [400, 422])
+def test_le_corps_d_un_autre_connecteur_n_est_pas_rendu(statut):
+    """Même corps, même statut : rendu pour Unipile, jamais pour un autre — y compris quand
+    une erreur Unipile traîne ailleurs dans la chaîne."""
+    from oto_mcp.error_taxonomy import classify
+
+    corps = {"errors": [{"path": "champ_du_corps", "message": "Required"}]}
+
+    def refus(type_):
+        e = type_(f"{statut}: Invalid body")
+        e.status_code, e.body = statut, corps
+        return e
+
+    class AutreConnecteur(Exception):
+        pass
+
+    assert "champ_du_corps" in classify(refus(UnipileError)).message
+    autre = refus(AutreConnecteur)
+    info = classify(autre)
+    assert info.code == "upstream_4xx" and "Invalid body" in info.message
+    assert "champ_du_corps" not in info.message and "upstream body" not in info.message
+    autre.__cause__ = refus(UnipileError)
+    assert "champ_du_corps" not in classify(autre).message

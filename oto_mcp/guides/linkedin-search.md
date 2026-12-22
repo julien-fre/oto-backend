@@ -106,8 +106,9 @@ location=["Paris"], recruiter_filters={"job_title": [{"name": "Data engineer", "
 "OPEN_TO_WORK"}]})`. Ensuite : pipeline d'un projet
 (`linkedin_unipile_act(op="update_member", api="recruiter", …)`, `stage` = un id lu par
 `linkedin_unipile_recruiter(op="project")`) et InMail (`linkedin_unipile_act(op="send_inmail")`,
-`recipient_id` = l'`id` d'un résultat de recherche Recruiter, tel quel ; aperçu par défaut). Le
-palier classic n'a pas ce filtre.
+`recipient_id` = l'`id` d'un résultat de recherche Recruiter, tel quel) — **aperçu seul pour
+l'instant** : l'envoi réel (`dry_run=False`) est refusé, comme la publication d'une offre. Le palier
+classic n'a pas ce filtre.
 
 ## Paginer, quand c'est possible
 

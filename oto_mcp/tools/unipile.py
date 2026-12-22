@@ -2145,7 +2145,8 @@ def register(mcp: FastMCP) -> None:
 
         `op` — LinkedIn Recruiter seat (`unipile_connect_start(premium="recruiter")`;
         reads are `linkedin_unipile_recruiter`):
-        - **"send_inmail"** ⚠️ spends an InMail credit and reaches the member:
+        - **"send_inmail"** ⚠️ PREVIEW ONLY for now (`dry_run=False` is refused: never
+          tried on a real seat). Will spend an InMail credit and reach the member:
           `recipient_id` (the `id` of a Recruiter search result, passed unchanged —
           the reference calls it "the ID of the user" and documents no format),
           `text`, `inbox` (the Recruiter inbox id, `linkedin_unipile(op="inboxes")`),
@@ -2154,16 +2155,17 @@ def register(mcp: FastMCP) -> None:
           `send_as` INMAIL|EMAIL (+ `email`), `channel_type`, `follow_up {subject, text,
           scheduled_for}`. There is no project field: the thread is not tied to a
           project. Counted in the owner's daily message limit (op="limits" of
-          `linkedin_unipile_account`), like a message. Previewed unless `dry_run=False`.
+          `linkedin_unipile_account`), like a message, once open.
         - **"create_project"** (`fields`: `name`, `visibility` required) /
           **"update_project"** (`hiring_project_id`, `fields`).
         - Saving a member in a project's pipeline = op="update_member" (above).
         - **"create_job"**: `fields` of the posting; with `hiring_project_id` in that
           project, without it in a NEW project (`fields.project_name` required).
           **"update_job"**: `hiring_project_id`, `job_id`, `fields`.
-        - **"publish_job"** ⚠️ may spend money: `hiring_project_id`, `job_id`,
-          `publish_mode` FREE | PROMOTED (+ `budget`). **"disable_job"** ⚠️ closes the posting
-          (`hiring_project_id`, `job_id`): it stops taking applications. Both are previewed unless `dry_run=False`.
+        - **"publish_job"** ⚠️ PREVIEW ONLY for now, like "send_inmail" (will be able to
+          spend money): `hiring_project_id`, `job_id`, `publish_mode` FREE | PROMOTED
+          (+ `budget`). **"disable_job"** ⚠️ closes the posting (`hiring_project_id`,
+          `job_id`): it stops taking applications. Previewed unless `dry_run=False`.
         - **"request_company_email_check"** (`company_id`, `email`) then
           **"set_company_email_code"** (+ `code`, `challenge_id` from the first answer):
           the company email check LinkedIn may ask before publishing. Sent at once, no
@@ -2218,7 +2220,8 @@ def register(mcp: FastMCP) -> None:
             email / code / challenge_id: request_company_email_check / set_company_email_code.
             dry_run: send_inmail / publish_job / disable_job / revoke_* only —
                 omitted or True returns the exact request without sending it; False
-                does it. Refused on any other op (they have no preview).
+                does it, except send_inmail / publish_job (refused for now).
+                Refused on any other op (they have no preview).
         """
         # Every refusal below comes BEFORE the client is built: an incomplete act never
         # reaches LinkedIn.
@@ -2810,7 +2813,8 @@ def register(mcp: FastMCP) -> None:
                  location=location, job_poster=job_poster, contract=contract,
                  workplace_type=workplace_type, cursor=cursor, limit=limit)
         try:
-            res = unipile_recruiter.lire(unipile_client, op, a)
+            res = unipile_recruiter.lire(
+                unipile_client, op, a, garde=lambda c, fn: _scrape(_actor_key(), fn, c))
         except unipile_recruiter.Refus as e:
             raise _bad(str(e)) from None
         try:

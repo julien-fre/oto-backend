@@ -362,8 +362,19 @@ sessions (`tools/unipile_recruiter.py`). La recherche « Open to Work » reste
 - **Aperçu par défaut de ce qui coûte ou met fin à quelque chose** (`A_CONFIRMER` : InMail,
   publication, fermeture d'offre, sessions) : la requête est construite par le client
   d'oto-core sur une copie dont le transport enregistre au lieu d'envoyer — l'aperçu est
-  exactement ce que `dry_run=False` envoie. `dry_run` est refusé sur les autres ops : un
-  `dry_run=True` sur un envoi ordinaire aurait envoyé en croyant simuler.
+  exactement ce que `dry_run=False` envoie (ou enverra, point suivant).
+  `dry_run` est refusé sur les autres ops : un `dry_run=True` sur un envoi ordinaire aurait
+  envoyé en croyant simuler.
+- **L'envoi d'un InMail et la publication d'une offre ne sont pas ouverts** : tant qu'aucun
+  essai sur un vrai siège n'a eu lieu, `dry_run=False` y est refusé avant tout appel, quels que
+  soient les arguments ; l'aperçu reste servi et le dit. Après l'essai, ouvrir une op = la retirer
+  de `ENVOI_REEL_FERME` (`tools/unipile_recruiter.py`), et retirer « PREVIEW ONLY » de sa
+  description. Aucune autre op ne fait ces deux gestes : `create_job` crée un
+  brouillon, `update_job` change les champs d'une offre, `send` ouvre un fil dans la boîte
+  classique, sans options Recruiter. ⚠️ `send` avec `chat_id` répond en revanche dans tout fil
+  déjà ouvert, Recruiter compris : ce n'est pas un nouvel InMail, et ce n'est pas fermé.
+- **Une lecture Recruiter respecte la pause après un 429** (`_scrape`, comme la recherche et les
+  profils) ; `op="cv"`, qui n'appelle rien, reste servi pendant la pause.
 - **L'InMail compte dans la limite de messages** du propriétaire (`unipile_limites.MESSAGE`),
   comme un message ; l'aperçu ne la consomme pas.
 - **Aucun id deviné** : une étape de pipeline et un canal du vivier sont des ids lus sur le
@@ -388,8 +399,9 @@ sessions (`tools/unipile_recruiter.py`). La recherche « Open to Work » reste
 - **`fields` garde de quoi agir** : un élément du pipeline (`{object, profile}`) et un candidat
   portent leurs ids sous `profile` — la projection garde `id`, `candidate_id`, `member_id`,
   `public_identifier`, en tête et sous `profile`, quoi qu'on nomme.
-- **Le corps d'un refus 400/422 arrive à l'agent** (`error_taxonomy._corps_du_refus`, borné,
-  nettoyé) : un champ refusé par la validation d'Unipile y est nommé.
+- **Le corps d'un refus 400/422 d'Unipile arrive à l'agent** (`error_taxonomy._corps_du_refus`,
+  borné, nettoyé) : un champ refusé par sa validation y est nommé. Unipile seul : cette
+  voie ne rend pas le corps d'un autre connecteur.
 
 ## « Mon LinkedIn est-il connecté ? » → `linkedin_unipile_account(op="status")`
 

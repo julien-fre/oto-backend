@@ -14,6 +14,9 @@ credit and reaches a member, a published posting may be paid (PROMOTED), a close
 stops taking applicants, a sign-out ends sessions. Those ops take `dry_run`, true by default:
 the call is built by the client itself — every check of oto-core runs — and captured instead
 of sent, so the preview is exactly what `dry_run=False` sends.
+
+**Two of them only preview for now** (`ENVOI_REEL_FERME`): sending an InMail and publishing a
+posting are refused with `dry_run=False` until they have been tried on a real Recruiter seat.
 """
 from __future__ import annotations
 
@@ -40,6 +43,14 @@ SOUS_LIMITE_MESSAGE = frozenset({"send_inmail"})
 
 A_CONFIRMER = frozenset({"send_inmail", "publish_job", "disable_job", "revoke_recruiter_session",
                          "revoke_other_recruiter_sessions"})
+
+#: Never done for real yet: `dry_run=False` is refused, the preview stays open. No Recruiter
+#: seat has run them, and a wrong request spends a credit or money, or reaches a member. To
+#: open one after a successful trial on a real seat: remove it from this set, nothing else.
+ENVOI_REEL_FERME = frozenset({"send_inmail", "publish_job"})
+
+#: The reads that call nothing upstream: a rate-limit pause does not concern them.
+SANS_APPEL = frozenset({"cv"})
 
 
 # The Recruiter search fields that SAVE on the account (a saved search, a custom filter): a
@@ -73,10 +84,17 @@ def _only(a: dict, op: str, allowed: tuple[str, ...]) -> None:
         raise Refus(f"op='{op}' does not take {', '.join(extra)}")
 
 
-def lire(fabrique: Callable[[], Any], op: str, a: dict) -> Any:
+def lire(fabrique: Callable[[], Any], op: str, a: dict,
+         garde: Optional[Callable[[Any, Callable[[], Any]], Any]] = None) -> Any:
     """One read. `a` = the tool's arguments other than `op` (None = not given); `fabrique`
-    builds the client once the op's arguments are checked."""
-    return _lecture(op, a)(fabrique())
+    builds the client once the op's arguments are checked. `garde(client, fn)` wraps the
+    upstream call (the rate-limit pause of the account's reads), never a read of
+    `SANS_APPEL`."""
+    appel = _lecture(op, a)
+    client = fabrique()
+    if garde is not None and op not in SANS_APPEL:
+        return garde(client, lambda: appel(client))
+    return appel(client)
 
 
 def _lecture(op: str, a: dict) -> Callable[[Any], Any]:
@@ -225,8 +243,10 @@ def apercu(client, appel: Callable[[Any], Any], op: str) -> dict:
 
     double._request = _enregistre
     appel(double)
+    suite = (f"the real call of op='{op}' is not open yet, only this preview is"
+             if op in ENVOI_REEL_FERME else "call again with dry_run=False to do it")
     return {"dry_run": True, "op": op, "would_send": vu,
-            "next_step": "nothing was sent: call again with dry_run=False to do it"}
+            "next_step": f"nothing was sent: {suite}"}
 
 
 def agir(fabrique: Callable[[], Any], op: str, a: dict, dry_run: Optional[bool],
@@ -234,11 +254,17 @@ def agir(fabrique: Callable[[], Any], op: str, a: dict, dry_run: Optional[bool],
     """One Recruiter act. Its arguments are checked BEFORE `fabrique` builds the client.
 
     `dry_run`: None = preview for the ops of `A_CONFIRMER`, act for the others; True =
-    preview (only those ops have one: refused elsewhere); False = act. `garde(client, fn)`
+    preview (only those ops have one: refused elsewhere); False = act, refused for the ops
+    of `ENVOI_REEL_FERME` whatever their arguments. `garde(client, fn)`
     wraps the REAL call (the owner's sending limits on an InMail), never the preview."""
     if dry_run is not None and op not in A_CONFIRMER:
         raise Refus(f"`dry_run` applies to {', '.join(sorted(A_CONFIRMER))} — op='{op}' "
                     "has no preview")
+    if dry_run is False and op in ENVOI_REEL_FERME:
+        raise Refus(f"op='{op}' is not open for real yet: it has never been tried on a real "
+                    "Recruiter seat. Nothing was sent, and retrying with dry_run=False will "
+                    "be refused again. Its preview works: call it without `dry_run` to get "
+                    "the exact request it would send")
     appel = _appel(op, a)
     client = fabrique()
     if dry_run is not False and op in A_CONFIRMER:

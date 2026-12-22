@@ -288,8 +288,12 @@ def _id(cas):
 
 
 @pytest.mark.parametrize("outil,args,attendues", APPELS, ids=[_id(c) for c in APPELS])
-def test_chaque_op_des_outils_envoie_une_requete_de_la_reference(envoye, outil, args,
-                                                                attendues):
+def test_chaque_op_des_outils_envoie_une_requete_de_la_reference(envoye, monkeypatch, outil,
+                                                                args, attendues):
+    # L'InMail et la publication sont fermés tant qu'aucun vrai siège ne les a essayés : ouverts
+    # ici seulement, pour que leur requête réelle reste tenue contre la référence.
+    from oto_mcp.tools import unipile_recruiter as R
+    monkeypatch.setattr(R, "ENVOI_REEL_FERME", frozenset())
     _tool(outil).fn(**args)
     assert len(envoye) == len(attendues), [e["url"] for e in envoye]
     for op, envoi in zip(attendues, envoye):
@@ -331,6 +335,15 @@ def test_l_apercu_montre_une_requete_de_la_reference(envoye, args, op):
     assert out["dry_run"] is True and envoye == []
     (vu,) = out["would_send"]
     _valide(op, vu["method"], vu["path"], vu.get("query"), vu.get("body"))
+
+
+@pytest.mark.parametrize("args", [a for _, a, _ in APPELS
+                                  if a.get("op") in ("send_inmail", "publish_job")])
+def test_l_envoi_reel_ferme_ne_touche_pas_le_transport(envoye, args):
+    from oto_mcp.mcp_errors import McpError
+    with pytest.raises(McpError, match="not open for real yet"):
+        _tool("linkedin_unipile_act").fn(**args)
+    assert envoye == []
 
 
 # --- les ids d'un élément survivent à `fields` -------------------------------------------
