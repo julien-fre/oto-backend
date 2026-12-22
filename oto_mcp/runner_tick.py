@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import logging
 import os
 from typing import Optional
@@ -22,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
-from . import db, org_suspension, procedure_retiree, runner_models
+from . import db, interrupteurs, org_suspension, procedure_retiree, runner_models
 from .capabilities import (_abonnement, _declencheur_recette, _instruction, _limites_du_run,
                            _modele, _projet_de_l_agent)
 from .journal_erreurs import type_de
@@ -56,13 +57,115 @@ def validate_cron(expr: str, tz: str) -> None:
             f"d'écart pour un plancher de {MIN_SPACING_S}s — un run n'est pas un ping")
 
 
-def next_due(expr: str, tz: str,
-             apres: datetime.datetime | None = None) -> datetime.datetime:
-    """La prochaine échéance APRÈS `apres` (défaut : maintenant), évaluée dans le
-    fuseau du déclencheur, rendue tz-aware."""
+# ── DÉCALAGE D'ÉCHÉANCE (22/12/2026) ─────────────────────────────────────────────
+# 141 agents programmés allumés tombaient à la minute 0 : 19 % des travaux LLM dus à
+# :00, 30 % à :00/:30. Deux travaux servis par le même abonnement la même minute
+# attendent l'un derrière l'autre (p50 69-232 s, contre 14 s seul). Chaque agent
+# reçoit donc un décalage STABLE de 0 à 4 min, tiré de son id (jamais du hasard : il ne
+# bouge pas d'un tick à l'autre), ajouté à l'échéance quand elle se CALCULE.
+# - Jamais avant l'heure : le décalage est ≥ 0.
+# - Jamais dans la période suivante : il reste sous `DECALAGE_PART_MAX` de l'écart entre
+#   cette occurrence et la suivante (un */5 décale de 60 s au plus).
+# - `exact` sur l'agent le retire (un run qui doit partir à la minute pile).
+# - Derrière `OTO_TRIGGER_JITTER` (fermé par défaut). Ouvert ou fermé, il ne mord qu'au
+#   prochain calcul d'échéance : aucune ligne à réécrire, retour arrière = le refermer.
+# ⚠️ Calculs en UTC : avec le même ZoneInfo des deux côtés, Python additionne et
+# soustrait en heure MURALE, et l'heure d'hiver décalerait une occurrence d'une heure.
+DECALAGE_MAX_S = 240
+DECALAGE_PART_MAX = 0.2
+_UTC = datetime.timezone.utc
+
+
+def decalage_actif() -> bool:
+    """Le décalage d'échéance est-il ouvert sur cette instance ? ⚠️ La prod et la
+    préprod partagent la base et se disputent l'échéance (`consume_due`) : l'ouvrir sur
+    l'une sans l'autre ferait dépendre le décalage de celui qui gagne."""
+    return interrupteurs.oui_non("OTO_TRIGGER_JITTER", os.environ.get("OTO_TRIGGER_JITTER"))
+
+
+def _part_du_declencheur(trigger_id: int) -> float:
+    """La part [0, 1[ propre à un déclencheur — stable : un haché de son id."""
+    h = hashlib.sha256(f"oto-trigger-jitter:{int(trigger_id)}".encode()).digest()
+    return int.from_bytes(h[:8], "big") / 2 ** 64
+
+
+def decalage_s(trigger_id: Optional[int], expr: str, tz: str,
+               nominale: datetime.datetime, exact: bool = False) -> int:
+    """Le décalage, en secondes, de l'occurrence `nominale` du déclencheur : 0 sans id,
+    agent `exact`, ou interrupteur fermé. Sinon sa part × min(240 s, 20 % de l'écart
+    jusqu'à l'occurrence suivante) — à l'échelle, jamais écrêté : un */5 ne s'empile pas
+    à +60 s."""
+    if trigger_id is None or exact:
+        return 0
+    try:
+        if not decalage_actif():
+            return 0
+    except interrupteurs.InterrupteurIllisible as e:
+        # ⚠️ Une valeur mal écrite FERME le décalage, sans lever : levé ici, chaque
+        # échéance du tick deviendrait « cron inévaluable » et AUCUN agent ne
+        # partirait plus. L'erreur est dite à chaque calcul, jusqu'à correction.
+        log.error("décalage d'échéance fermé : OTO_TRIGGER_JITTER illisible (%s) — "
+                  "valeurs admises : 1/0, true/false, yes/no, on/off", type_de(e))
+        return 0
     zone = ZoneInfo(tz)
-    base = (apres or datetime.datetime.now(datetime.timezone.utc)).astimezone(zone)
-    return croniter(expr, base).get_next(datetime.datetime)
+    suivante = croniter(expr, nominale.astimezone(zone)).get_next(datetime.datetime)
+    ecart = (suivante.astimezone(_UTC) - nominale.astimezone(_UTC)).total_seconds()
+    plafond = min(float(DECALAGE_MAX_S), DECALAGE_PART_MAX * max(ecart, 0.0))
+    return int(_part_du_declencheur(trigger_id) * plafond)
+
+
+def next_due(expr: str, tz: str,
+             apres: datetime.datetime | None = None, *,
+             trigger_id: Optional[int] = None,
+             exact: bool = False) -> datetime.datetime:
+    """La prochaine échéance APRÈS `apres` (défaut : maintenant), évaluée dans le
+    fuseau du déclencheur, rendue tz-aware — décalée de `decalage_s` quand l'id du
+    déclencheur est connu. L'occurrence décalée garde sa place : on cherche la
+    prochaine occurrence NOMINALE après `apres`, puis on la décale."""
+    zone = ZoneInfo(tz)
+    base = (apres or datetime.datetime.now(_UTC)).astimezone(zone)
+    nominale = croniter(expr, base).get_next(datetime.datetime)
+    d = decalage_s(trigger_id, expr, tz, nominale, exact)
+    if not d:
+        return nominale
+    return (nominale.astimezone(_UTC) + datetime.timedelta(seconds=d)).astimezone(zone)
+
+
+def echeance_nominale(expr: Optional[str], tz: Optional[str], echeance):
+    """L'occurrence NOMINALE (l'heure du cron) d'une échéance stockée, décalée ou non :
+    la dernière occurrence du cron à ou avant elle. Le décalage reste sous l'écart entre
+    deux occurrences, donc c'est bien la sienne — même si l'interrupteur ou `exact` ont
+    changé depuis qu'elle a été écrite. Illisible : l'échéance telle quelle."""
+    if not expr or echeance is None:
+        return echeance
+    try:
+        zone = ZoneInfo(tz or "UTC")
+        e = echeance if isinstance(echeance, datetime.datetime) else \
+            datetime.datetime.fromisoformat(str(echeance))
+        if e.tzinfo is None:
+            e = e.replace(tzinfo=_UTC)
+        base = (e.astimezone(_UTC) + datetime.timedelta(seconds=1)).astimezone(zone)
+        return croniter(expr, base).get_prev(datetime.datetime)
+    except Exception:  # noqa: SILENT — une lecture d'affichage, jamais un refus
+        return echeance
+
+
+def decalage_servi(t: dict) -> Optional[int]:
+    """Le décalage de l'échéance STOCKÉE de `t`, en secondes (servi par `get`/`list` :
+    `jitter_s`). None pour un webhook ou un agent sans échéance."""
+    if (t.get("kind") or "schedule") != "schedule" or not t.get("next_due") \
+            or not t.get("cron"):
+        return None
+    e = t["next_due"]
+    nominale = echeance_nominale(t["cron"], t.get("tz"), e)
+    try:
+        if not isinstance(e, datetime.datetime):
+            e = datetime.datetime.fromisoformat(str(e))
+        if e.tzinfo is None:
+            e = e.replace(tzinfo=_UTC)
+        return max(0, int((e.astimezone(_UTC) - nominale.astimezone(_UTC)).total_seconds()))
+    except Exception:  # noqa: SILENT — une lecture d'affichage, jamais un refus
+        return None
 
 
 def _occurrence_sautee(t: dict, issue: str = db.REFUSE_SUSPENDED,
@@ -206,7 +309,8 @@ def _tick() -> int:
     enfiles = 0
     for t in db.due_triggers():
         try:
-            prochaine = next_due(t["cron"], t["tz"])
+            prochaine = next_due(t["cron"], t["tz"], trigger_id=t["id"],
+                                 exact=bool(t.get("exact")))
         except Exception as e:  # noqa: BLE001 — un cron devenu invalide (édité à la
             # main ?) ne doit pas bloquer les AUTRES déclencheurs du tour
             log.warning("déclencheur %s : cron inévaluable (%s)", t["id"], type_de(e))
@@ -273,7 +377,11 @@ def _tick() -> int:
         if exige is not None:
             _occurrence_sautee(t, db.REFUSE_REQUIRES, exige=exige)
             continue
-        payload = charge_du_declencheur(t, t["next_due"], relais=cibles_du_relais(t))
+        # L'occurrence se date à son heure NOMINALE (09:00), pas à l'instant décalé
+        # (09:03) où l'horloge l'a enfilée : c'est 09:00 que l'agent représente.
+        payload = charge_du_declencheur(
+            t, echeance_nominale(t["cron"], t["tz"], t["next_due"]),
+            relais=cibles_du_relais(t))
         # ⚠️ PÉRIMER AVANT D'ENFILER. Ce qui restait en attente pour ce
         # déclencheur n'a pas été pris dans son cycle : une veille quotidienne
         # exécutée treize jours plus tard ne rend pas un résultat en retard, elle

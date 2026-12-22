@@ -162,7 +162,7 @@ _COLS = ("id, org_id, sub, label, folder, "
          "outils_plateforme AS platform_tools, "
          "input, max_steps, "
          "max_tokens, max_run_seconds, model, effort, kind, payload_mode, payload_fields, max_per_hour, fraicheur_s, "
-         "cron, tz, enabled, next_due, last_enqueued_at, created_at, updated_at, hook_auth, "
+         "cron, tz, enabled, next_due, exact, last_enqueued_at, created_at, updated_at, hook_auth, "
          "(hook_signing_secret_enc IS NOT NULL) AS signing_secret_set, "
          "max_per_day, hook_slug, hook_sources, hook_auth_config, updated_by, "
          # Le prêt VIVANT, pas la colonne : un prêt caduc (modèle changé) se sert
@@ -199,7 +199,8 @@ def create_trigger(org_id: int, sub: str, *, procedure: str, tz: str,
                    fraicheur_s: Optional[int] = None,
                    max_per_day: Optional[int] = None,
                    enabled: bool = True,
-                   recipe: Optional[dict] = None) -> dict:
+                   recipe: Optional[dict] = None,
+                   exact: bool = False) -> dict:
     """Pose un déclencheur — programmé (`cron` + `next_due`) ou par webhook.
 
     ⚠️ `cron` et `next_due` sont devenus FACULTATIFS en signature, et c'est la
@@ -213,9 +214,9 @@ def create_trigger(org_id: int, sub: str, *, procedure: str, tz: str,
                    (org_id, sub, label, procedure, project_id, tools, input,
                     max_steps, max_tokens, max_run_seconds, model, effort, kind, payload_mode,
                     payload_fields, max_per_hour, fraicheur_s, cron, tz, next_due,
-                    max_per_day, enabled, recipe)
+                    max_per_day, enabled, recipe, exact)
             VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s,
-                    %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                    %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
             RETURNING {_COLS}
             """,
             (org_id, sub, label, procedure, project_id,
@@ -223,9 +224,23 @@ def create_trigger(org_id: int, sub: str, *, procedure: str, tz: str,
              max_tokens, max_run_seconds, model, effort, kind, payload_mode,
              json.dumps(payload_fields, ensure_ascii=False) if payload_fields else None,
              max_per_hour, fraicheur_s, cron, tz, next_due, max_per_day, enabled,
-             json.dumps(recipe, ensure_ascii=False) if recipe else None),
+             json.dumps(recipe, ensure_ascii=False) if recipe else None, bool(exact)),
         ).fetchone()
     return dict(row)
+
+
+def poser_premiere_echeance(trigger_id: int, org_id: int, next_due) -> Optional[dict]:
+    """Écrit la PREMIÈRE échéance d'un agent qui vient de naître, décalée
+    (`runner_tick.decalage_s`) : le décalage se tire de l'id, inconnu avant l'insertion.
+    Ni `updated_at` ni `updated_by` : ce n'est pas une retouche, c'est la fin de la
+    création. Rend la ligne relue, ou None si elle n'existe plus."""
+    with _connect() as conn:
+        row = conn.execute(
+            f"UPDATE runner_triggers SET next_due = %s "
+            f"WHERE id = %s AND org_id = %s AND kind = 'schedule' RETURNING {_COLS}",
+            (next_due, trigger_id, org_id),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def list_triggers(org_id: int) -> list[dict]:
@@ -667,6 +682,8 @@ def update_trigger(trigger_id: int, org_id: int, champs: dict[str, Any], *,
                  "outils_plateforme",
                  "max_tokens", "max_run_seconds", "model", "effort", "cron", "tz", "enabled",
                  "next_due",
+                 # L'heure exacte (aucun décalage d'échéance, `runner_tick.decalage_s`).
+                 "exact",
                  # Le webhook. ⚠️ `kind` n'y est PAS : un déclencheur ne change pas
                  # de coup d'envoi en cours de route — ce serait un autre agent, et
                  # la bascule laisserait derrière elle soit un cron orphelin, soit

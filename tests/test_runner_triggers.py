@@ -1245,3 +1245,71 @@ def test_sans_handoff_un_run_en_file_refuse_toujours(agent_lancable, monkeypatch
         file.lance(77, 5, handoff=None)
     assert (e.value.status, e.value.code) == (409, "run_already_queued")
     assert file.de(5) == [78], "rien n'est enfilé"
+
+
+# ── le décalage d'échéance à la pose et à la retouche (`runner_tick.decalage_s`) ──
+
+def _arme(monkeypatch):
+    monkeypatch.setattr(RT.db, "runner_arme",
+                        lambda org: {"armed": True, "workers": 1,
+                                     "last_seen": "2026-09-02 07:00:00",
+                                     "families": ["anthropic"]})
+    monkeypatch.setattr(RT.db, "triggers_for_procedure", lambda o, p: [])
+
+
+@pytest.mark.parametrize("ouvert, exact, decale", [
+    ("1", None, True), ("1", True, False), ("", None, False)])
+def test_la_creation_decale_la_premiere_echeance_par_l_id(monkeypatch, ouvert, exact, decale):
+    """L'id n'existe qu'après l'insertion : la première échéance se décale juste après,
+    sauf agent `exact` ou interrupteur fermé — et `exact` est écrit."""
+    monkeypatch.setenv("OTO_TRIGGER_JITTER", ouvert)
+    _arme(monkeypatch)
+    vu, pose = {}, {}
+    monkeypatch.setattr(RT.db, "create_trigger",
+                        lambda org, sub, **kw: vu.update(kw) or
+                        {"id": 255, "kind": "schedule", **kw})
+    monkeypatch.setattr(RT.db, "poser_premiere_echeance",
+                        lambda i, o, due: pose.update(i=i, due=due) or
+                        {"id": i, "kind": "schedule", **vu, "next_due": due})
+    out = _appel(_ctx(), op="create", procedure="veille-linkedin", cron="0 9 * * *",
+                 tools=["data_write"], exact=exact)
+    assert vu["exact"] is bool(exact)
+    nominale = vu["next_due"]
+    attendu = runner_tick.decalage_s(255, "0 9 * * *", "Europe/Paris", nominale)
+    if decale and attendu:
+        assert pose["i"] == 255
+        assert (pose["due"] - nominale).total_seconds() == attendu
+        assert out["trigger"]["jitter_s"] == attendu
+    else:
+        assert not pose
+        assert out["trigger"]["jitter_s"] == 0
+
+
+def test_update_exact_remet_la_meme_occurrence_a_l_heure(monkeypatch):
+    """Basculer `exact` garde l'occurrence en cours : 09:03 redevient 09:00, rien n'est
+    sauté ni rejoué."""
+    monkeypatch.setenv("OTO_TRIGGER_JITTER", "1")
+    monkeypatch.setattr(RT.db, "get_trigger", lambda i, o: {
+        "id": i, "kind": "schedule", "enabled": True, "cron": "0 9 * * *",
+        "tz": "Europe/Paris", "next_due": "2026-12-23 08:03:10", "exact": False})
+    vu = {}
+    monkeypatch.setattr(RT.db, "update_trigger",
+                        lambda i, o, champs, **k: vu.update(champs) or {"id": i, **champs})
+    _appel(_ctx(), op="update", trigger_id=255, exact=True)
+    assert vu["exact"] is True
+    assert vu["next_due"].astimezone(datetime.timezone.utc) == datetime.datetime(
+        2026, 12, 23, 8, 0, tzinfo=datetime.timezone.utc)
+
+
+def test_update_du_cron_decale_avec_l_id_de_l_agent(monkeypatch):
+    monkeypatch.setenv("OTO_TRIGGER_JITTER", "1")
+    monkeypatch.setattr(RT.db, "get_trigger", lambda i, o: {
+        "id": i, "kind": "schedule", "enabled": True, "cron": "5 6 * * *",
+        "tz": "Europe/Paris", "exact": False})
+    vu = {}
+    monkeypatch.setattr(RT.db, "update_trigger",
+                        lambda i, o, champs, **k: vu.update(champs) or {"id": i, **champs})
+    _appel(_ctx(), op="update", trigger_id=255, cron="0 9 * * *")
+    nominale = runner_tick.echeance_nominale("0 9 * * *", "Europe/Paris", vu["next_due"])
+    assert (vu["next_due"] - nominale).total_seconds() == runner_tick.decalage_s(
+        255, "0 9 * * *", "Europe/Paris", nominale)

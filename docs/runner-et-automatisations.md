@@ -662,6 +662,34 @@ encore due** (le tick filtrait avant, donc la garde ne tenait pas seule).
 qui rend des secondes rondes. *Une garantie qui tient par la propriété d'une
 bibliothèque tierce n'est pas une garantie.*
 
+### Le décalage d'échéance : étaler la minute 0 (22/12/2026)
+
+La plupart des agents programmés tombent à la minute 0 (ou 0/30). Deux travaux servis par
+le même abonnement la même minute attendent l'un derrière l'autre (un travail à la fois
+par abonnement) : leur attente médiane était cinq à quinze fois celle d'un travail seul.
+Sous `OTO_TRIGGER_JITTER` (fermé par défaut), chaque agent reçoit un **décalage stable**
+ajouté à son échéance quand elle se calcule (`runner_tick.next_due`, seul endroit) :
+
+- tiré d'un haché de son **id** (`decalage_s`), jamais du hasard : il ne bouge pas d'un
+  tick à l'autre ; l'id n'existant qu'après l'insertion, la création réécrit la première
+  échéance juste après (`db.poser_premiere_echeance`) ;
+- `part × min(240 s, 20 % de l'écart jusqu'à l'occurrence suivante)` — **jamais avant**
+  l'heure du cron, **jamais dans la période suivante** ; un `*/5` s'étale sur [0, 60 s[,
+  mis à l'échelle et non écrêté ;
+- calculé **en UTC** : avec le même `ZoneInfo` des deux côtés, Python additionne en heure
+  murale, et le passage à l'heure d'hiver décalerait une occurrence d'une heure ;
+- l'occurrence reste **datée à son heure nominale** (`echeance_nominale`, la dernière
+  occurrence du cron à ou avant l'échéance stockée) : l'instruction dit 09:00, pas 09:03 ;
+- `exact=true` sur l'agent (colonne `runner_triggers.exact`) le garde à la minute pile ;
+  basculer `exact` re-décale la MÊME occurrence, sans sauter ni rejouer ;
+- `get`/`list` servent `exact` et `jitter_s` (le décalage de `next_due` stocké) ;
+- une valeur illisible de l'interrupteur **ferme** le décalage et le dit au journal : levée,
+  elle ferait de chaque échéance un « cron inévaluable » et plus aucun agent ne partirait.
+
+⚠️ La prod et la préprod partagent la base et se disputent l'échéance : l'interrupteur se
+pose **identique** sur les deux. Ouvert ou fermé, il mord au prochain calcul d'échéance de
+chaque agent — aucune ligne à réécrire, retour arrière = le refermer.
+
 ### Quelle campagne un sondage sert : la file compte, avec un plancher (14/09/2026)
 
 Un worker qui trouve la file vide fait produire UN travail à une campagne

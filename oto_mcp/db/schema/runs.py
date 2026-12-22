@@ -921,3 +921,13 @@ CREATE TABLE IF NOT EXISTS agent_health_settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 """
+
+
+# L'heure EXACTE d'un agent programmé (22/12/2026, `runner_tick.decalage_s`)
+TRIGGER_EXACT = """
+-- `exact` : l'agent part à la minute pile de son cron, sans le décalage stable de 0 à
+-- 4 min que l'horloge donne aux autres pour étaler les échéances (`OTO_TRIGGER_JITTER`).
+-- FALSE par défaut : décalé quand l'interrupteur est ouvert. Ajout au catalogue seul
+-- (défaut constant), aucune réécriture de la table.
+ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS exact BOOLEAN NOT NULL DEFAULT FALSE;
+"""

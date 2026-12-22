@@ -1133,6 +1133,12 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/db/runner_jobs.py:729",)),
     Variable("OTO_RUNNER_TICK_ENABLED", Classe.REGLAGE, "1",
              "Tick du runner d'agents.", ("oto_mcp/runner_tick.py:163",)),
+    Variable("OTO_TRIGGER_JITTER", Classe.REGLAGE, "",
+             "Décale chaque agent programmé de 0 à 4 min (stable par agent, sous 20 % de "
+             "son intervalle, jamais avant l'heure du cron) pour étaler les échéances de la "
+             "minute 0 — vide = à l'heure pile. À poser IDENTIQUE en prod et en préprod "
+             "(même base, même échéance).",
+             ("oto_mcp/runner_tick.py:83",)),
     Variable("OTO_L7_SHADOW", Classe.REGLAGE, "1",
              "Écrit l'observation shadow de la fenêtre L7 sans en changer l'issue.",
              ("oto_mcp/access/chain_shadow.py:89",)),

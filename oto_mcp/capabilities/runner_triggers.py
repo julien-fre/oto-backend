@@ -163,6 +163,11 @@ class TriggerInput(BaseModel):
     procedure: Optional[str] = None
     cron: Optional[str] = None
     tz: Optional[str] = None
+    exact: Optional[bool] = Field(default=None, description=(
+        "Scheduled agents only. When the instance spreads schedules (it adds a stable "
+        "0-4 min offset to each agent, at most 20 % of its interval, never before the "
+        "cron time), `true` keeps this agent on the exact minute of its cron. Default "
+        "`false`. `get`/`list` show `exact` and `jitter_s`, the offset of `next_due`."))
     tools: Optional[list[str]] = None
     platform_tools: Optional[list[str]] = Field(default=None, description=(
         f"update, OWNER and platform operator only, never from a hosted agent: the "
@@ -474,6 +479,11 @@ class Trigger(BaseModel):
     tz: Optional[str] = None
     enabled: Optional[bool] = None
     next_due: Optional[str] = None
+    #: L'agent part-il à la minute pile de son cron (aucun décalage d'échéance) ?
+    exact: Optional[bool] = None
+    #: Le décalage de `next_due` après l'heure du cron, en secondes (0 = à l'heure).
+    #: `null` pour un webhook. Stable par agent, sous 20 % de son intervalle.
+    jitter_s: Optional[int] = None
     last_enqueued_at: Optional[str] = None
     created_at: Optional[str] = None
     #: Le dernier CHANGEMENT de l'agent — allumé, éteint, horaire, réglage, adresse,
@@ -1035,7 +1045,9 @@ def _avec_hook(org_id: int, t: dict, compte: Optional[dict] = None,
     if t.get("recipe") and "recipe_title" not in t:
         t = _declencheur_recette.lecture(org_id, [t])[0]
     if (t.get("kind") or "schedule") != "webhook":
-        return t
+        # Le décalage de son échéance (`runner_tick.decalage_servi`), lu où on lit
+        # `next_due` : create, get, list.
+        return {**t, "jitter_s": runner_tick.decalage_servi(t)}
     if compte is None:
         compte = db.comptage_livraisons(t["id"], org_id)
     if file is None:
@@ -1065,6 +1077,19 @@ def _avec_hook(org_id: int, t: dict, compte: Optional[dict] = None,
             "last_delivery": str(compte["derniere"]) if compte["derniere"] else None,
             "queue_pending": file["pending"],
             "queue_held": file["held"]}
+
+
+def _decaler_la_premiere(ctx: ResolvedCtx, t: dict) -> dict:
+    """La première échéance d'un agent programmé qui vient de naître, décalée
+    (`runner_tick.decalage_s`) : le décalage se tire de l'id, que seule l'insertion
+    donne. Sans décalage (interrupteur fermé, `exact`, webhook), rien n'est écrit."""
+    if ((t.get("kind") or "schedule") != "schedule" or not t.get("cron")
+            or t.get("next_due") is None or t.get("exact")):
+        return t
+    due = runner_tick.next_due(t["cron"], t["tz"], trigger_id=t["id"])
+    if runner_tick.decalage_servi({**t, "next_due": due}) == 0:
+        return t
+    return db.poser_premiere_echeance(t["id"], ctx.org_id, due) or t
 
 
 def _servis_en_liste(org_id: int, ts: list[dict]) -> list[dict]:
@@ -1663,8 +1688,8 @@ def _creer_un_agent_recette(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         project_id=inp.project_id, label=inp.label, model=None, kind=genre,
         payload_mode=runner_hook.IGNORE, max_per_hour=inp.max_per_hour,
         fraicheur_s=inp.freshness_seconds, max_per_day=inp.max_per_day or None,
-        enabled=allume, recipe=recette)
-    t = _acces_agent.avec_visibilites(ctx.org_id, [t])[0]
+        enabled=allume, recipe=recette, exact=bool(inp.exact))
+    t = _acces_agent.avec_visibilites(ctx.org_id, [_decaler_la_premiere(ctx, t)])[0]
     if webhook:
         adresse = runner_hook.nouvelle_adresse()
         db.poser_adresse_de_hook(t["id"], ctx.org_id, adresse)
@@ -2009,8 +2034,9 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
             # ⚠️ `enabled=false` à la création était IGNORÉ (feedback 1297) : l'agent
             # naissait allumé, et la seule façon de le poser éteint était un
             # `update` juste après — donc une fenêtre où il pouvait tourner.
-            enabled=inp.enabled is not False)
-        t = _acces_agent.avec_visibilites(ctx.org_id, [t])[0]
+            enabled=inp.enabled is not False,
+            exact=bool(inp.exact))
+        t = _acces_agent.avec_visibilites(ctx.org_id, [_decaler_la_premiere(ctx, t)])[0]
         # Sa procédure n'était rangée nulle part : elle l'est là où l'agent travaille.
         if a_ranger and projet is not None:
             _ranger_la_procedure(ctx, inp.procedure, int(projet))
@@ -2031,7 +2057,7 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
             return {"trigger": _avec_hook(ctx.org_id, t),
                     **_secret_par_lien.remettre(ctx, t, secret),
                     **_a_ajouter(a_ajouter)}
-        return {"trigger": t, **_a_ajouter(a_ajouter)}
+        return {"trigger": _avec_hook(ctx.org_id, t), **_a_ajouter(a_ajouter)}
 
     if inp.op == "list":
         # ⚠️ Filtré par OBJET quand `procedure` est fourni : l'écran d'une
@@ -2456,6 +2482,23 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
                    else "reçoit des livraisons signées sans horodatage, donc rejouables")
                 + " : son plafond `max_per_day` ne se retire pas. Change d'abord sa "
                 "méthode d'authentification.")
+    if inp.exact is not None:
+        if not _actuel():
+            raise AuthzDenied(404, "trigger_not_found", "automatisation inconnue")
+        champs["exact"] = bool(inp.exact)
+        actuel = _actuel()
+        # La MÊME occurrence, re-décalée (ou remise à l'heure pile) : basculer `exact`
+        # ne saute ni ne rejoue rien. Un nouveau cron (plus bas) recalcule de toute façon.
+        # Un agent ÉTEINT n'a pas d'échéance à garder : le rallumage la recalcule.
+        if (not _est_webhook() and actuel.get("enabled")
+                and actuel.get("next_due") is not None
+                and actuel.get("cron") and inp.cron is None and inp.tz is None):
+            nominale = runner_tick.echeance_nominale(actuel["cron"], actuel["tz"],
+                                                     actuel["next_due"])
+            champs["next_due"] = runner_tick.next_due(
+                actuel["cron"], actuel["tz"],
+                nominale - datetime.timedelta(seconds=1),
+                trigger_id=actuel["id"], exact=bool(inp.exact))
     if inp.cron is not None or inp.tz is not None:
         if not _actuel():
             raise AuthzDenied(404, "trigger_not_found", "automatisation inconnue")
@@ -2474,7 +2517,9 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
             runner_tick.validate_cron(cron, tz)
         except ValueError as e:
             raise AuthzDenied(400, "invalid_schedule", str(e))
-        champs.update(cron=cron, tz=tz, next_due=runner_tick.next_due(cron, tz))
+        champs.update(cron=cron, tz=tz, next_due=runner_tick.next_due(
+            cron, tz, trigger_id=actuel["id"],
+            exact=bool(inp.exact if inp.exact is not None else actuel.get("exact"))))
     # Rallumer, c'est promettre à nouveau : même geste, même garde. Éteindre,
     # renommer ou corriger un cron ne promet rien et passe toujours — sinon un
     # déclencheur mort deviendrait impossible à ranger.
@@ -2529,7 +2574,9 @@ def _triggers_sync(ctx: ResolvedCtx, inp: TriggerInput) -> dict:
         # le geste le plus ordinaire qui soit — remettre en marche.
         if (actuel and not actuel["enabled"] and "next_due" not in champs
                 and not _est_webhook()):
-            champs["next_due"] = runner_tick.next_due(actuel["cron"], actuel["tz"])
+            champs["next_due"] = runner_tick.next_due(
+                actuel["cron"], actuel["tz"], trigger_id=actuel["id"],
+                exact=bool(inp.exact if inp.exact is not None else actuel.get("exact")))
         # Rallumer promet aussi un MODÈLE : celui qu'on pose dans cet appel, sinon
         # celui qui est stocké. Un déclencheur éteint pendant qu'une famille
         # disparaissait ne doit pas se rallumer sur une promesse morte.
