@@ -141,6 +141,13 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             Logto, sans jamais fermer de session —
                                             À BLANC par défaut — PAS un travail : voir
                                             plus bas
+    oto-mcp maintenance assistant-logto <assistant> [--appliquer]
+                                            crée chez Logto l'application tierce d'un
+                                            assistant sans CIMD (le-chat, grok), ou d'une
+                                            personne pour Gemini, la relit et affiche son
+                                            identifiant — À BLANC par défaut ; ne modifie
+                                            ni ne supprime aucune application — PAS un
+                                            travail : voir plus bas
     oto-mcp maintenance rechiffrer-coffre [--apply | --verifier] [--lot N]
                                             passe sous la clé d'écriture du coffre
                                             (`OTO_MCP_CLE_ECRITURE`) toute valeur de
@@ -189,6 +196,7 @@ import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, Optional
 
 logger = logging.getLogger("oto_mcp.maintenance")
@@ -1964,6 +1972,84 @@ def empreintes_2fa(argv: list[str]) -> int:
     return EMPREINTES_RESTE if pose.reste(rapport) else EMPREINTES_FAIT
 
 
+# Codes de sortie d'`assistant-logto`. Un geste d'exploitant, hors `all` et hors timer.
+ASSISTANT_FAIT = 0     # l'application est en place et complète
+ASSISTANT_ERREUR = 2   # Logto en échec, ou une application incomplète à retirer à la main
+ASSISTANT_RESTE = 3    # à blanc : l'application est à créer
+
+
+def assistant_logto(argv: list[str]) -> int:
+    """`oto-mcp maintenance assistant-logto` : l'application Logto tierce d'un assistant
+    (`auth/assistants_logto.py`). À blanc par défaut."""
+    from .auth import assistants_logto as al, inscription_dynamique as dcr
+    assistants = {a.cle: a for a in dcr.ASSISTANTS}
+    p = argparse.ArgumentParser(
+        prog="oto-mcp maintenance assistant-logto",
+        description=("Crée chez Logto l'application tierce d'un assistant, déclare ses "
+                     "droits (email, profile), relit le tout et affiche l'identifiant à "
+                     "poser. À blanc par défaut ; ne modifie ni ne supprime aucune "
+                     "application existante."))
+    p.add_argument("assistant", choices=[*assistants, "gemini"],
+                   help="l'assistant ; `gemini` : une application par personne")
+    p.add_argument("--type", choices=al.TYPES_PUBLICS, default=None,
+                   help=f"le type de l'application (défaut {al.TYPES_PUBLICS[0]} ; sans "
+                        "objet pour gemini) ; ne se change plus après la création")
+    p.add_argument("--retour", help="gemini : l'adresse de retour que Gemini affiche")
+    p.add_argument("--secret-vers", type=Path, metavar="FICHIER",
+                   help="gemini, avec --appliquer : le fichier NEUF où écrire le secret, "
+                        "en 600 ; il n'est jamais affiché")
+    p.add_argument("--appliquer", action="store_true",
+                   help="crée ; sans lui, lit et dit ce qui serait créé")
+    args = p.parse_args(argv)
+    try:
+        if args.assistant == "gemini":
+            if args.type or not args.retour:
+                p.error("gemini : --retour requis, --type sans objet")
+            if args.appliquer != bool(args.secret_vers):
+                p.error("gemini : --secret-vers va avec --appliquer")
+            attendue = al.attendue_pour_gemini(args.retour)
+            if args.secret_vers:
+                al.verifier_destination(args.secret_vers)
+        else:
+            if args.retour or args.secret_vers:
+                p.error("--retour et --secret-vers ne valent que pour gemini")
+            attendue = al.attendue_pour(assistants[args.assistant],
+                                        args.type or al.TYPES_PUBLICS[0])
+    except ValueError as e:
+        p.error(str(e))
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        existantes = al.applications()
+        for a in al.a_signaler(attendue, existantes):
+            print(f"AVERTISSEMENT : application non tierce {a['id']}, {a['name']!r} ; "
+                  "laissée telle quelle", file=sys.stderr)
+        identifiant = al.en_place(attendue, existantes)
+        if identifiant is None and not args.appliquer:
+            print(f"à blanc : application tierce {attendue.type} « {attendue.nom} » à "
+                  f"créer, droits {', '.join(al.DROITS)}")
+            return ASSISTANT_RESTE
+        etat = "déjà en place, complète" if identifiant else "créée et relue"
+        identifiant = identifiant or al.creer(attendue)
+        if args.secret_vers:
+            al.ecrire_le_secret(identifiant, args.secret_vers)
+    except al.ApplicationIncomplete as e:
+        print(f"ERREUR : {e}", file=sys.stderr)
+        return ASSISTANT_ERREUR
+    except Exception:
+        logger.error("assistant-logto : ERREUR — relancer à blanc pour voir ce qui est en "
+                     "place", exc_info=True)
+        return ASSISTANT_ERREUR
+    if attendue.confidentielle:
+        print(f"{etat} : client_id {identifiant}")
+        if args.secret_vers:
+            print(f"secret écrit dans {args.secret_vers}")
+    else:
+        print(f"{etat} ; à poser : {assistants[args.assistant].variable}={identifiant}")
+    return ASSISTANT_FAIT
+
+
 #: Les commandes qui posent ou rejouent du DDL : sous le propriétaire, lancées par un
 #: opérateur avec le fichier des migrations, jamais par le service ni par `all` (que le
 #: timer joue sous le rôle applicatif). Régime déclaré sans l'URL du propriétaire :
@@ -2011,6 +2097,8 @@ def main(argv: list[str] | None = None) -> int:
         return agents_sans_office(argv[1:])
     if argv and argv[0] == "empreintes-2fa":
         return empreintes_2fa(argv[1:])
+    if argv and argv[0] == "assistant-logto":
+        return assistant_logto(argv[1:])
     p = argparse.ArgumentParser(
         prog="oto-mcp maintenance",
         description="Les travaux de maintenance du backend (ADR 0065, lot 0).")

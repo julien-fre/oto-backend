@@ -8,7 +8,7 @@ description: >-
   qualification du sub par tenant (ADR 0052 — le tenant `oto` garde un sub NU, l'AAD
   du coffre en dérive), et inscription des clients MCP chez Logto par CIMD (Client ID
   Metadata Document, Logto ≥ 1.44) : la métadonnée de ressource protégée annonce
-  l'émetteur Logto lui-même (auth/decouverte.py) ; les clients sans CIMD (Le Chat)
+  l'émetteur Logto lui-même (auth/decouverte.py) ; les clients sans CIMD (Le Chat, Grok)
   s'inscrivent par DCR RFC 7591 sous le domaine de l'émetteur
   (auth/inscription_dynamique.py, sans relais : l'`iss` reste celui de Logto). Inclut
   les variables d'environnement requises (LOGTO_ENDPOINT, LOGTO_ENDPOINT_ALT,
@@ -487,8 +487,8 @@ l'écran de connexion est celui du domaine de l'émetteur — ce que `LOGTO_PUBL
 
 ## Les clients sans CIMD : inscription dynamique sous le domaine de l'émetteur
 
-Un client qui ne porte pas CIMD (Le Chat) ne pouvait plus s'inscrire depuis le retrait de
-la façade : la description de Logto n'annonce aucun `registration_endpoint`. Il est rétabli
+Un assistant qui ne porte pas CIMD (Le Chat, Grok) lit la description d'autorisation et
+attend un `registration_endpoint`, que Logto n'annonce pas. Il est ajouté
 (`auth/inscription_dynamique.py`) **sans changer d'émetteur** : le PRM annonce toujours
 Logto, l'`iss` reste le sien (RFC 9207), et seuls trois chemins du domaine de l'émetteur
 (l'origine de `LOGTO_ENDPOINT`) sont menés au backend par son proxy :
@@ -499,22 +499,31 @@ Logto, l'`iss` reste le sien (RFC 9207), et seuls trois chemins du domaine de l'
 | `GET /.well-known/openid-configuration/oidc` | idem |
 | `POST /oauth/register` | l'inscription RFC 7591 |
 
-- **Liste fermée des adresses de retour** (`RETOURS_ADMIS`) : égalité exacte (Le Chat,
-  claude.ai, claude.com, grok.com) ou préfixe (`https://chatgpt.com/connector/oauth/`). Une seule
-  adresse hors liste : `400 invalid_redirect_uri`, refus journalisé.
-- **Une application Logto par type et adresses de retour** : `Traditional` (secret rendu)
-  pour `client_secret_basic` (défaut) ou `client_secret_post`, `Native` pour `none`, jamais
-  SPA. Nom `DCR · <client_name>` ; une demande de même type et mêmes adresses retrouve
-  l'application existante, quel que soit le nom.
-- **Plafond** : 30 applications `DCR · ` à adresse admise par préfixe ; au-delà, une
-  nouvelle inscription à adresse préfixe est refusée (`invalid_client_metadata`). Les
-  adresses exactes ne sont jamais plafonnées. Faire le ménage dans la console Logto.
-- **Aucun repli** : Logto injoignable (description) ou API de gestion en panne
-  (inscription) rendent une erreur 500. Le secret se lit par
-  `GET /api/applications/{id}/secrets` (Logto 1.44 ne le rend plus à la création) ; aucun
-  secret, erreur. Le secret n'est jamais journalisé.
+- **Une application Logto tierce par assistant**, créée d'avance par l'exploitant (ci-dessous).
+  Tierce : Logto demande l'accord de la personne ; droits d'identité : `email`, `profile`.
+  L'inscription rend son `client_id`, lu en configuration, et un nom fixé dans le code ;
+  elle n'écrit rien et n'appelle pas Logto.
+- **Liste fermée** (`ASSISTANTS`) : une adresse de retour par assistant, en égalité
+  exacte. Toute autre adresse : `400 invalid_redirect_uri`.
+- **Client public seulement** : `token_endpoint_auth_method: none`. Toute autre méthode, et
+  la méthode absente (`client_secret_basic`, RFC 7591 §2) : `400 invalid_client_metadata`.
+- **Configuration** : `OTO_MCP_DCR_LE_CHAT_CLIENT_ID`, `OTO_MCP_DCR_GROK_CLIENT_ID`, sans
+  valeur par défaut. Absente : cet assistant est refusé, en le nommant. Aucune posée :
+  `registration_endpoint` n'est pas annoncé. Mal formée : le serveur refuse de démarrer.
+- **Journal** : un refus écrit son motif et l'hôte de l'adresse refusée, jamais l'adresse.
+- **Aucun repli** : Logto injoignable, la description rend une erreur 500.
 - **Débit** : la limite globale (`limite_debit`, classe `anonyme`, par adresse) ; pas de
   borne propre à la route.
+
+**Créer l'application d'un assistant** : `oto-mcp maintenance assistant-logto le-chat`
+(ou `grok`), puis `--appliquer` (`docs/commands.md`) ; poser la ligne affichée dans
+l'environnement de l'instance, redémarrer.
+
+Les applications « DCR · » créées par une version antérieure ne servent plus à de nouveaux branchements : après la montée, remplacer leurs adresses de retour, dans la console Logto, par une adresse de l'instance qui ne sert à rien d'autre. Une session en cours se renouvelle encore ; une liste d'adresses vide, ou la suppression de l'application, la couperait.
+
+**Gemini** ne s'inscrit pas lui-même : il affiche une adresse de retour propre à la
+personne et lui demande un identifiant et un secret. L'exploitant crée son application par
+la même commande, une par personne ; la route ne l'admet pas.
 
 ## Administration de la plateforme : session interactive ET second facteur (CASA 3.3.1)
 

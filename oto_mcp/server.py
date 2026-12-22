@@ -1319,6 +1319,7 @@ def main():
         # Inscription dynamique (RFC 7591) des clients sans CIMD : la description de Logto
         # + `registration_endpoint`, et `/oauth/register`. Servies sous le domaine de
         # l'émetteur, dont le proxy mène ces trois chemins ici (`auth.inscription_dynamique`).
+        # Un `client_id` d'assistant mal formé lève ici : le serveur ne démarre pas.
         from .auth import inscription_dynamique
         for route in reversed(inscription_dynamique.make_routes()):
             app.router.routes.insert(0, route)
