@@ -489,6 +489,32 @@ déjà) ou juste après, et en tout cas AVANT d'abonner le webhook à `PostSignI
 empreinte, chaque première connexion fermerait les sessions de son compte une fois.
 Les comptes nés ensuite reçoivent la leur à `PostRegister`.
 
+### Créer l'application Logto d'un assistant — `oto-mcp maintenance assistant-logto`
+
+Un assistant sans CIMD se connecte par une application Logto tierce, créée une fois par
+instance (`docs/auth-logto.md` §Les clients sans CIMD). La commande la crée, déclare ses
+droits (`email`, `profile`), relit le tout et affiche la variable à poser.
+
+```bash
+assistant-logto le-chat                    # à blanc : dit ce qui serait créé
+assistant-logto le-chat --appliquer        # crée, relit, affiche OTO_MCP_DCR_LE_CHAT_CLIENT_ID=…
+assistant-logto grok --appliquer           # de même pour Grok
+assistant-logto gemini --retour <adresse affichée par Gemini> \
+  --secret-vers <fichier neuf> --appliquer # une application par personne
+```
+
+`--type SPA` crée une application à renouvellement systématique au lieu de `Native`, le
+défaut ; le type ne se change plus après la création. Pour Gemini, l'application a un
+secret : il s'écrit dans le fichier donné, neuf et en 600, et n'est jamais affiché ; le
+remettre à la personne avec l'identifiant, puis détruire le fichier.
+
+Rejouée, la commande retrouve l'application en place et ne crée rien ; elle ne modifie ni
+ne supprime jamais une application. Une application non tierce à la même adresse de retour,
+ou « DCR · » d'une version antérieure, est signalée en avertissement, sans bloquer. « INCOMPLÈTE » : ne pas poser l'identifiant, retirer
+l'application à la main dans la console Logto, puis rejouer. Codes de sortie : 0 en place
+et complète, 2 erreur, 3 à blanc et à créer. Exige `LOGTO_ENDPOINT` et le credential de
+management Logto de l'instance ; n'ouvre pas la base.
+
 ### Retirer les jetons rangés dans `meta` — `oto-mcp maintenance jetons-en-meta`
 
 `connector_credentials.meta` ne porte aucune clé de forme jeton (liste fermée

@@ -1075,6 +1075,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "Hôtes https de rappel supplémentaires tolérés par le shim OAuth "
              "anonyme des projets publiés, séparés par des virgules.",
              ("oto_mcp/auth/anon.py:59",)),
+    Variable("OTO_MCP_DCR_LE_CHAT_CLIENT_ID", Classe.REGLAGE, None,
+             "Identifiant de l'application Logto tierce de Le Chat, créée par `oto-mcp "
+             "maintenance assistant-logto le-chat` (21 minuscules et chiffres ; mal formé "
+             "= refus de démarrer). Pas un secret. Absent, l'inscription de Le Chat est "
+             "refusée ; sans aucun assistant, `registration_endpoint` n'est pas annoncé.",
+             ("oto_mcp/auth/inscription_dynamique.py:86",)),
+    Variable("OTO_MCP_DCR_GROK_CLIENT_ID", Classe.REGLAGE, None,
+             "Même réglage que `OTO_MCP_DCR_LE_CHAT_CLIENT_ID`, pour Grok (`oto-mcp "
+             "maintenance assistant-logto grok`).",
+             ("oto_mcp/auth/inscription_dynamique.py:87",)),
     # -- interrupteurs booléens (défaut neutre = comportement historique) -----
     Variable("OTO_HANG_WATCH_ENABLED", Classe.REGLAGE, "1",
              "Surveillance des callbacks lents de l'event loop.",
