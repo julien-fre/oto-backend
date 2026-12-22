@@ -24,7 +24,8 @@ The scopes granted are kept in `meta.scopes`; an audience op checks them
 consent at `full` in one org voids the same member's `read` token in another org (and
 back). Not fixed by copying the token across orgs (it would carry `rw_dmp_segments`
 into an org that never opened it): the voided row gets a 401 → marked « reconnect »,
-whose message names this cause. Same level in every org avoids it.
+whose message names this cause. Same level in every org avoids it. Also across
+instances sharing one LinkedIn app (prod/preprod).
 
 ⚠️ **The application is the platform's**: its `client_id` and `client_secret` (LinkedIn
 Developer Portal, app with the Advertising API product) are set by the operator under
