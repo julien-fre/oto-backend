@@ -2415,7 +2415,10 @@ conditions et filtres lisent la même source quand toutes les colonnes sont simp
 Une union, une liste déroulée ou une couche garde la forme directe (`query._build_aggregate`).
 `count_rows` s'écrit `COUNT(*)` tant qu'une ligne SQL est une ligne du tableau, et reste
 `COUNT(DISTINCT row_id)` sous une union ou une liste déroulée, qui la répètent. Réponses
-identiques, gardées par `tests/datastore/test_agregat_lecture_unique.py`.
+identiques, gardées par `tests/datastore/test_agregat_lecture_unique.py`. Plusieurs comptes des
+mêmes lignes par des colonnes différentes tiennent en une requête (`agregats.executer_ensemble`,
+`GROUPING SETS`) : seul un lot de lectures d'app s'en sert (`docs/apps.md`, « Des comptes réunis
+dans un lot »).
 
 ## Interroger PLUSIEURS colonnes à la fois (oto#22 barreau 1)
 
@@ -2534,7 +2537,7 @@ mêmes fichiers en une semaine (gels en série, un incident de tree). Où poser 
 | `db/paths.py` | désigner une valeur : `email` · `email.origine` · `contacts[0].email` · `contacts[].email` |
 | `db/query.py` | construire filtres/tris/agrégats — **PUR**, ne touche jamais une connexion |
 | `db/lecture_unique.py` | la source qui détoaste `data` une fois et évalue chaque valeur une fois — **PUR** aussi |
-| `db/agregats.py` | préparer et exécuter un agrégat sur cette source |
+| `db/agregats.py` | préparer et exécuter un agrégat sur cette source, ou plusieurs comptes des mêmes lignes en une requête |
 | `db/rowlock.py` | le bail d'une ligne (file de travail) |
 | `db/rowabandon.py` | le plafond de reprises : quand la file cesse de tourner à vide |
 | `db/datastore_ns.py` | le TABLEAU : existence, nom, propriété, partages |
