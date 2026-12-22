@@ -1126,7 +1126,10 @@ def declencher(trigger_id: int, secret: Optional[str], corps: Any,
     except _EnInstallation as e:
         return _ping_d_installation(e.t, source)
     rendu = Acceptee(enfiler(t, externe, source, corps=corps))
-    rendu.statut_http = prereglage(t.get("hook_auth")).statut_accepte
+    # Écartée par le filtre : 200, comme l'essai d'installation — rien n'est accepté
+    # pour plus tard, et la source n'a rien à retenter.
+    rendu.statut_http = (200 if rendu.get("filtered")
+                         else prereglage(t.get("hook_auth")).statut_accepte)
     return rendu
 
 
@@ -1217,8 +1220,11 @@ def enfiler(t: dict, externe: Optional[str], source: Optional[str], *,
     # suspension.
     projet = _projet_de_l_agent.de_l_agent(t, sub or t.get("sub"))
     # Le FILTRE déclaré par le propriétaire (`hook_filtre`) : jugé sur le corps reçu,
-    # sans base ni modèle. Ne lève jamais — illisible, il laisse passer.
-    motif_filtre = hook_filtre.ecartee(t.get("hook_filter"), corps)
+    # sans base ni modèle. Ne lève jamais — illisible, il laisse passer. Seulement sur
+    # la route du webhook (`entree` absente) : un message Slack n'a pas de corps de
+    # source, le filtre n'en dirait rien.
+    motif_filtre = (hook_filtre.ecartee(t.get("hook_filter"), corps)
+                    if entree is None else None)
     with db._connect() as conn:
         if not t["enabled"]:
             db.enregistrer(conn, trigger_id, t["org_id"], db.REFUSE_PAUSED,

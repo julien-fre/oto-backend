@@ -128,6 +128,7 @@ def test_une_livraison_ECARTEE_est_journalisee_et_n_enfile_rien(porte):
     out = runner_hook.declencher(5, "otoh_x", {"type": "callEnded",
                                                "callAnswer": "cancelled"}, "src")
     assert out["filtered"] is True and out["job_id"] is None
+    assert out.statut_http == 200
     assert "enfile" not in porte
     assert porte["livraisons"] == [(runner_hook.db.FILTERED,
                                     "callAnswer eq answered | type eq annotated")]
@@ -139,6 +140,15 @@ def test_une_livraison_qui_tient_le_filtre_part(porte):
                                                "duration": 80}, "src")
     assert out["job_id"] == 900 and "filtered" not in out
     assert porte["livraisons"] == [(runner_hook.db.QUEUED, None)]
+
+
+def test_la_route_slack_n_est_pas_filtree(porte):
+    """Un message Slack passe `entree` et pas de corps de source : le filtre n'en dit
+    rien, il ne s'applique pas (sinon `if_missing: cut` couperait tout message)."""
+    porte["trigger"]["hook_filter"] = hook_filtre.valider(
+        [{"path": "type", "op": "exists"}])
+    out = runner_hook.enfiler(dict(porte["trigger"]), None, "slack", entree="réponds")
+    assert out["job_id"] == 900 and "filtered" not in out
 
 
 def test_sans_filtre_rien_ne_change(porte):

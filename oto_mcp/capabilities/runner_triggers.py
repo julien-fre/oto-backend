@@ -684,7 +684,9 @@ class Delivery(BaseModel):
     #: exige n'a pas réussi aujourd'hui : l'échéance est sautée) | `refused_model_disabled`
     #: (un admin de l'org a éteint le modèle de l'agent : rien n'est enfilé) | `setup_ping`
     #: (l'essai d'une source pendant la fenêtre d'installation : 200, rien n'est
-    #: enfilé, ni accepté ni refusé). Un refus garde son MOTIF : c'est lui qui rend une
+    #: enfilé, ni accepté ni refusé) | `filtered` (écartée par le `hook_filter` de
+    #: l'agent : 200, rien d'enfilé, `reason` = la clause qui a coupé ; ni acceptée ni
+    #: refusée). Un refus garde son MOTIF : c'est lui qui rend une
     #: source mal branchée réparable plutôt que mystérieuse.
     #: ⚠️ Figé à la RÉCEPTION : `queued` = « acceptée, travail enfilé », jamais
     #: « encore en attente ». Ce que le travail est devenu depuis, c'est `job_status`.
@@ -3488,6 +3490,9 @@ CAPABILITIES += [
                           "l'org doit faire tourner ses agents sur SA clé de modèle "
                           "et ne l'a pas déposée : `create` et `update enabled=true` "
                           "sont refusés"),
+            DeclaredError(400, "invalid_hook_filter",
+                          "`hook_filter` mal formé (clause, opérateur, valeur ou "
+                          "bornes) : rien n'est écrit"),
             DeclaredError(400, "numeric_address_retired",
                           "`private_address=false` — l'adresse numérique d'un webhook "
                           "ne se choisit plus ; `rotate_address` pour en changer"),
