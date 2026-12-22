@@ -2503,6 +2503,15 @@ ne compte pas comme en vol.
   sous-requête corrélée dans l'`ORDER BY` la recompterait pour chaque ligne éligible —
   quadratique en rafale. Garde : `tests/test_runner_jobs_index_vivant.py`, qui mesure le
   plan de la requête **émise** par `claim_next_job` (espion), pas une copie.
+- **La main d'abord, dans son rang de part (22/12/2026)** : à charge égale, un travail
+  **lancé à la main** par une personne (`run_now` hors chaîne, `rerun` — marqueur
+  `_lance_a_la_main`, posé par le serveur seul et retiré de toute charge reçue) passe
+  devant l'arriéré programmé, puis le plus ancien dû. Ordre :
+  `COALESCE(charge, 0), (marqueur) DESC, due_at`. La part reste la **première** clé : une
+  personne d'une org chargée ne double pas une org qui n'a rien en vol. Rien ne change
+  pour un abonnement déjà occupé (exclu par la clause d'abonnement avant le tri) ni pour
+  le verrou d'un travail par abonnement (`_deja_en_vol`). Coût mesuré : même coût de plan,
+  ~0,3 ms de plus sur 5 600 lignes vivantes, aucun index.
 
 ### Un worker peut ne servir que certaines orgs : `org_ids` (25/09/2026)
 
