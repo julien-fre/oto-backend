@@ -71,6 +71,20 @@ def seams(monkeypatch):
     # Les partages de l'app (garde-fou d'une app ouverte sans rôles) : aucun par défaut.
     rec["partages"] = []
     monkeypatch.setattr(ownership, "list_grants", lambda t, rid: rec["partages"])
+    # Les périmètres des partages vivants (`set_scope`) et les partages en attente :
+    # aucun par défaut.
+    rec["vivants"] = []
+    monkeypatch.setattr(db.apps, "app_role_grants", lambda rid: rec["vivants"])
+    rec["en_attente"] = []
+    from oto_mcp import partage_en_attente
+    monkeypatch.setattr(partage_en_attente, "lister", lambda kind, rid: rec["en_attente"])
+    # Le verrou d'app (`apps_verrou`, pris quand le standard est exigé) : sans base ici,
+    # on note seulement les apps tenues.
+    import contextlib
+    from oto_mcp.capabilities import apps_verrou
+    rec["verrous"] = []
+    monkeypatch.setattr(apps_verrou, "tenir", lambda app_id: rec["verrous"].append(app_id)
+                        or contextlib.nullcontext())
     rec["defaut"] = None
     from oto_mcp.capabilities.orgs import partage_par_defaut
     monkeypatch.setattr(partage_par_defaut, "role_a_la_naissance", lambda org, t: rec["defaut"])
@@ -598,7 +612,8 @@ def test_ecrire_rend_les_avertissements_du_html(seams):
     assert seams["create"]
     ok = A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD,
                                 html='<script>oto.rows("leads", {orderBy: "_created_at"})</script>'))
-    assert "warnings" not in ok
+    # Seul l'aperçu du standard (app privée qui écrit sans rôles), rien du HTML.
+    assert all(w.startswith("Not exposed yet") for w in ok.get("warnings", []))
 
 
 def test_un_defaut_du_lecteur_de_html_n_ecrit_rien(seams, monkeypatch):
@@ -624,75 +639,457 @@ def test_validate_ne_juge_pas_le_html_d_un_manifeste_a_corriger(seams):
     assert out["ok"] is False and "warnings" not in out
 
 
-# ── Garde-fous : identité et droits ouverts à qui ne modifie pas l'app ──────
+# ── Standard de sécurité : refusé dès que l'app est exposée ─────────────────
+#
+# Un réglage d'instance (`OTO_APPS_STANDARD_SECURITE_EXIGE`), éteint par défaut : les
+# tests du refus l'allument (`exige`), ceux de l'avertissement le laissent éteint.
 
-def test_app_partagee_qui_ecrit_sans_roles_est_avertie_en_tete(seams):
-    """Un partage Voir vivant + un manifeste qui écrit sans rôles : l'avertissement
-    arrive EN TÊTE, avant ceux du HTML ; un partage Modifier ou échu n'ouvre rien."""
-    seams["partages"] = [{"principal_type": "user", "principal_id": "u2", "role": "viewer",
-                          "expired": False}]
-    out = A._app(CTX, A.AppInput(op="patch", app_id=5, edits=[{"find": "x", "replace": "y"}]))
-    assert "warnings" not in out  # l'app lue n'écrit rien (manifeste vide)
-    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD, html=_TRI))
-    assert "without `roles`" in out["warnings"][0] and "shared beyond" in out["warnings"][0]
-    assert any('"score"' in w for w in out["warnings"][1:])
-    for g in ({"role": "editor", "expired": False}, {"role": "viewer", "expired": True}):
+
+@pytest.fixture(autouse=True)
+def _standard_eteint(monkeypatch):
+    monkeypatch.delenv(A.ENV_STANDARD_EXIGE, raising=False)
+
+
+@pytest.fixture
+def exige(monkeypatch):
+    monkeypatch.setenv(A.ENV_STANDARD_EXIGE, "1")
+
+
+UTILISER = {"principal_type": "user", "principal_id": "u2", "role": "contributor",
+            "expired": False}
+# Au standard : le rôle par défaut lit seulement, `member` (donné par partage) écrit.
+CONFORME = {**GOOD, "roles": {"viewer": {"tables": {"leads": {"set": {}, "add": []}}},
+                              "member": {"label": "Member"}},
+            "default_role": "viewer"}
+
+
+def _hors_standard(fn) -> AuthzDenied:
+    e = _refus(fn)
+    assert e.code == "app_security_standard" and e.status == 400
+    return e
+
+
+def test_une_app_partagee_qui_ecrit_sans_roles_est_refusee(seams, exige):
+    """Le refus EST l'alerte : code, chaque violation (tableau, geste, rôle) et la
+    correction, dans le message (ce qu'un agent lit en MCP) et dans `details`."""
+    seams["partages"] = [UTILISER]
+    e = _hors_standard(lambda: A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD)))
+    (v,) = e.details["violations"]
+    assert (v["rule"], v["table"], v["op"], v["role"]) == ("writes_without_roles", "leads",
+                                                           "set", None)
+    assert "APP_SECURITY_STANDARD" in e.message and "leads" in e.message
+    assert v["fix"] in e.message and "roles_example" in v["fix"]
+    assert '"default_role": "viewer"' in e.details["roles_example"]
+    assert e.details["roles_example"] in e.message
+    assert seams["update"] == []  # rien d'écrit
+
+
+def test_voir_modifier_echu_ou_au_proprietaire_n_expose_pas(seams, monkeypatch):
+    """Voir n'écrit rien par l'app (`app_view_only`) ; Modifier / Gérer réécrit le
+    manifeste ; un partage échu ou à qui possède l'app n'ouvre rien."""
+    for g in ({"role": "viewer", "expired": False}, {"role": "editor", "expired": False},
+              {"role": "manager", "expired": False}, {"role": "contributor", "expired": True}):
         seams["partages"] = [{"principal_type": "user", "principal_id": "u2", **g}]
         out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
-        assert not any("without `roles`" in w for w in out.get("warnings", []))
-
-
-def test_app_qui_prete_et_ecrit_sans_roles_est_avertie(seams, monkeypatch):
-    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, acts_as="u1") if i == 5 else None)
-    out = A._app(CTX, A.AppInput(op="validate", app_id=5, manifest=GOOD))
-    assert out["ok"] and "lends access" in out["warnings"][0]
-
-
-def test_partage_par_defaut_a_la_naissance_est_averti(seams):
-    seams["defaut"] = "viewer"
-    seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "viewer",
-                          "expired": False}]
-    out = A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))
-    assert "without `roles`" in out["warnings"][0]
-    seams["defaut"] = None
-    assert "warnings" not in A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))
-
-
-def test_le_partage_a_qui_possede_l_app_ne_compte_pas(seams, monkeypatch):
+        assert out["warnings"][0].startswith("Not exposed yet")
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, owner_type="org",
                                                        owner_id="42") if i == 5 else None)
-    seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "viewer",
+    seams["partages"] = [{"principal_type": "org", "principal_id": "42", "role": "contributor",
                           "expired": False}]
-    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
-    assert "warnings" not in out
+    assert A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))["app"]
 
 
-def test_les_garde_fous_passent_avant_la_borne_des_avertissements(seams):
-    """Vingt appels hors manifeste ne coupent pas le garde-fou."""
-    seams["partages"] = [{"principal_type": "team", "principal_id": "3", "role": "contributor",
-                          "expired": False}]
+def test_un_brouillon_prive_n_est_pas_bloque_il_est_averti_en_tete(seams):
     html = "<script>" + ";".join(f'oto.rows("leads", {{orderBy: "f{i}"}})'
                                  for i in range(40)) + "</script>"
     out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD, html=html))
     assert len(out["warnings"]) == A.MAX_WARNINGS
-    assert "without `roles`" in out["warnings"][0]
+    assert out["warnings"][0].startswith("Not exposed yet") and "writes_without_roles" in \
+        out["warnings"][0]
+    assert seams["update"]
+
+
+def test_une_app_d_avant_le_standard_refuse_toute_ecriture_qui_la_laisse_dehors(
+        seams, monkeypatch, exige):
+    """Exposée et hors standard : un patch du HTML, un titre, une restauration, une
+    publication qui ne corrigent rien sont refusés ; rien n'est écrit."""
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
+                        else None)
+    seams["partages"] = [UTILISER]
+    seams["old_manifest"] = GOOD
+    for inp in (A.AppInput(op="patch", app_id=5, edits=[{"find": "x", "replace": "y"}]),
+                A.AppInput(op="update", app_id=5, title="Renamed"),
+                A.AppInput(op="update", app_id=5, html="<p>y</p>"),
+                A.AppInput(op="restore", app_id=5, revision_id=3)):
+        _hors_standard(lambda: A._app(CTX, inp))
+    assert seams["update"] == []
+
+
+def test_l_ecriture_qui_corrige_seule_passe(seams, monkeypatch):
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
+                        else None)
+    seams["partages"] = [UTILISER]
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=CONFORME))
+    assert out["app"] and not any("Not exposed yet" in w for w in out.get("warnings", []))
+    (_, _, champs), = seams["update"]
+    assert champs["manifest"]["default_role"] == "viewer"
+
+
+def test_une_app_qui_prete_est_exposee(seams, exige, monkeypatch):
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, acts_as="u1") if i == 5
+                        else None)
+    e = _hors_standard(lambda: A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD)))
+    assert "act_as" in e.message and e.details["exposure"] == ["lends access (act_as)"]
+    out = A._app(CTX, A.AppInput(op="validate", app_id=5, manifest=GOOD))
+    assert out["ok"] is False and out["security_violations"][0]["table"] == "leads"
+    assert A._app(CTX, A.AppInput(op="validate", app_id=5, manifest=CONFORME))["ok"]
+
+
+def test_preter_une_app_hors_standard_est_refuse(seams, exige, monkeypatch):
+    from oto_mcp import roles
+    from oto_mcp.capabilities import apps_appel
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
+                        else None)
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    monkeypatch.setattr(roles, "is_org_member", lambda sub, org: True)
+    monkeypatch.setattr(apps_appel, "prets_permis", lambda org: True)
+    prete = []
+    monkeypatch.setattr(db.apps, "set_acts_as", lambda *a: prete.append(a))
+    e = _hors_standard(lambda: A._app(CTX, A.AppInput(op="act_as", app_id=5, enabled=True,
+                                                      expected_rev="abc")))
+    assert "would lend access" in e.message and prete == []
+    # Cesser de prêter ne se bloque jamais.
+    monkeypatch.setattr(db.apps, "set_acts_as", lambda *a: dict(ROW, id=5, acts_as=None))
+    A._app(CTX, A.AppInput(op="act_as", app_id=5, enabled=False))
+
+
+def test_partage_par_defaut_en_utiliser_a_la_naissance_refuse_la_creation(seams, exige):
+    seams["defaut"] = "contributor"
+    e = _hors_standard(lambda: A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD)))
+    assert "default sharing" in e.message
+    assert seams["create"] == [] and seams["grants"] == []
+    assert A._app(CTX, A.AppInput(op="validate", manifest=GOOD))["ok"] is False
+    assert A._app(CTX, A.AppInput(op="create", title="x", manifest=CONFORME))["app"]
+    for role in ("viewer", "editor"):  # Voir n'écrit pas ; Modifier réécrit le manifeste
+        seams["defaut"] = role
+        assert A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))["app"]
+
+
+def test_poser_un_role_sur_une_app_hors_standard_est_refuse(seams, exige, monkeypatch):
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest={
+        **GOOD, "roles": {"viewer": {}}, "default_role": "viewer"}) if i == 5 else None)
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    seams["partages"] = [UTILISER]
+    e = _hors_standard(lambda: A._app(CTX, A.AppInput(
+        op="set_role", app_id=5, principal_type="user", principal_id="u2", role="viewer")))
+    assert e.details["violations"][0]["rule"] == "default_role_writes"
+
+
+def test_poser_un_role_que_le_brouillon_corrige_passe(seams, monkeypatch):
+    """Une app d'avant le standard prépare ses rôles au brouillon : `set_role` se juge
+    sur lui, puis la publication la corrige."""
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
+                        else None)
+    monkeypatch.setattr(db.app_versions, "draft", lambda i: {"manifest": CONFORME})
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    monkeypatch.setattr(db.apps, "through_app_of", lambda i: [])
+    monkeypatch.setattr(db.apps, "set_app_role", lambda *a: True)
+    monkeypatch.setattr(db.apps, "app_role_grants", lambda rid: [])
+    seams["partages"] = [UTILISER]
+    A._app(CTX, A.AppInput(op="set_role", app_id=5, principal_type="user",
+                           principal_id="u2", role="member"))
+
+
+def test_partager_en_utiliser_une_app_hors_standard_est_refuse(seams, exige, monkeypatch):
+    from oto_mcp.capabilities import resources
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
+                        else None)
+    inp = resources.ResourceInput(op="share", resource_type="app", resource_id="5")
+    e = _hors_standard(lambda: resources._standard_d_app(inp, "5", "contributor",
+                                                         ("user", "u2")))
+    assert "would be shared as Use" in e.message
+    _hors_standard(lambda: resources._standard_d_app(inp, "5", "contributor", None))
+    resources._standard_d_app(inp, "5", "viewer", ("user", "u2"))  # Voir : n'écrit rien
+    resources._standard_d_app(inp, "5", "editor", ("user", "u2"))  # Modifier : réécrit
+    resources._standard_d_app(inp, "5", "contributor", ("user", "u1"))  # à qui la possède
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=CONFORME))
+    resources._standard_d_app(inp, "5", "contributor", ("user", "u2"))
 
 
 
 def test_ecrire_les_fichiers_d_une_app_en_arbre_juge_ses_partages(seams, monkeypatch):
     """Une app en arbre (brouillon comme vivante) : l'écriture de ses fichiers lit ses
-    partages, comme un `patch` — l'avertissement d'une app ouverte sans rôles y sort."""
+    partages, comme un `patch` — partagée en Utiliser, elle est exposée : averti
+    réglage éteint, refusé réglage allumé."""
     monkeypatch.setattr(A.V, "ecrire", lambda ctx, row, **k: {"rev": "r2"})
     monkeypatch.setattr(A, "_devenir_auteur_ou_refus", lambda ctx, row: "u1")
     monkeypatch.setattr(A, "_update", lambda *a, **k: {**ROW, "rev": "r2"})
-    seams["partages"] = [{"principal_type": "user", "principal_id": "u2", "role": "viewer",
-                          "expired": False}]
+    seams["partages"] = [UTILISER]
     clean, _ = M.forme(GOOD)
     row = dict(ROW, manifest=clean)
     for draft in (True, False):
         out = A._ecrire_l_arbre(CTX, row, {"draft": draft, "manifest": clean, "rev": "abc"},
                                 None, "<p>y</p>", None)
-        assert "without `roles`" in out["warnings"][0], draft
+        assert out["warnings"][0].startswith("This app is shared as Use"), draft
+        assert "writes_without_roles" in out["warnings"][0]
+    monkeypatch.setenv(A.ENV_STANDARD_EXIGE, "1")
+    for draft in (True, False):
+        _hors_standard(lambda: A._ecrire_l_arbre(
+            CTX, row, {"draft": draft, "manifest": clean, "rev": "abc"}, None, "<p>y</p>",
+            None))
+
+
+def test_un_partage_utiliser_en_attente_expose_l_app(seams, exige):
+    """Un partage Utiliser vers une adresse sans compte deviendra vivant à l'inscription
+    sans repasser par le standard : il expose l'app dès qu'il est posé."""
+    seams["en_attente"] = [{"resource_role": "contributor"}]
+    e = _hors_standard(lambda: A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD)))
+    assert "pending Use share" in e.message
+    seams["en_attente"] = [{"resource_role": "viewer"}]
+    assert A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))["app"]
+
+
+def test_set_role_se_juge_sur_la_version_en_ligne_qui_declare_le_role(seams, monkeypatch,
+                                                                      exige):
+    """La version en ligne déclare le rôle : c'est elle qui sert, elle qui se juge — un
+    brouillon conforme n'y change rien."""
+    en_ligne = {**GOOD, "roles": {"viewer": {}, "member": {}}, "default_role": "viewer"}
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=en_ligne)
+                        if i == 5 else None)
+    monkeypatch.setattr(db.app_versions, "draft", lambda i: {"manifest": CONFORME})
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    seams["partages"] = [UTILISER]
+    _hors_standard(lambda: A._app(CTX, A.AppInput(
+        op="set_role", app_id=5, principal_type="user", principal_id="u2", role="member")))
+
+
+def test_rendre_un_partage_au_role_par_defaut_se_juge_comme_ce_role(seams, monkeypatch,
+                                                                    exige):
+    """`set_role` sans rôle rend le partage au rôle par défaut, qui peut écrire PLUS que
+    le rôle quitté : jugé comme `set_role role=<default_role>` — refusé sur une app
+    exposée hors standard, permis sur une app au standard."""
+    hors = {**GOOD, "roles": {"viewer": {}}, "default_role": "viewer"}
+    app = {"manifest": hors}
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=app["manifest"])
+                        if i == 5 else None)
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    monkeypatch.setattr(db.apps, "through_app_of", lambda i: [])
+    poses = []
+    monkeypatch.setattr(db.apps, "set_app_role", lambda *a: poses.append(a) or True)
+    seams["partages"] = [UTILISER]
+    _hors_standard(lambda: A._app(CTX, A.AppInput(
+        op="set_role", app_id=5, principal_type="user", principal_id="u2", role=None)))
+    assert poses == []
+    app["manifest"] = CONFORME
+    A._app(CTX, A.AppInput(op="set_role", app_id=5, principal_type="user",
+                           principal_id="u2", role=None))
+    assert poses
+
+
+def test_poser_un_perimetre_se_juge_sur_les_perimetres_qu_il_laisse(seams, monkeypatch,
+                                                                     exige):
+    """`set_scope` qui POSE un périmètre fait de sa colonne une colonne de périmètre : si
+    un rôle sans périmètre l'écrit, refusé avant d'écrire ; un périmètre sur une colonne
+    que personne n'écrit passe."""
+    from oto_mcp.datastore import core
+    manifeste = {"tables": {"leads": {"table": "12", "fields": ["name", "status"],
+                                      "set": {"status": ["ok", "no"]}}},
+                 "roles": {"viewer": {"tables": {"leads": {"set": {}, "add": []}}},
+                           "member": {}},
+                 "default_role": "viewer"}
+    clean, _ = M.forme(manifeste)
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=clean)
+                        if i == 5 else None)
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    monkeypatch.setattr(db.apps, "through_app_of", lambda i: [])
+
+    class _S:
+        def get_schema(self, ns):
+            return {"fields": [{"key": "name", "type": "text"},
+                               {"key": "status", "type": "text"}]}
+    monkeypatch.setattr(core, "make_store", lambda sub: _S())
+    seams["partages"] = [UTILISER]
+    seams["vivants"] = [{"principal_type": "user", "principal_id": "u2", "role": "contributor",
+                         "app_role": None, "app_scope": None, "expires_at": None}]
+    poses = []
+    monkeypatch.setattr(db.apps, "set_app_scope", lambda *a: poses.append(a) or True)
+    e = _hors_standard(lambda: A._app(CTX, A.AppInput(
+        op="set_scope", app_id=5, principal_type="user", principal_id="u2",
+        scope={"leads": {"status": "ok"}})))
+    assert e.details["violations"][0]["rule"] == "scope_field_write" and poses == []
+    A._app(CTX, A.AppInput(op="set_scope", app_id=5, principal_type="user",
+                           principal_id="u2", scope={"leads": {"name": "Acme"}}))
+    assert poses
+
+
+
+def _app_hors_standard_ailleurs(seams, monkeypatch, scope_en_place):
+    """Une app exposée, déjà hors standard sur un autre tableau (« notes »), dont le
+    partage de u2 porte `scope_en_place` ; rend la liste des périmètres écrits."""
+    from oto_mcp.datastore import core
+    manifeste = {"tables": {"leads": {"table": "12", "fields": ["name", "status", "city"],
+                                      "set": {"status": ["ok", "no"]}},
+                            "notes": {"table": "13", "fields": ["body"],
+                                      "set": {"body": ["a", "b"]}}},
+                 "roles": {"viewer": {"tables": {"leads": {"set": {}, "add": []},
+                                                 "notes": True}},
+                           "member": {}},
+                 "default_role": "viewer"}
+    clean, _ = M.forme(manifeste)
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=clean)
+                        if i == 5 else None)
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    monkeypatch.setattr(db.apps, "through_app_of", lambda i: [])
+
+    class _S:
+        def get_schema(self, ns):
+            return {"fields": [{"key": k, "type": "text"}
+                               for k in ("name", "status", "city", "body")]}
+    monkeypatch.setattr(core, "make_store", lambda sub: _S())
+    seams["partages"] = [UTILISER]
+    seams["vivants"] = [{"principal_type": "user", "principal_id": "u2", "role": "contributor",
+                         "app_role": None, "app_scope": scope_en_place, "expires_at": None}]
+    from oto_mcp.capabilities import apps_garde_fous as G
+    assert "default_role_writes" in [v["rule"] for v in G.violations(clean)]
+    poses = []
+    monkeypatch.setattr(db.apps, "set_app_scope", lambda *a: poses.append(a) or True)
+    return poses
+
+
+def _scope(scope):
+    return A.AppInput(op="set_scope", app_id=5, principal_type="user", principal_id="u2",
+                      scope=scope)
+
+
+def test_sur_une_app_hors_standard_seul_un_perimetre_qui_restreint_passe(seams, monkeypatch,
+                                                                         exige):
+    """App exposée déjà hors standard ailleurs : restreindre (garder chaque contrainte en
+    place et en ajouter) passe s'il n'ajoute rien ; lever, changer une valeur ou retirer
+    un champ élargit et se refuse ; restreindre sur une colonne qu'un rôle non borné
+    écrit AJOUTE une violation, seule nommée."""
+    poses = _app_hors_standard_ailleurs(seams, monkeypatch, {"12": {"name": "Acme"}})
+    A._app(CTX, _scope({"leads": {"name": "Acme", "city": "Paris"}}))
+    assert len(poses) == 1
+    for elargit in (None, {"leads": {"name": "Beta"}}, {"leads": {"city": "Paris"}}):
+        _hors_standard(lambda: A._app(CTX, _scope(elargit)))
+    assert len(poses) == 1
+    e = _hors_standard(lambda: A._app(CTX, _scope({"leads": {"name": "Acme",
+                                                              "status": "ok"}})))
+    assert [v["rule"] for v in e.details["violations"]] == ["scope_field_write"]
+    assert len(poses) == 1
+
+
+def test_un_perimetre_se_juge_aussi_seul(seams, monkeypatch, exige):
+    """Le périmètre posé se juge aussi contre l'app sans périmètre : qu'un autre partage
+    borne déjà la même colonne ne l'excuse pas."""
+    poses = _app_hors_standard_ailleurs(seams, monkeypatch, None)
+    seams["vivants"].append({"principal_type": "user", "principal_id": "u3",
+                             "role": "contributor", "app_role": None,
+                             "app_scope": {"12": {"status": "no"}}, "expires_at": None})
+    e = _hors_standard(lambda: A._app(CTX, _scope({"leads": {"status": "ok"}})))
+    assert [v["rule"] for v in e.details["violations"]] == ["scope_field_write"]
+    assert poses == []
+
+
+def test_desarchiver_une_app_exposee_se_juge_archiver_jamais(seams, monkeypatch, exige):
+    """Désarchiver rend l'app à ses partages Utiliser : jugée comme l'app en ligne
+    qu'elle redevient. Archiver retire une exposition : jamais bloqué, et sans verrou ;
+    désarchiver tient le verrou de l'app."""
+    archives = []
+    monkeypatch.setattr(db.apps, "set_archived",
+                        lambda i, a: archives.append(a) or dict(ROW, id=i))
+    seams["partages"] = [UTILISER]
+    clean, _ = M.forme(GOOD)
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=clean))
+    A._app(CTX, A.AppInput(op="archive", app_id=5))
+    _hors_standard(lambda: A._app(CTX, A.AppInput(op="unarchive", app_id=5)))
+    assert archives == [True] and seams["verrous"] == [5]
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=CONFORME))
+    A._app(CTX, A.AppInput(op="unarchive", app_id=5))
+    assert archives == [True, False]
+
+# ── Standard de sécurité, réglage éteint (le défaut) : il avertit, ne refuse pas ──
+
+def test_eteint_une_app_exposee_hors_standard_s_ecrit_avertie_en_tete(seams, monkeypatch):
+    """Réglage éteint : l'écriture d'une app partagée en Utiliser, ou qui prête, passe ;
+    ses violations partent en UN avertissement en tête, qui nomme l'exposition."""
+    seams["partages"] = [UTILISER]
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
+    assert out["app"] and seams["update"]
+    w = out["warnings"][0]
+    assert w.startswith("This app is shared as Use") and "warned, not refused" in w
+    assert "writes_without_roles" in w
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, acts_as="u1") if i == 5
+                        else None)
+    seams["partages"] = []
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
+    assert "lends access (act_as)" in out["warnings"][0]
+
+
+def test_eteint_validate_rend_chaque_violation_sans_refuser(seams, monkeypatch):
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, acts_as="u1") if i == 5
+                        else None)
+    out = A._app(CTX, A.AppInput(op="validate", app_id=5, manifest=GOOD))
+    assert out["ok"] is True and out["security_violations"][0]["table"] == "leads"
+    assert '"default_role": "viewer"' in out["roles_example"]
+    assert out["warnings"][0].startswith("This app lends access")
+    out = A._app(CTX, A.AppInput(op="validate", app_id=5, manifest=CONFORME))
+    assert out["ok"] is True and "security_violations" not in out
+
+
+def test_eteint_la_creation_partagee_par_defaut_passe_avertie(seams):
+    seams["defaut"] = "contributor"
+    out = A._app(CTX, A.AppInput(op="create", title="x", manifest=GOOD))
+    assert out["app"] and seams["create"] and seams["grants"]
+    assert out["warnings"][0].startswith("This app will be shared as Use")
+
+
+def test_eteint_preter_poser_un_role_et_partager_passent(seams, monkeypatch):
+    from oto_mcp import roles
+    from oto_mcp.capabilities import apps_appel, resources
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=GOOD) if i == 5
+                        else None)
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: True)
+    monkeypatch.setattr(roles, "is_org_member", lambda sub, org: True)
+    monkeypatch.setattr(apps_appel, "prets_permis", lambda org: True)
+    class Prete(Exception):
+        """Le prêt est écrit : le standard n'a rien refusé avant."""
+
+    def preter(*a):
+        raise Prete()
+    monkeypatch.setattr(db.apps, "set_acts_as", preter)
+    with pytest.raises(Prete):
+        A._app(CTX, A.AppInput(op="act_as", app_id=5, enabled=True, expected_rev="abc"))
+    inp = resources.ResourceInput(op="share", resource_type="app", resource_id="5")
+    resources._standard_d_app(inp, "5", "contributor", ("user", "u2"))
+
+
+def test_un_brouillon_prive_reglage_eteint_ne_dit_pas_qu_il_serait_refuse_ici(seams):
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, manifest=GOOD))
+    assert "on an instance that enforces" in out["warnings"][0]
+
+
+def test_le_reglage_du_standard_se_lit_en_interrupteur(monkeypatch):
+    from oto_mcp import interrupteurs
+    assert A.standard_exige() is False
+    for brut, attendu in (("", False), ("0", False), ("off", False), ("1", True),
+                          ("on", True)):
+        monkeypatch.setenv(A.ENV_STANDARD_EXIGE, brut)
+        assert A.standard_exige() is attendu
+    monkeypatch.setenv(A.ENV_STANDARD_EXIGE, "peut-etre")
+    with pytest.raises(interrupteurs.InterrupteurIllisible):
+        A.standard_exige()
+
+
+def test_la_description_dit_si_le_standard_refuse():
+    exige = A.description_app(False, True)
+    eteint = A.description_app(False, False)
+    assert "SECURITY STANDARD (a prerequisite, refused otherwise)" in exige
+    assert "SECURITY STANDARD (warned, not refused, on this instance)" in eteint
+    assert "refused otherwise" not in eteint
+    # Les règles sont les mêmes des deux côtés.
+    assert A._REGLES_DU_STANDARD in exige and A._REGLES_DU_STANDARD in eteint
+
 
 # ── op=patch : changer une ligne sans renvoyer le HTML ──────────────────────
 
@@ -1022,3 +1419,57 @@ def test_source_draft_true_sans_brouillon_est_refuse(seams):
 def test_source_refus_nomme(seams):
     assert _refus(lambda: A._app(CTX, A.AppInput(op="source", app_id=5, lines=[0]))).code \
         == "invalid_source"
+
+
+@pytest.mark.parametrize("inp", [
+    dict(op="set_role", principal_type="user", principal_id="u2", role="viewer"),
+    dict(op="set_scope", principal_type="user", principal_id="u2", scope={}),
+    dict(op="grant_through_app", principal_type="user", principal_id="u2", role="viewer"),
+    dict(op="act_as", enabled=True, expected_rev="abc")])
+def test_gouverner_l_app_se_juge_avant_son_verrou(seams, exige, monkeypatch, inp):
+    """Qui lit l'app sans la gouverner est refusé sans la tenir."""
+    monkeypatch.setattr(ownership, "can_govern", lambda *a: False)
+    e = _refus(lambda: A._app(CTX, A.AppInput(app_id=5, **inp)))
+    assert (e.status, e.code) == (403, "forbidden") and seams["verrous"] == []
+
+
+def test_le_partage_par_defaut_se_pose_sous_le_verrou_et_rejuge(seams, exige, monkeypatch):
+    seams["defaut"] = "contributor"
+    assert A._app(CTX, A.AppInput(op="create", title="x", manifest=CONFORME))["app"]
+    assert seams["verrous"] == [5] and len(seams["grants"]) == 1
+    # L'app relue sous le verrou ne respecte plus le standard : le partage n'est pas
+    # posé, l'app reste privée et l'avertissement le dit — la création reste faite.
+    clean, _ = M.forme(GOOD)
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=clean))
+    out = A._app(CTX, A.AppInput(op="create", title="x", manifest=CONFORME))
+    assert out["app"] and len(seams["grants"]) == 1
+    assert out["warnings"][0].startswith("The organization's default sharing was NOT")
+
+
+def test_transferer_une_app_se_juge_sur_le_standard(seams, monkeypatch):
+    from oto_mcp.capabilities import resources as R
+    clean, _ = M.forme(GOOD)
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=clean))
+    inp = R.ResourceInput(op="transfer", resource_type="app", resource_id="5")
+    R._standard_du_transfert(inp, "5")                  # éteint : rien ne se refuse
+    monkeypatch.setenv(A.ENV_STANDARD_EXIGE, "1")
+    e = _hors_standard(lambda: R._standard_du_transfert(inp, "5"))
+    assert "op=transfer" in e.message
+    monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i, manifest=CONFORME))
+    R._standard_du_transfert(inp, "5")
+    R._standard_du_transfert(R.ResourceInput(op="transfer", resource_type="project",
+                                             resource_id="5"), "5")
+
+
+def test_l_app_occupee_a_la_naissance_le_partage_par_defaut_n_est_pas_pose(seams, exige,
+                                                                          monkeypatch):
+    from oto_mcp.capabilities import apps_verrou
+
+    def occupee(app_id):
+        raise AuthzDenied(409, "conflict", apps_verrou._OCCUPEE)
+    monkeypatch.setattr(apps_verrou, "tenir", occupee)
+    seams["defaut"] = "contributor"
+    out = A._app(CTX, A.AppInput(op="create", title="x", manifest=CONFORME))
+    assert out["app"] and seams["create"] and seams["grants"] == []
+    assert out["warnings"][0].startswith("The organization's default sharing was NOT")
+    assert "nothing was written" not in " ".join(out["warnings"])

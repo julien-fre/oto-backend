@@ -582,11 +582,25 @@ def _prepare_database() -> None:
         return
     _PREPARED = True
     debut = time.monotonic()
-    # init_db idempotent — utile pour que les tables existent avant que
-    # le middleware (per-user disabled_tools) ne les interroge.
-    # Pas de filet ici, et c'est la seule étape qui n'en a pas : sans schéma, il n'y a
-    # rien à servir. Voir le banc `tests/test_boot_schema_refuse.py`.
-    db.init_db()
+    # L'URL du propriétaire n'entre jamais dans le service, quel que soit le régime
+    # (docs/role-applicatif.md) : refus avant tout ordre.
+    # Puis le rôle : déclaré, il doit être un rôle applicatif et avoir tous les droits de
+    # sa table ; sinon refus de démarrer, l'ancienne couleur continue de servir.
+    from . import role_applicatif
+    role_applicatif.refuser_l_url_des_migrations()
+    role_applicatif.controler_le_demarrage()
+    if role_applicatif.role_declare() is None:
+        # Régime d'avant la bascule : init_db idempotent — utile pour que les tables
+        # existent avant que le middleware (per-user disabled_tools) ne les interroge.
+        # Pas de filet ici, et c'est la seule étape qui n'en a pas : sans schéma, il n'y
+        # a rien à servir. Voir le banc `tests/test_boot_schema_refuse.py`.
+        db.init_db()
+    else:
+        # Rôle applicatif déclaré : aucun DDL au démarrage. Le schéma a été joué par
+        # l'étape des migrations de la livraison (`oto-mcp base preparer`), sous le
+        # propriétaire, avant que cette couleur ne démarre.
+        logger.info("boot: schéma non joué — %s posée, la livraison l'a préparé "
+                    "(oto-mcp base preparer)", role_applicatif.REGIME)
     # Suppression du perso : tout user existant sans org reçoit son espace maison
     # (one-shot idempotent, no-op aux boots suivants).
     try:
@@ -1225,6 +1239,12 @@ def main():
     # `egress.verifier_reglages`.
     from . import egress
     egress.verifier_reglages()
+
+    # L'ancienne clé de signature (`OTO_MCP_OAUTH_STATE_SECRET_PREVIOUS`), posée le temps
+    # d'une rotation : égale à la clé courante, elle refuse le démarrage ici, jamais une
+    # rotation qui n'en est pas une en silence. Cf. `cle_de_signature`.
+    from . import cle_de_signature
+    cle_de_signature.verifier_reglages()
 
     # Le trousseau du coffre : les modes de clé sont DÉCLARÉS (plate, Key Manager) ; une
     # déclaration incohérente, aucune clé, ou Key Manager injoignable refuse le démarrage

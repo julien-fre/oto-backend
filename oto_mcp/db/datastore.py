@@ -35,7 +35,7 @@ from .paths import (  # noqa: F401
     split_layer,
     split_list_path,
 )
-from ._conn import HorsPoolSature, _connect, _connect_autocommit
+from ._conn import _connect
 from .estampille import ecriture_de_lignes
 # Construction des requêtes : extraite dans `query` (#325), ré-exportée ici pour que
 # la surface plate `db.<fn>` et tous les appelants restent inchangés.
@@ -103,6 +103,7 @@ from .query import (  # noqa: F401
     group_key,
     order_health_sql,
     thin_read_cte_sql,
+    typed_order_keys_sql,
     typed_order_sql,
 )
 from .users import upsert_user
@@ -150,34 +151,34 @@ def datastore_find_row_id_by_key(ns_id: int, key_field: str, key_value) -> Optio
     """Trouve le `row_id` d'une row par une CLÉ MÉTIER, pour la dédup d'un batch
     write. Renvoie le plus ancien match (ordre stable) ou None.
 
-    ⚠️ L'expression vient de `bkey_index_expr` — LA MÊME que celle de l'index, à la
-    chaîne près. Le planner ne sert un index d'EXPRESSION que si le `WHERE` porte
-    exactement la sienne : un écart ne casserait rien de visible (la déduplication
-    marcherait) et ferait simplement partir chaque lookup en seq scan. C'est la panne
-    qu'on ne voit qu'au moment où le namespace est assez gros pour qu'elle coûte.
+    Deux chemins, un seul aller-retour : la clé que DÉCLARE le tableau se lit dans la
+    colonne matérialisée `bkey`, servie par l'index unique `(ns_id, bkey)`
+    (`db/cle_metier.py`) ; une autre colonne (le `key=` d'un lot, une clé non déclarée)
+    se compare sur l'expression de lecture (`bkey_index_expr`), sans index, comme avant.
+    Le tableau ne se lit qu'une fois (CTE), et chaque branche ne s'exécute que si elle
+    est la bonne (filtre évalué une fois) : le plan générique d'une requête préparée
+    garde l'index, `ns_id` y étant une colonne et non plus un prédicat partiel (oto#225).
 
     `key_value` = la valeur DÉBALLÉE (`unwrap`). Son texte est rendu par la BASE
     (`#>> '{}'` sur son JSON), comme `data->>k` rend celui de la case : `true` et non
     `True`, `5.0` et non une conversion Python (oto#223). Une chaîne rend son texte
-    nu, un nombre et `"5"` se retrouvent, comme dans l'index.
-
-    ⚠️ **`ns_id` est un LITTÉRAL, pas un paramètre** (oto#225), comme dans le prédicat
-    de l'index partiel (`WHERE ns_id = <littéral> …`). psycopg prépare côté serveur une
-    requête répétée sur une connexion ; PostgreSQL peut alors retenir un plan GÉNÉRIQUE,
-    où un `ns_id` paramétré ne prouve plus le prédicat : l'index n'est plus empruntable
-    et le lookup lit tout le tableau. Mesuré sur PostgreSQL 17, 50 000 lignes : 0,01 ms
-    et 3 blocs par l'index, 29 ms et 962 blocs sans. Le basculement n'est pas théorique :
-    la requête préparée est partagée, sur une connexion, par tous les tableaux dont la
-    clé porte le même nom, et cinq lookups sur un grand tableau SANS index (clé `key=`
-    non déclarée, index manquant) l'ont provoqué pour les suivants (mesuré). Le littéral
-    rend le plan générique aussi bon que le personnalisé. `int()` : jamais une saisie."""
+    nu, un nombre et `"5"` se retrouvent, comme dans `bkey`."""
     from psycopg import sql as _sql
     q = _sql.SQL(
-        "SELECT row_id FROM datastore_rows WHERE ns_id = {ns} AND {e} = (%s::jsonb #>> '{{}}') "
+        "WITH d AS MATERIALIZED (SELECT COALESCE(schema->>'key' = %(k)s, false) AS declaree "
+        "  FROM user_datastores WHERE id = %(ns)s) "
+        "(SELECT row_id, created_at FROM datastore_rows "
+        "  WHERE ns_id = %(ns)s AND bkey = (%(v)s::jsonb #>> '{{}}') "
+        "    AND (SELECT declaree FROM d)) "
+        "UNION ALL "
+        "(SELECT row_id, created_at FROM datastore_rows "
+        "  WHERE ns_id = %(ns)s AND {e} = (%(v)s::jsonb #>> '{{}}') "
+        "    AND NOT (SELECT declaree FROM d)) "
         "ORDER BY created_at ASC LIMIT 1"
-    ).format(ns=_sql.Literal(int(ns_id)), e=bkey_index_expr(key_field))
+    ).format(e=bkey_index_expr(key_field))
     with _connect() as conn:
-        row = conn.execute(q, (json.dumps(key_value),)).fetchone()
+        row = conn.execute(q, {"k": str(key_field), "ns": int(ns_id),
+                               "v": json.dumps(key_value)}).fetchone()
         return row["row_id"] if row else None
 
 
@@ -198,25 +199,20 @@ def datastore_textes_de_cle(valeurs: list) -> list[str]:
 
 
 # ── Clé métier = contrainte (#109 ch.3) ──────────────────────────────────────
-# Quand `schema.key` est déclarée, elle cesse d'être purement applicative : un
-# index UNIQUE PARTIEL par namespace (`ds_bkey_<ns_id>`, expression `bkey_index_expr`
-# — la règle de lecture depuis oto#223 —, prédicat ns_id littéral + clé non nulle)
-# rend la dédup concurrent-safe (deux writes parallèles du même member_id ⇒ le
-# perdant prend une UniqueViolation, convertie en update par le store) et le lookup
-# indexé, en plan personnalisé comme générique (ns_id littéral aussi, oto#225). Cycle de vie : posé/déposé par
-# `set_schema` (source unique de schema.key) + migration boot pour l'existant.
-
-def _bkey_index_name(ns_id: int) -> str:
-    return f"ds_bkey_{int(ns_id)}"
-
+# Quand `schema.key` est déclarée, elle cesse d'être purement applicative : la colonne
+# `bkey` la porte, calculée par déclencheur, et UN index unique partiel `(ns_id, bkey)`
+# rend la dédup concurrent-safe (deux writes parallèles du même member_id ⇒ le perdant
+# prend une UniqueViolation, convertie en update par le store) et le lookup indexé.
+# Aucun DDL ici : colonne, déclencheurs et index naissent d'une révision
+# (`db/cle_metier.py`). Les fonctions ci-dessous LISENT et fusionnent, en DML.
 
 def datastore_key_dup_groups(ns_id: int, key: str, limit: int = 10) -> list[dict]:
     """Valeurs de clé métier en DOUBLON dans les rows existantes — `[{value, n}]`,
-    plus gros groupes d'abord. Sert le refus actionnable de `set_schema` (on ne
-    pose pas un UNIQUE sur des données sales sans le dire).
+    plus gros groupes d'abord. Sert le refus actionnable de `set_schema` quand la clé
+    CHANGE : le recalcul de `bkey` heurterait l'index unique, on le dit avant.
 
-    Comparées sur `bkey_index_expr`, l'expression MÊME de l'index (oto#223) : un
-    doublon vu ici est exactement ce qui ferait échouer sa pose, et rien d'autre."""
+    Comparées sur `bkey_index_expr`, la règle même de `bkey` (`cle_metier.FONCTION`,
+    oto#223) : un doublon vu ici est exactement ce qui ferait échouer le recalcul."""
     from psycopg import sql as _sql
     q = _sql.SQL(
         "SELECT {e} AS value, COUNT(*) AS n FROM datastore_rows "
@@ -451,9 +447,11 @@ def datastore_merge_key_duplicates(ns_id: int, key: str) -> int:
     write), puis supprime les plus récentes. Renvoie le nombre de rows supprimées.
     Une transaction par groupe (échec isolé, jamais de demi-merge).
 
-    Groupées sur `bkey_index_expr`, l'expression de l'index (oto#223) : une case qui
-    ne sert aucune valeur ne fusionne avec rien, et une clé nue fusionne avec la même
-    clé enveloppée — ce que l'index, posé juste après, refuserait sinon."""
+    Groupées sur `bkey_index_expr`, la règle de `bkey` (oto#223) : une case qui ne
+    sert aucune valeur ne fusionne avec rien, et une clé nue fusionne avec la même clé
+    enveloppée — ce que l'index unique refuserait sinon. Ne sert plus qu'à résorber un
+    existant que l'index n'a pas encore couvert (`oto-mcp maintenance cles-en-doublon`) :
+    l'index posé, aucun doublon ne naît plus."""
     from psycopg import sql as _sql
     removed = 0
     expr = bkey_index_expr(key)
@@ -489,199 +487,9 @@ def datastore_merge_key_duplicates(ns_id: int, key: str) -> int:
     return removed
 
 
-class KeyIndexUnavailable(RuntimeError):
-    """La pose de l'index d'unicité de clé métier n'a pas abouti DANS SA BORNE.
-
-    Ce n'est pas une erreur de schéma : le schéma est écrit, la clé est déclarée, et
-    le chemin d'écriture applicatif (lookup-puis-insert de `datastore/core.py`)
-    continue de rapprocher les lignes sur cette clé. Ce qui manque est la garantie
-    ANTI-COURSE que l'index apporte en plus — et `oto-mcp maintenance key-indexes`
-    la repose au tir suivant, puisqu'il balaie justement les namespaces à clé
-    déclarée dont l'index est absent.
-
-    Elle existe pour que l'appelant puisse le DIRE plutôt que rendre un 500 opaque
-    sur un schéma pourtant posé (incident du 2026-09-01)."""
-
-
-class KeyIndexStillEnforced(RuntimeError):
-    """Le RETRAIT de l'index d'unicité n'a pas abouti dans sa borne — il est encore là.
-
-    Sœur exacte de `KeyIndexUnavailable`, et son contraire : là, une contrainte
-    manquait ; ici une contrainte SURVIT à la clé qui la déclarait. La conséquence
-    n'est pas symétrique — un index qu'aucun schéma ne déclare refuse des écritures
-    au nom d'une clé que `data_get_schema` ne montre plus. Personne ne peut relier
-    le refus à sa cause.
-
-    Elle existe pour la même raison que sa sœur : le schéma est déjà écrit quand le
-    retrait coupe, donc l'appelant doit pouvoir le DIRE."""
-
-
-def datastore_ensure_key_index(ns_id: int, key: str, *, bornee: bool = True) -> None:
-    """Pose l'index UNIQUE partiel de clé métier du namespace (dépose l'ancien —
-    la clé a pu changer). Nom déterministe `ds_bkey_<ns_id>` (int → sûr) ; la clé
-    est un LITTÉRAL composé via psycopg.sql (le DDL ne se paramètre pas).
-
-    ⚠️ **Travail bloquant : jamais depuis le thread de l'event loop.** Les deux
-    adaptateurs de capacité y veillent (handler sync → threadpool) ; un appelant qui
-    invente son propre chemin doit faire pareil.
-
-    `bornee=True` (défaut, chemin de REQUÊTE) : lève `KeyIndexUnavailable` quand la
-    borne coupe — le schéma reste posé, la maintenance reprend l'index. `bornee=False`
-    pour le travail de FOND, qui a le droit d'attendre son tour."""
-    from psycopg import sql as _sql
-    name = _bkey_index_name(ns_id)
-    expr = bkey_index_expr(key)
-    # CRÉER AVANT DE DÉPOSER, et jamais l'inverse : un DROP suivi d'un CREATE laisse
-    # une fenêtre où RIEN n'impose l'unicité, et un batch concurrent y insère des
-    # doublons que l'index neuf ne pourra plus se créer par-dessus. Les deux
-    # coexistent sans conflit — sur une ligne plate, les deux expressions rendent la
-    # même valeur.
-    #
-    # CONCURRENTLY ne bloque pas les écritures pendant la construction, et REFUSE de
-    # tourner dans une transaction (vérifié) — d'où la connexion autocommit. Mesuré :
-    # 40 ms sur 50 000 lignes, contre 32 ms pour l'ancienne forme plate.
-    #
-    # Ce qu'il ne dit PAS de lui-même : avant de construire, il attend la fin de toute
-    # transaction ouverte avant lui. Une lecture inoffensive suffit à le retenir aussi
-    # longtemps qu'elle dure — d'où la borne posée sur la connexion, et le rattrapage
-    # ci-dessous quand elle coupe.
-    tmp = _sql.Identifier(name + "_v2")
-    try:
-        with _connect_autocommit(bornee=bornee) as conn:
-            try:
-                conn.execute(_sql.SQL("DROP INDEX IF EXISTS {t}").format(t=tmp))
-                conn.execute(_sql.SQL(
-                    "CREATE UNIQUE INDEX CONCURRENTLY {t} ON datastore_rows (({e})) "
-                    "WHERE ns_id = {ns} AND {e} IS NOT NULL"
-                ).format(t=tmp, e=expr, ns=_sql.Literal(int(ns_id))))
-                conn.execute(_sql.SQL("DROP INDEX IF EXISTS {n}").format(
-                    n=_sql.Identifier(name)))
-                conn.execute(_sql.SQL("ALTER INDEX {t} RENAME TO {n}").format(
-                    t=tmp, n=_sql.Identifier(name)))
-            except Exception as e:
-                # ⚠️ **On rattrape TOUTE interruption, pas une liste de causes.** Un
-                # `CREATE INDEX CONCURRENTLY` coupé laisse son index INVALIDE derrière lui
-                # — et un unique invalide peut continuer d'imposer sa contrainte aux
-                # écritures suivantes. On le retire tout de suite : le laisser ferait
-                # refuser des écritures au nom d'un index que personne ne sait nommer.
-                #
-                # ⚠️ **Ce bloc ne listait que deux causes, et il en manquait une vivante.**
-                # Constaté en production le 07/09/2026 à 23:40 UTC : un `DeadlockDetected`
-                # sur cette route. Il n'est PAS une sous-classe de `LockNotAvailable` ni de
-                # `QueryCanceled` — ce sont trois sœurs sous `OperationalError` — donc il
-                # traversait : l'appelant recevait une erreur interne, **et surtout le
-                # nettoyage ne tournait pas**. L'index invalide restait.
-                #
-                # La leçon est dans la FORME, pas dans la cause manquante : l'invariant
-                # est « toute interruption laisse un index à retirer », et une liste
-                # d'exceptions ne peut pas exprimer un invariant — elle ne peut
-                # qu'énumérer ce qu'on a rencontré jusqu'ici. Le nettoyage est donc
-                # inconditionnel ; seul le MESSAGE distingue les causes.
-                #
-                # Best-effort ET COURT : ce DROP réclame un verrou exclusif, donc il se
-                # heurte au même mur que ce qu'on vient de subir — le tenter au budget
-                # plein doublerait le temps d'échec pour rien.
-                try:
-                    conn.execute("SET lock_timeout = '250ms'")
-                    conn.execute(_sql.SQL("DROP INDEX IF EXISTS {t}").format(t=tmp))
-                # noqa: SILENT — nettoyage d'appoint ; la 1re ligne du prochain appel refait le geste
-                except Exception:
-                    logger.warning("ds_bkey ns=%s : index temporaire non nettoyé",
-                                   ns_id, exc_info=True)
-
-                if not isinstance(e, _POSE_INTERROMPUE):
-                    # Pas une contention : une vraie panne. Le nettoyage a eu lieu, et
-                    # l'erreur remonte telle quelle — la traduire en « réessaie plus tard »
-                    # ferait attendre un tir suivant qui échouera pareil.
-                    raise
-
-                # La cause tient en un mot, et il change ce que l'appelant doit en penser :
-                # une transaction qui retenait le geste se résorbe seule, un interblocage
-                # dit que deux poses se sont croisées.
-                pourquoi = ("deux poses de schéma se sont croisées"
-                            if isinstance(e, psycopg.errors.DeadlockDetected)
-                            else "une transaction ouverte le retenait")
-                raise KeyIndexUnavailable(
-                    f"index d'unicité de `{key}` : la base ne l'a pas laissé se poser dans "
-                    f"sa borne — {pourquoi}. Le schéma EST écrit et "
-                    "la clé reste rapprochée à l'écriture ; c'est la garantie anti-course "
-                    "qui manque, et la maintenance la repose au tir suivant.") from e
-    except HorsPoolSature as e:
-        # Plus de place hors pool (#1141) : même issue qu'une borne qui coupe —
-        # le schéma est écrit, la maintenance reprend le geste.
-        raise KeyIndexUnavailable(
-            f"index d'unicité de `{key}` : aucune connexion de DDL n'était libre "
-            "pour le poser. Le schéma EST écrit et la clé reste rapprochée à "
-            "l'écriture ; la maintenance repose l'index au tir suivant.") from e
-
-
-#: Les interruptions qui disent « la base n'a pas pu poser l'index MAINTENANT »,
-#: par opposition à une vraie panne. Les trois sont sœurs sous `OperationalError` —
-#: aucune n'attrape les autres, et c'est ce qui a laissé passer l'interblocage.
-_POSE_INTERROMPUE = (
-    psycopg.errors.LockNotAvailable,
-    psycopg.errors.QueryCanceled,
-    psycopg.errors.DeadlockDetected,
-)
-
-
-def datastore_drop_key_index(ns_id: int, *, bornee: bool = True) -> None:
-    """Dépose l'index d'unicité — ET le temporaire `_v2` qu'une pose coupée aurait
-    pu laisser (sinon un unique orphelin continue de refuser des écritures pour une
-    clé qui n'est plus déclarée).
-
-    ⚠️ **Borné comme la pose, et pour la même raison** (oto#82). Ce geste tournait sur
-    le pool de requête, où `lock_timeout` n'existe pas et `statement_timeout` vaut 0 :
-    mesuré **5,72 s d'attente derrière une simple lecture de 6 s**, borne réglée à
-    300 ms et ignorée. Et l'attente ne retient pas que l'appelant — `DROP INDEX`
-    réclame un `AccessExclusiveLock` sur `datastore_rows`, table COMMUNE à tous les
-    tableaux, et une demande de verrou exclusif se met en file DEVANT les lecteurs et
-    écrivains suivants. Un tableau qui perd sa clé arrêtait donc le voisinage.
-
-    Lève `KeyIndexStillEnforced` quand la borne coupe : l'index est encore là, et le
-    schéma qui ne le déclare plus est déjà écrit. `bornee=False` pour le travail de
-    FOND, qui a le droit d'attendre son tour."""
-    from psycopg import sql as _sql
-    name = _bkey_index_name(ns_id)
-    try:
-        with _connect_autocommit(bornee=bornee) as conn:
-            try:
-                conn.execute(_sql.SQL("DROP INDEX IF EXISTS {n}").format(
-                    n=_sql.Identifier(name)))
-                conn.execute(_sql.SQL("DROP INDEX IF EXISTS {t}").format(
-                    t=_sql.Identifier(name + "_v2")))
-            except _POSE_INTERROMPUE as e:
-                # Même forme que la pose : on ne traduit QUE la contention. Une vraie panne
-                # remonte telle quelle — annoncer « réessaie » ferait attendre un tir
-                # suivant qui échouera pareil.
-                pourquoi = ("pris dans un interblocage"
-                            if isinstance(e, psycopg.errors.DeadlockDetected)
-                            else "retenu par une transaction ouverte")
-                raise KeyIndexStillEnforced(
-                    f"l'ancienne contrainte d'unicité du tableau est TOUJOURS en place "
-                    f"(son retrait a été {pourquoi}) : une écriture que le nouveau schéma "
-                    f"autorise peut encore être refusée au nom de la clé retirée. Repose "
-                    f"le même schéma pour réessayer le retrait — la maintenance, elle, ne "
-                    f"balaie que les index MANQUANTS.") from e
-    except HorsPoolSature as e:
-        # Plus de place hors pool (#1141) : même issue qu'une borne qui coupe — et
-        # la maintenance ne reprend pas un retrait, c'est l'appelant qui repose.
-        raise KeyIndexStillEnforced(
-            "l'ancienne contrainte d'unicité du tableau est TOUJOURS en place : "
-            "aucune connexion de DDL n'était libre pour la retirer. Repose le même "
-            "schéma pour réessayer le retrait.") from e
-
-
-def datastore_has_key_index(ns_id: int) -> bool:
-    with _connect() as conn:
-        row = conn.execute("SELECT 1 FROM pg_indexes WHERE indexname = %s",
-                           (_bkey_index_name(ns_id),)).fetchone()
-        return row is not None
-
-
 def datastores_with_key() -> list[dict]:
-    """Namespaces dont le schéma déclare une clé métier — `[{id, key}]` (migration
-    boot #109 ch.3 : matérialiser la clé en contrainte sur l'existant)."""
+    """Namespaces dont le schéma déclare une clé métier — `[{id, key}]` (la fusion des
+    doublons, `oto-mcp maintenance cles-en-doublon`)."""
     with _connect() as conn:
         rows = conn.execute(
             "SELECT id, schema->>'key' AS key FROM user_datastores "
@@ -780,11 +588,39 @@ def _page_en_un_message(conn, sql: str, params: tuple, *, stats: str = "") -> di
     ).fetchone()
 
 
+def _ordre_secondaire(then_by: list) -> tuple[str, list]:
+    """Les clés SECONDAIRES d'un tri à plusieurs clés, sans départage : chaque clé de
+    `then_by` — `(champ, "ASC"|"DESC", type, options)`, le type résolu par le store
+    comme pour `order_by` (#336). Une clé méta se lit sur sa colonne ; un champ typé
+    par `typed_order_keys_sql` (ses trois blocs), sinon en texte, comme `order_by`
+    lui-même. Le départage par `row_id` s'ajoute une fois, après toutes les clés
+    (`datastore_list_rows`)."""
+    parts: list[str] = []
+    params: list = []
+    for champ, sens, otype, oopts in then_by:
+        sens = "ASC" if str(sens).upper() == "ASC" else "DESC"
+        if champ == "_created_at":
+            parts.append(f"created_at {sens}")
+        elif champ == "_updated_at":
+            parts.append(f"updated_at {sens}")
+        elif otype:
+            _v, _vp = field_read_sql(champ)
+            sql, _op = typed_order_keys_sql(_v, _vp, otype, oopts, sens)
+            parts.append(sql)
+            params.extend(_op)
+        else:
+            _v, _vp = field_read_sql(champ)
+            parts.append(f"{_v} {sens}")
+            params.extend(_vp)
+    return ", ".join(parts), params
+
+
 def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = None,
                         order_by: Optional[str] = None, order_dir: str = "desc",
                         q: Optional["Recherche"] = None, filters: Optional[list] = None,
                         order_type: Optional[str] = None,
-                        order_options: Optional[list] = None) -> list[dict]:
+                        order_options: Optional[list] = None,
+                        then_by: Optional[list] = None) -> list[dict]:
     """Page de rows d'un namespace. `order_by` : `_created_at`/`_updated_at`/`_id`
     (colonnes méta) ou un nom de champ user → `data->>field`. `q` : la recherche
     validée (`datastore.recherche.Recherche`) — chaque mot par le sens OU par
@@ -809,8 +645,11 @@ def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = N
     page filtrée sans tri. La CTE mince ramène chacun à une lecture par ligne."""
     direction = "ASC" if str(order_dir).lower() == "asc" else "DESC"
     order_simple = order_by not in (None, "", "_created_at", "_updated_at", "_id")
-    thin = thin_read_cte_sql(ns_id, q, filters,
-                             order_by if (order_type and order_simple) else None)
+    # `then_by` : les clés SECONDAIRES du tri (`_ordre_secondaire`), après `order_by` et
+    # avant le départage par `row_id`. Elles passent par le chemin historique : la CTE
+    # mince n'isole que la colonne de `order_by`.
+    thin = None if then_by else thin_read_cte_sql(
+        ns_id, q, filters, order_by if (order_type and order_simple) else None)
     if thin is not None and (not order_simple or order_type):
         cte_sql, cte_params, where_sql, where_params = thin
         tail = ""
@@ -860,24 +699,26 @@ def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = N
             return [{k: v for k, v in r.items() if k != "rn"}
                     for r in conn.execute(sql, params_).fetchall()]
     where, params = _ds_where(ns_id, q, filters)
+    # Les CLÉS du tri, sans départage : `row_id` s'ajoute une seule fois, après elles
+    # et après celles de `then_by` (`_ordre_secondaire`).
     if order_by in (None, "") and q:
         from .search import rang_des_lignes_sql  # lazy : search → projects → datastore
         rang, rparams = rang_des_lignes_sql(q)
-        order_sql = f"{rang} DESC, created_at {direction}, row_id {direction}"
+        cles = f"{rang} DESC, created_at {direction}"
         params.extend(rparams)
     elif order_by in (None, "", "_created_at"):
-        order_sql = f"created_at {direction}, row_id {direction}"
+        cles = f"created_at {direction}"
     elif order_by == "_updated_at":
-        order_sql = f"updated_at {direction}, row_id {direction}"
+        cles = f"updated_at {direction}"
     elif order_by == "_id":
-        order_sql = f"row_id {direction}"
+        cles = ""
     elif order_type:
         _v, _vp = field_read_sql(order_by)
-        order_sql, _op = typed_order_sql(_v, _vp, order_type, order_options, direction)
+        cles, _op = typed_order_keys_sql(_v, _vp, order_type, order_options, direction)
         params.extend(_op)
     else:
         _v, _vp = field_read_sql(order_by)
-        order_sql = f"{_v} {direction}, row_id {direction}"
+        cles = f"{_v} {direction}"
         # ⚠️ TOUS les paramètres de l'expression, pas le nom une fois : depuis #318 la
         # lecture d'une colonne est un COALESCE à DEUX emplacements (plate ou à
         # couches), et un chemin de liste en compte quatre. N'en fournir qu'un faisait
@@ -885,6 +726,11 @@ def datastore_list_rows(ns_id: int, *, offset: int = 0, limit: Optional[int] = N
         # stubbait le SQL : il vérifiait quel CHEMIN de code est pris, jamais que la
         # requête s'exécute. La sonde qui l'attrape est donc contre un vrai PostgreSQL.
         params.extend(_vp)
+    if then_by and order_by not in (None, "", "_id"):
+        secondaires, _sp = _ordre_secondaire(then_by)
+        cles = f"{cles}, {secondaires}"
+        params.extend(_sp)
+    order_sql = f"{cles}, row_id {direction}" if cles else f"row_id {direction}"
     tail = ""
     if limit is not None:
         tail = " LIMIT %s OFFSET %s"

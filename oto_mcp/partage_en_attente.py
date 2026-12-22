@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import logging
 import secrets
+import threading
+import time
 from typing import Optional
 
 from .db import _connect, _hash_token
@@ -105,6 +107,84 @@ def retirer(kind: str, resource_id: str, email: str) -> bool:
         return (cur.rowcount or 0) > 0
 
 
+def _app_hors_standard(kind: str, rid: str, role: Optional[str]) -> bool:
+    """Un partage Utiliser d'une app dont la version en ligne viole le standard de
+    sécurité, quand l'instance l'EXIGE (`capabilities/apps.standard_exige`) : le rendre
+    vivant l'exposerait sans jugement. Il reste EN ATTENTE (ni consommé, ni accordé) et
+    s'honore à la prochaine acceptation, une fois l'app corrigée."""
+    from .capabilities import apps
+    from .capabilities import apps_garde_fous as G
+    if (kind != apps.APP_RTYPE or role not in apps.ROLES_QUI_ECRIVENT_PAR_L_APP
+            or not apps.standard_exige()):
+        return False
+    from . import db
+    row = db.apps.get(int(rid))
+    if row is None:
+        return False
+    return bool(G.violations(row.get("manifest") or {}, apps.portees(row)))
+
+
+def retenu(inv: dict) -> bool:
+    """Ce partage en attente est-il RETENU (`_app_hors_standard`) ? Alors on le dit à
+    l'émetteur — au journal, et par courriel (`prevenir_l_emetteur`)."""
+    if not _app_hors_standard(inv.get("resource_kind") or "", str(inv.get("resource_id")),
+                              inv.get("resource_role")):
+        return False
+    _noter_la_retenue(inv)
+    return True
+
+
+def _noter_la_retenue(inv: dict) -> None:
+    logger.warning("partage en attente #%s retenu : l'app %s est hors du standard de "
+                   "sécurité exigé ; son émetteur doit la corriger", inv.get("id"),
+                   inv.get("resource_id"))
+    prevenir_l_emetteur(inv)
+
+
+# Un courriel par partage retenu et par jour, dans un processus : l'invité peut rouvrir
+# le lien plusieurs fois, l'émetteur n'a pas à l'apprendre à chaque fois.
+PREVENU_TOUS_LES_S = 24 * 3600
+_prevenus: dict = {}
+_prevenus_garde = threading.Lock()
+
+
+def prevenir_l_emetteur(inv: dict) -> bool:
+    """Prévient par courriel l'émetteur d'un partage retenu
+    (`email.send_app_share_on_hold_email`), au plus une fois par jour pour ce partage,
+    s'il gouverne toujours l'app : qui a perdu ses droits n'apprend plus rien d'elle.
+    Best-effort : un échec ne change rien au partage."""
+    emetteur, rid, cle = inv.get("invited_by"), str(inv.get("resource_id")), inv.get("id")
+    if not emetteur:
+        return False
+    try:
+        from . import db, email, ownership
+        from .capabilities.resources import _lien_d_app
+        if not ownership.can_govern(emetteur, inv.get("resource_kind") or "app", rid):
+            return False
+        maintenant = time.monotonic()
+        with _prevenus_garde:
+            if cle in _prevenus and maintenant - _prevenus[cle] < PREVENU_TOUS_LES_S:
+                return False
+            _prevenus[cle] = maintenant
+            for k in [k for k, t in _prevenus.items()
+                      if maintenant - t >= PREVENU_TOUS_LES_S]:
+                del _prevenus[k]
+        to = db.emails_by_subs([emetteur]).get(emetteur)
+        if not to:
+            return False
+        row = db.apps.get(int(rid)) or {}
+        locale = (db.get_user(emetteur) or {}).get("locale")
+        base, marque = config.front_for(emetteur)
+        lien = _lien_d_app(emetteur, rid) or base or config.dashboard_url()
+        return email.send_app_share_on_hold_email(
+            to, name=row.get("title") or inv.get("resource_name"),
+            invitee=inv.get("email"), app_url=lien, brand=marque, locale=locale)
+    except Exception as e:  # best-effort
+        logger.warning("prévenir l'émetteur du partage en attente #%s a échoué : %s",
+                       cle, type(e).__name__, exc_info=True)
+        return False
+
+
 def honorer(inv: dict, sub: str) -> Optional[dict]:
     """Marque ce partage en attente consommé par `sub` et lui donne l'accès qu'il porte.
 
@@ -117,6 +197,9 @@ def honorer(inv: dict, sub: str) -> Optional[dict]:
     if not ownership.can_govern(inv.get("invited_by") or "", kind, rid):
         logger.warning("partage en attente #%s caduc : l'émetteur ne gouverne plus "
                        "%s %s — rien n'est accordé", inv.get("id"), kind, rid)
+        return None
+    if _app_hors_standard(kind, rid, inv.get("resource_role")):
+        _noter_la_retenue(inv)          # rien n'est accordé ni consommé
         return None
     # La consommation D'ABORD, dans une transaction tenue ouverte pendant l'accès : de
     # deux porteurs simultanés du même jeton, un seul obtient la ligne (l'autre attend

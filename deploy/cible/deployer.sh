@@ -74,10 +74,52 @@ lanceur_de() {
 # --- la tête attendue est celle du registre DE CE TAG, jamais du code qui sert. Une base
 # --- en retard sur une chaîne linéaire y est migrée (« de → vers » au journal) ; tout autre
 # --- écart refuse, et la couleur ne démarre pas.
+# --- Le rôle applicatif (docs/role-applicatif.md) : déclaré (`OTO_MCP_APP_ROLE` dans l'env
+# --- du rôle, donc dans app.env), le démarrage ne joue plus le schéma ; l'étape des
+# --- migrations le joue ici après la garde, sous le propriétaire dont l'URL n'est que dans
+# --- $ETC_ROLE/migration.env (root 600, posé par l'exploitant, jamais par la déclaration).
+# --- Absent des deux : le régime d'avant, gestes inchangés. À moitié posé : refus.
+MIGRATION_ENV_ROLE="$ETC_ROLE/migration.env"
+valeur_de() { sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -n 1; }
+regime_des_migrations() {
+  local role_app role_migration droits
+  role_app=$(valeur_de OTO_MCP_APP_ROLE "$ETC_ROLE/app.env")
+  if [ ! -f "$MIGRATION_ENV_ROLE" ]; then
+    [ -z "$role_app" ] && { echo avant; return 0; }
+    echo "déploiement : REFUS — OTO_MCP_APP_ROLE est déclarée pour ${ROLE} mais $MIGRATION_ENV_ROLE manque : personne ne jouerait le schéma" >&2
+    return 1
+  fi
+  droits=$(stat -c '%U:%G %a' "$MIGRATION_ENV_ROLE") || return 1
+  if [ "$droits" != "root:root 600" ]; then
+    echo "déploiement : REFUS — $MIGRATION_ENV_ROLE doit être root:root 600 (trouvé : $droits)" >&2
+    return 1
+  fi
+  role_migration=$(valeur_de OTO_MCP_APP_ROLE "$MIGRATION_ENV_ROLE")
+  if [ -z "$role_app" ] || [ "$role_app" != "$role_migration" ] \
+     || ! grep -q '^OTO_MCP_MIGRATION_DATABASE_URL=..*' "$MIGRATION_ENV_ROLE"; then
+    echo "déploiement : REFUS — régime incohérent pour ${ROLE} : OTO_MCP_APP_ROLE doit être déclarée (app.env) ET dans $MIGRATION_ENV_ROLE, à la même valeur, avec OTO_MCP_MIGRATION_DATABASE_URL" >&2
+    return 1
+  fi
+  echo applicatif
+}
+
 bg_garde_avant_demarrage() {
-  local arbre=$1 lanceur
+  local arbre=$1 lanceur regime
+  regime=$(regime_des_migrations) || return 1
   lanceur=$(lanceur_de "$arbre")
-  $lanceur --script deploy/cible/migrations_a_jour.py --migrer && return 0
+  [ "$regime" = applicatif ] && lanceur="${lanceur/ -p LoadCredential=/ -p EnvironmentFile=$MIGRATION_ENV_ROLE -p LoadCredential=}"
+  if $lanceur --script deploy/cible/migrations_a_jour.py --migrer; then
+    [ "$regime" = avant ] && return 0
+    # La sortie de l'étape va au journal système, jamais dans celle du déploiement :
+    # seul le statut s'affiche ici.
+    local journal="oto-preparer-${ROLE}"
+    if ${lanceur/ --pipe / -p StandardOutput=journal -p StandardError=journal -p SyslogIdentifier=$journal } base preparer; then
+      echo "migrations : schéma et droits de ${TAG} joués sous le propriétaire (oto-mcp base preparer) — OK"
+      return 0
+    fi
+    echo "déploiement : REFUS — le schéma de ${TAG} n'a pas pu être joué sur la base du rôle ${ROLE} : la couleur ne démarre pas. Détail, en root sur la machine : journalctl -t ${journal}" >&2
+    return 1
+  fi
   echo "déploiement : REFUS — la base du rôle ${ROLE} ne peut pas porter ${TAG} (motif ci-dessus) : la couleur ne démarre pas." >&2
   echo "  Lire l'état, en root sur la machine :" >&2
   echo "    $lanceur migrer current" >&2
@@ -89,8 +131,10 @@ bg_garde_avant_demarrage() {
 # --- redémarrer : sa base doit être à la tête que ce code connaît. Une base migrée depuis
 # --- par une montée refuse — on corrige vers l'avant, par un nouveau tag.
 bg_garde_avant_retour() {
-  local arbre=$1 lanceur
+  local arbre=$1 lanceur regime
+  regime=$(regime_des_migrations) || return 1
   lanceur=$(lanceur_de "$arbre")
+  [ "$regime" = applicatif ] && lanceur="${lanceur/ -p LoadCredential=/ -p EnvironmentFile=$MIGRATION_ENV_ROLE -p LoadCredential=}"
   $lanceur --script deploy/cible/migrations_a_jour.py --retour && return 0
   echo "déploiement : REFUS du retour sur ${ROLE} — la base n'est pas à la tête que connaît le code de la couleur précédente (motif ci-dessus)." >&2
   return 1

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 
 import pytest
 from starlette.requests import Request
@@ -59,6 +60,10 @@ ROW = {"id": 7, "owner_type": "org", "owner_id": "99", "name": "Proj", "brief_md
     # Les caractères de format invisibles tombent, sans laisser d'espace.
     ("a\u200bb\u200ec\u200fd\u061ce\ufefff\u2060g\u202eh\u2066i\u00adj", "abcdefghij"),
     ("ta\U000E0041\U000E0042g", "tag"),
+    # Les sélecteurs de variante autres que texte / emoji tombent aussi.
+    ("a\ufe00b\ufe0dc\U000E0100d\U000E01EFe", "abcde"),
+    # Tout le plan 14 des ignorables tombe, réservés compris.
+    ("a\U000E0080b\U000E01F0c\U000E0FFFd", "abcd"),
     # Le `<` d'une balise, même séparé de son nom par un blanc ou un invisible.
     ("x < /system> y", "x ‹ /system> y"),
     ("x <\u200b/system>", "x ‹/system>"),
@@ -129,6 +134,13 @@ def seams(monkeypatch):
     "Projet\ufeffB",
     "Projet\u2060B",
     "Projet\U000E0041B",
+    "Projet\ufe00B",
+    "Projet\ufe0dB",
+    "Projet\U000E0080B",
+    "Projet\U000E0100B",
+    "Projet\U000E01EFB",
+    "Projet\U000E01F0B",
+    "Projet\U000E0FFFB",
 ])
 @pytest.mark.parametrize("op, extra", [("create", {}), ("update", {"project_id": 7}),
                                         ("copy", {"project_id": 7})])
@@ -145,6 +157,45 @@ def test_une_icone_hors_ligne_est_refusee(seams, icon):
         P._project(CTX, P.ProjectInput(op="update", project_id=7, icon=icon))
     assert (e.value.status, e.value.code) == (400, "icon_not_single_line")
     assert seams["update"] == []
+
+
+DRAPEAU_ANGLETERRE = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"
+DRAPEAU_GALLES = "\U0001F3F4\U000E0067\U000E0062\U000E0077\U000E006C\U000E0073\U000E007F"
+
+
+@pytest.mark.parametrize("nom", ["Café ☕\ufe0f", "Note ✍\ufe0e", "Avant \ufdff",
+                                 "Après \ufe10", "Angleterre " + DRAPEAU_ANGLETERRE,
+                                 "Écosse " + DRAPEAU_ECOSSE, "Galles " + DRAPEAU_GALLES])
+def test_les_selecteurs_texte_et_emoji_restent_admis(seams, nom):
+    """U+FE0F (rendu emoji) et U+FE0E (rendu texte) choisissent l'affichage d'un
+    caractère visible ; U+FDFF et U+FE10 bordent la plage refusée ; les trois drapeaux à
+    étiquettes restent gardés : un nom qui les porte est écrit tel quel."""
+    P._project(CTX, P.ProjectInput(op="create", name=nom))
+    assert seams["create"][0][2] == nom
+    assert texte_tiers.une_ligne(nom) == nom
+
+
+#: Les familles d'ignorables (`texte_tiers.IGNORABLES`) hors catégorie Cf.
+IGNORABLES_HORS_CF = {
+    "liant graphémique": [0x034F],
+    "sélecteurs de variante mongols": [0x180B, 0x180C, 0x180D, 0x180F],
+    "voyelles inhérentes khmères": [0x17B4, 0x17B5],
+    "remplisseurs hangul": [0x115F, 0x1160, 0x3164, 0xFFA0],
+    "plan 14": [0xE0000, 0xE0080, 0xE0FFF],
+}
+
+
+@pytest.mark.parametrize("code", [c for cs in IGNORABLES_HORS_CF.values() for c in cs],
+                         ids=lambda c: f"U+{c:04X}")
+def test_un_ignorable_est_refuse_nomme_et_retire(seams, code):
+    nom = f"Projet{chr(code)}B"
+    assert not texte_tiers.tient_sur_une_ligne(nom)
+    assert texte_tiers.une_ligne(nom) == "ProjetB"
+    with pytest.raises(AuthzDenied) as e:
+        P._project(CTX, P.ProjectInput(op="create", name=nom))
+    assert (e.value.status, e.value.code) == (400, "name_not_single_line")
+    assert f"U+{code:04X}" in e.value.message
+    assert seams["create"] == []
 
 
 def test_les_blancs_autour_restent_rognes(seams):
@@ -375,3 +426,40 @@ def test_index_des_procedures_equipe_et_perso_sur_une_ligne(monkeypatch):
     assert "- a — Moi # T : d1 d2 'x' [personal]" in out
     assert "- b — Org `t` : garde `x`" in out          # celles de l'org, telles qu'écrites
     assert "- c — Éq : e - f [team]" in out
+
+
+# ── La table des ignorables suit Unicode ──────────────────────────────────────
+
+#: Other_Default_Ignorable_Code_Point et Prepended_Concatenation_Mark (PropList.txt), que
+#: `unicodedata` n'expose pas : le reste de la dérivation s'y lit.
+_AUTRES_IGNORABLES = [(0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                      (0x2065, 0x2065), (0x3164, 0x3164), (0xFFA0, 0xFFA0),
+                      (0xFFF0, 0xFFF8), (0xE0000, 0xE0000), (0xE0002, 0xE001F),
+                      (0xE0080, 0xE00FF), (0xE01F0, 0xE0FFF)]
+_MARQUES_PREPOSEES = [(0x0600, 0x0605), (0x06DD, 0x06DD), (0x070F, 0x070F),
+                      (0x0890, 0x0891), (0x08E2, 0x08E2), (0x110BD, 0x110BD),
+                      (0x110CD, 0x110CD)]
+
+
+def _points(plages):
+    return {o for a, b in plages for o in range(a, b + 1)}
+
+
+def test_la_table_suit_default_ignorable_code_point():
+    """La dérivation de DerivedCoreProperties.txt, sur le `unicodedata` du Python qui
+    tourne : Other_Default_Ignorable_Code_Point + Cf + Variation_Selector − White_Space
+    − U+FFF9–U+FFFB − U+13430–U+13440 − Prepended_Concatenation_Mark. Une version
+    d'Unicode qui ajoute un caractère de format ou un sélecteur fait rougir ce test :
+    `texte_tiers.IGNORABLES` et `FORMAT_HORS_IGNORABLES` sont alors à reprendre.
+    Les deux listes ci-dessus suivent PropList 16.0 : à reprendre à chaque montée
+    d'Unicode, que ce test ne voit pas seul (la CI tourne sous Python 3.12, Unicode 15.0)."""
+    tous = [chr(o) for o in range(0x110000)]
+    cf = {ord(c) for c in tous if unicodedata.category(c) == "Cf"}
+    selecteurs = {ord(c) for c in tous if unicodedata.category(c) == "Mn"
+                  and "VARIATION SELECTOR" in unicodedata.name(c, "")}
+    candidats = _points(_AUTRES_IGNORABLES) | cf | selecteurs
+    ignorables = (candidats - {o for o in candidats if chr(o).isspace()}
+                  - _points([(0xFFF9, 0xFFFB), (0x13430, 0x13440)])
+                  - _points(_MARQUES_PREPOSEES))
+    assert _points(texte_tiers.IGNORABLES) == ignorables
+    assert _points(texte_tiers.FORMAT_HORS_IGNORABLES) == cf - ignorables
