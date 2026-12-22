@@ -171,3 +171,27 @@ def test_la_recherche_filtre_et_trie_sur_ce_qui_n_est_pas_rendu(tableau, releve)
                  filters=[{"field": "score", "op": "gte", "value": 1}])
     assert [r["_id"] for r in page["rows"]] == ["r-2", "r-0"]
     assert all(set(r) == {"_id", "nom"} for r in page["rows"])
+
+
+@pytest.mark.parametrize("chemin", list(CHEMINS))
+def test_au_dela_de_la_derniere_ligne_la_page_est_vide_et_le_total_reste(
+        tableau, releve, chemin):
+    """La dernière lecture d'un lecteur séquentiel : `offset` au-delà du total."""
+    kw = {**CHEMINS[chemin], "fields": ["nom"], "offset": 500}
+    page = _page(tableau, releve, False, **kw)
+    assert set(releve["vues"]) == {chemin}
+    assert page["rows"] == [] and page["total"] >= len(LIGNES) - 1
+
+
+def test_la_liste_par_la_cte_mince_reduit_aussi(tableau):
+    """`datastore_list_rows` a DEUX requêtes de page ; celle de la CTE mince n'est pas
+    atteinte par `page_rows` (`datastore_page_with_stats` la devance)."""
+    from oto_mcp import db
+
+    kw = {"limit": 50, "order_by": "_id", "order_dir": "asc",
+          "filters": [{"field": "lourd", "op": "not_empty"}]}
+    entieres = db.datastore_list_rows(int(tableau[1]), **kw)
+    reduites = db.datastore_list_rows(int(tableau[1]), cles_data=["email", "nom"], **kw)
+    assert len(entieres) == len(LIGNES) - 1
+    assert reduites == [{**r, "data": {k: v for k, v in r["data"].items()
+                                       if k in ("email", "nom")}} for r in entieres]
