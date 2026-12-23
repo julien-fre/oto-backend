@@ -10,7 +10,8 @@ L'ÉCRITURE (`create`, `update`, `patch`, `restore`, `validate`) et on rend ces 
 
 **Des avertissements, jamais un refus** : c'est une lecture du texte, pas une
 exécution. Seuls les appels écrits en clair se lisent — `oto.rows("leads",
-{orderBy: "score"})`, le pont pouvant porter un autre nom (`const T = window.oto`) ;
+{orderBy: "score"})`, le pont pouvant porter un autre nom (`const T = window.oto`) — ou celui
+sous lequel le produit de l'org sert la plateforme (`ponts`, donné par l'appelant) ;
 un nom de table ou des options passés par variable échappent
 à la lecture (l'appel les jugera). Un `orderBy` / `groupBy` écrit hors d'un tel
 appel (une fonction d'aide qui reçoit ses options) est jugé contre TOUS les
@@ -38,7 +39,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from typing import Optional
+from typing import Iterable, Optional
 
 from ._types import AuthzDenied
 from .apps_manifeste import DATES, TYPES_LIBRES, lisible
@@ -52,8 +53,9 @@ MAX_APPELS = 500
 MAX_ARGS = 4000
 MAX_ALIAS = 50
 
-# `const T = window.oto` : le pont sous un autre nom.
-_ALIAS = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:window\s*\.\s*)?oto\b(?!\s*\.)")
+# Le pont, toujours sous ce nom, et la forme d'un autre (`ponts`).
+PONT = "oto"
+_IDENTIFIANT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _CHAINE = re.compile(r"""\s*(['"`])([^'"`\\$]*)\1\s*$""", re.S)
 _LIBRE = re.compile(r"""\b(orderBy|groupBy)\s*:\s*(['"`])([^'"`\\$]+)\2""")
 _CLE = re.compile(r"""^\s*(?:(['"`])([^'"`]+)\1|([A-Za-z_$][\w$]*))\s*(?::|$)""", re.S)
@@ -63,7 +65,7 @@ _SCRIPT = re.compile(r"(<script\b[^<>]*>)(.*?)(</script\s*>|$)", re.S | re.I)
 
 # Les écritures, et leur nombre d'arguments. Un pont renommé (`const s = oto`) partage
 # souvent son nom avec un `Set` ou une `Map` d'une autre fonction (`s.add(x)`,
-# `s.set(k, v)`) : sous un autre nom qu'`oto`, seul l'appel complet est jugé.
+# `s.set(k, v)`) : sous un nom qui n'est pas celui du pont, seul l'appel complet est jugé.
 _ECRITURES = {"set": 4, "update": 3, "add": 2, "upsert": 2}
 _NOMBRE = re.compile(r"-?\d+(\.\d+)?")
 _MOTS = {"true": True, "false": False, "null": None}
@@ -198,9 +200,6 @@ def _ecriture(quoi: str, alias: str, t: dict, args: list[str], imposes: set) -> 
 
     sets, cols = t.get("set") or {}, t.get("add") or []
     ou_set, ou_add = f"tables.{alias}.set", f"tables.{alias}.add"
-    if quoi in ("add", "upsert") and not cols:
-        return [f'oto.{quoi}("{alias}") adds rows, but {ou_add} is empty: list there the '
-                "fields it may fill."]
     if any(a.strip().startswith("...") for a in args):
         return []
     # {champ: texte de la valeur} ; `sures` = aucune clé calculée ni `...` ne peut
@@ -222,7 +221,7 @@ def _ecriture(quoi: str, alias: str, t: dict, args: list[str], imposes: set) -> 
         hors = [k for k in valeurs if k not in cols and k not in imposes]
         if hors:
             out.append(f'oto.{quoi}("{alias}") fills {", ".join(hors)}, which {ou_add} doesn\'t '
-                       f"declare (declared: {', '.join(cols)}). Add them to {ou_add}.")
+                       f"declare (declared: {', '.join(cols) or 'none'}). Add them to {ou_add}.")
         if quoi == "add":
             return out          # un ajout ne juge pas ses valeurs contre `set`
         sans_set = [k for k in valeurs if k in cols and k not in imposes and not sets.get(k)]
@@ -259,9 +258,11 @@ def _ecriture(quoi: str, alias: str, t: dict, args: list[str], imposes: set) -> 
     return out
 
 
-def avertissements(manifest: dict, html: Optional[str]) -> list[str]:
+def avertissements(manifest: dict, html: Optional[str],
+                   ponts: Iterable[str] = ()) -> list[str]:
     """Les écarts entre ce que `html` demande et ce que `manifest` (normalisé par
-    `apps_manifeste.forme`, ou tel que rangé) déclare. Vide = rien vu."""
+    `apps_manifeste.forme`, ou tel que rangé) déclare. Vide = rien vu. `ponts` : les
+    noms du pont en plus d'`oto` ; ce qui n'est pas un identifiant est ignoré."""
     if not html:
         return []
     html = _code(html)
@@ -283,8 +284,12 @@ def avertissements(manifest: dict, html: Optional[str]) -> list[str]:
         return ", ".join(f) if f else "none"
 
     imposes = champs_de_perimetre(manifest)
-    noms = {"oto"}
-    for m in _ALIAS.finditer(html):
+    directs = {PONT, *(p for p in ponts if _IDENTIFIANT.fullmatch(p))}
+    noms = set(directs)
+    # `const T = window.oto` : le pont sous un nom choisi par la page.
+    renomme = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:window\s*\.\s*)?(?:"
+                         + "|".join(map(re.escape, sorted(directs))) + r")(?![\w$]|\s*\.)")
+    for m in renomme.finditer(html):
         if len(noms) > MAX_ALIAS:
             break
         noms.add(m.group(1))
@@ -305,7 +310,7 @@ def avertissements(manifest: dict, html: Optional[str]) -> list[str]:
         alias = _chaine(args[0]) if args else None
         if alias is None:
             continue
-        if quoi in _ECRITURES and nom != "oto" and len(args) != _ECRITURES[quoi]:
+        if quoi in _ECRITURES and nom not in directs and len(args) != _ECRITURES[quoi]:
             continue
         if alias not in tables:
             dire(m.start(), f'oto.{quoi}("{alias}") names a table the manifest doesn\'t '

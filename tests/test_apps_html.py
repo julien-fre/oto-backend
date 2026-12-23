@@ -4,6 +4,8 @@ Lecture du texte, jamais une exécution : un appel écrit en clair est jugé, un
 passé par variable ne l'est pas. Les assertions portent sur le champ et la ligne
 nommés, pas sur la phrase entière.
 """
+import pytest
+
 from oto_mcp.capabilities.apps_html import MAX_APPELS, MAX_WARNINGS, avertissements
 
 M = {"tables": {
@@ -159,6 +161,8 @@ def test_ecritures_valides_ou_dynamiques_rien_a_dire():
       oto.add("leads", Object.fromEntries(new FormData(f)));
       oto.upsert("leads", {email: e, status: "new", note: "n"});
       oto.remove("ro", id);
+      oto.add("ro", v);
+      oto.upsert("ro", v);
     """
     assert _w(html, E) == []
 
@@ -175,8 +179,8 @@ oto.update("leads", id, {status: "won", owner: v, city});
 oto.add("leads", {email: e, "owner": v, ...rest});
 oto.set("leads", id, "vide", v);
 oto.set("ro", id, "name", v);
-oto.add("ro", v);
-oto.upsert("ro", v);""", E)
+oto.add("ro", {name: v});
+oto.upsert("ro", {name: v});""", E)
     assert len(w) == 7
     assert "changes owner," in w[0] and "tables.leads.set" in w[0]
     assert w[1].startswith("Line 2:") and "owner, city" in w[1]
@@ -231,3 +235,38 @@ def test_ecritures_bornees():
     assert _w('oto.update("leads", id, {' * 20_000, E) == []
     html = "\n".join(f'oto.set("leads", id, "f{i}", v)' for i in range(50))
     assert len(_w(html, E)) == MAX_WARNINGS
+
+
+# ── Le second nom du pont ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("appel", [
+    'acme.rows("leads", {filter: {zip: 1}})',
+    'window.acme.rows("leads", {filter: {zip: 1}})',
+    'const T = window.acme;T.rows("leads", {filter: {zip: 1}})',
+    'const T = window.acme || window.oto;T.rows("leads", {filter: {zip: 1}})',
+    'acme.set("leads", id, "owner", v)',
+    'const T = acme;T.update("leads", id, {owner: v})',
+])
+def test_le_pont_sous_le_nom_du_produit(appel):
+    assert len(avertissements(E, appel, ["acme"])) == 1
+    assert avertissements(E, appel) == []        # aucun nom déclaré : pas le pont
+    # `oto` reste lu à côté.
+    assert len(avertissements(E, appel.replace("acme", "oto"), ["acme"])) == 1
+
+
+def test_nombre_d_arguments_direct_ou_renomme():
+    # Direct : jugé comme `oto`. Une copie renommée : l'appel complet seulement.
+    assert len(avertissements(E, 'acme.add("nope")', ["acme"])) == 1
+    assert avertissements(E, 'const s = window.acme; s.add("nope")', ["acme"]) == []
+
+
+@pytest.mark.parametrize("nom", ["", "ac-me", "2acme", "a.b", "a|b", "acme "])
+def test_un_nom_qui_n_est_pas_un_identifiant_est_ignore(nom):
+    html = 'acme.rows("leads", {filter: {zip: 1}}); b.rows("nope")'
+    assert avertissements(E, html, [nom]) == []
+    assert len(avertissements(E, 'oto.rows("nope")', [nom])) == 1
+
+
+def test_un_nom_plus_long_n_est_pas_le_pont():
+    html = 'const T = window.acmeConfig; T.rows("nope"); const U = acme.manifest; U.rows("nope")'
+    assert avertissements(E, html, ["acme"]) == []

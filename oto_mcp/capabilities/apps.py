@@ -50,6 +50,7 @@ agent en MCP, pas par un script porteur de clé.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 from typing import Any, Literal, Optional
 
@@ -68,6 +69,8 @@ from .apps_manifeste import auteur, forme, org_de_l_app
 from .orgs import partage_par_defaut
 from .remplacements import RemplacementRefuse, appliquer
 from .registry import CAPABILITIES
+
+logger = logging.getLogger(__name__)
 
 
 PROJECT_RTYPE = "project"
@@ -794,6 +797,23 @@ def _violations_servies(manifest: Optional[dict], scopes: Optional[list[dict]] =
     return {"security_violations": vs, **({"roles_example": roles} if roles else {})}
 
 
+def _ponts(org: Optional[int], html: Optional[str]) -> list[str]:
+    """Le nom sous lequel le produit de l'org sert la plateforme, en plus d'`oto` : le
+    préfixe d'outils que son tenant DÉCLARE (`tool_alias`), que son écran donne aussi au
+    pont (`window.<nom>`). Aucun déclaré : `oto` seul. Illisible : de même, une lecture
+    qui ne sert qu'à avertir n'empêche pas d'écrire."""
+    if org is None or not html:
+        return []
+    from .. import tool_alias
+    try:
+        nom = tool_alias.declared_prefix_of_tenant(db.org_tenant_slug(int(org)))
+    except Exception:
+        logger.warning("nom du pont illisible : seul `oto` est lu dans le HTML",
+                       exc_info=True)
+        return []
+    return [nom] if nom else []
+
+
 def _avertir(manifest: Optional[dict], html: Optional[str],
              row: Optional[dict] = None, expose: Optional[list[str]] = None,
              geste: str = "this write", org: Optional[int] = None) -> dict:
@@ -821,12 +841,14 @@ def _avertir(manifest: Optional[dict], html: Optional[str],
                               "handler must be marked with a section, or with "
                               "data-oto-section=\"*\" when every role may read it (or set "
                               "`strict_sections: false`). " + " ".join(nc))
+    org = org_de_l_app(row) if row is not None else org
     # Le standard (une ligne) et la marque (une ligne) EN TÊTE, jamais coupés par la
     # borne ; puis les garde-fous ; ceux du HTML en dernier.
     w = (apps_garde_fous.apercu(vs, expose, standard_exige())
-         + apps_marque.avertissements(org_de_l_app(row) if row is not None else org, html)
+         + apps_marque.avertissements(org, html)
          + apps_garde_fous.a_surveiller(m)
-         + avertissements(m, html) + apps_sections.avertissements(m, html)
+         + avertissements(m, html, _ponts(org, html))
+         + apps_sections.avertissements(m, html)
          + apps_sections.noms_dans_le_commun(m, html))[:MAX_WARNINGS]
     return {"warnings": w} if w else {}
 

@@ -378,7 +378,8 @@ qui contient le champ du périmètre, ou aucune.
 - **Le HTML se LIT à l'écriture, sans refuser** (`capabilities/apps_html.py`) —
   `create`, `update`, `patch`, `restore` et `validate` (qui prend aussi `html`) rendent
   `warnings` : chaque appel `oto.rows` / `oto.aggregate` écrit en clair (le pont
-  sous un autre nom compris, `const T = window.oto`) qui trie, filtre, regroupe,
+  sous un autre nom compris, `const T = window.oto`, et le nom sous lequel le produit de
+  l'org sert la plateforme : le préfixe d'outils que son tenant déclare, `apps._ponts`) qui trie, filtre, regroupe,
   mesure ou cherche hors de ce que le manifeste déclare, avec sa ligne ; et chaque
   `oto.set` / `update` / `add` / `upsert` qui écrit un champ hors de `set` / `add`, ou une
   valeur littérale que `set` n'admet pas (la règle même du geste, `_valeur_permise`). La

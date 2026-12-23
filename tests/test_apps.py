@@ -114,6 +114,12 @@ def seams(monkeypatch):
     # Le guide `brand` de chaque org : aucun par défaut.
     rec["marques"] = {}
     from oto_mcp.capabilities import apps_marque
+    # Le préfixe d'outils que le tenant de l'org déclare (le second nom du pont) : aucun.
+    rec["prefixe"] = ""
+    from oto_mcp import tool_alias
+    monkeypatch.setattr(db, "org_tenant_slug", lambda org, conn=None: "acme")
+    monkeypatch.setattr(tool_alias, "declared_prefix_of_tenant",
+                        lambda slug: rec["prefixe"] if slug == "acme" else "")
     monkeypatch.setattr(apps_marque, "_guide", lambda org: rec["marques"].get(org, ""))
 
     def has_option(sub, option, *, org=None):
@@ -621,6 +627,24 @@ def test_ecrire_rend_les_avertissements_du_html(seams):
     assert all(w.startswith("Not exposed yet") for w in ok.get("warnings", []))
 
 
+def test_le_pont_sous_le_nom_que_le_tenant_declare(seams, monkeypatch):
+    html = '<script>const T = window.acme; T.rows("leads", {filter: {score: 1}})</script>'
+    champs = [{"op": "create", "title": "x", "manifest": GOOD, "html": html},
+              {"op": "validate", "manifest": GOOD, "html": html}]
+
+    def tris():
+        return [any("on score" in w for w in
+                    A._app(CTX, A.AppInput(**c)).get("warnings", [])) for c in champs]
+    assert tris() == [False, False]              # aucun nom déclaré
+    seams["prefixe"] = "acme"
+    assert tris() == [True, True]
+
+    def casse(org, conn=None):
+        raise RuntimeError("base en panne")
+    monkeypatch.setattr(db, "org_tenant_slug", casse)
+    assert tris() == [False, False]              # illisible : `oto` seul, et ça s'écrit
+
+
 _MARQUE = "accent: #AB12CD\n"
 
 
@@ -684,7 +708,7 @@ def test_un_guide_de_marque_illisible_n_empeche_pas_d_ecrire(seams, monkeypatch)
 def test_un_defaut_du_lecteur_de_html_n_ecrit_rien(seams, monkeypatch):
     """Les avertissements se calculent AVANT l'écriture : un lecteur qui casse refuse
     sans laisser une app créée qu'un agent recréerait en doublon."""
-    def casse(manifest, html):
+    def casse(manifest, html, ponts=()):
         raise RuntimeError("lecteur en panne")
     monkeypatch.setattr(A, "avertissements", casse)
     with pytest.raises(RuntimeError):
