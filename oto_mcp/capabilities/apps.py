@@ -61,6 +61,7 @@ from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .apps_html import MAX_WARNINGS, avertissements
 from . import apps_arbre
 from . import apps_auteur_prevenu
+from . import apps_marque
 from . import apps_source
 from . import apps_versions as V
 from .apps_manifeste import auteur, forme, org_de_l_app
@@ -795,8 +796,9 @@ def _violations_servies(manifest: Optional[dict], scopes: Optional[list[dict]] =
 
 def _avertir(manifest: Optional[dict], html: Optional[str],
              row: Optional[dict] = None, expose: Optional[list[str]] = None,
-             geste: str = "this write") -> dict:
-    """`{"warnings": […]}` quand le HTML demande hors du manifeste, ou quand le
+             geste: str = "this write", org: Optional[int] = None) -> dict:
+    """`{"warnings": […]}` quand le HTML demande hors du manifeste ou sort de la marque
+    de l'org de l'app (celle de `row`, ou `org` pour une app à naître), ou quand le
     manifeste ouvre l'identité ou les droits à qui ne modifie pas l'app, sinon `{}`.
     REFUSE (`exiger_le_standard`) l'écriture d'une app exposée (`row` = l'app écrite,
     pour ses partages et son prêt ; `expose` = l'exposition d'une app à naître) dont le
@@ -819,8 +821,10 @@ def _avertir(manifest: Optional[dict], html: Optional[str],
                               "handler must be marked with a section, or with "
                               "data-oto-section=\"*\" when every role may read it (or set "
                               "`strict_sections: false`). " + " ".join(nc))
-    # Le standard et les garde-fous EN TÊTE : la borne ne coupe que ceux du HTML.
+    # Le standard (une ligne) et la marque (une ligne) EN TÊTE, jamais coupés par la
+    # borne ; puis les garde-fous ; ceux du HTML en dernier.
     w = (apps_garde_fous.apercu(vs, expose, standard_exige())
+         + apps_marque.avertissements(org_de_l_app(row) if row is not None else org, html)
          + apps_garde_fous.a_surveiller(m)
          + avertissements(m, html) + apps_sections.avertissements(m, html)
          + apps_sections.noms_dans_le_commun(m, html))[:MAX_WARNINGS]
@@ -989,7 +993,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
                           if role in ROLES_QUI_ECRIVENT_PAR_L_APP else [])
             try:
                 out.update(_avertir(manifeste, html, row=app, expose=expose,
-                                    geste="this manifest"))
+                                    geste="this manifest", org=org))
                 out.update(_violations_servies(manifeste, portees(app)))
             except AuthzDenied as e:
                 if e.code not in ("sections_not_classified", "app_security_standard"):
@@ -1015,7 +1019,8 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         role = partage_par_defaut.role_a_la_naissance(int(ctx.org_id), "app")
         expose = (["will be shared as Use with its organization at creation (default "
                    "sharing)"] if role in ROLES_QUI_ECRIVENT_PAR_L_APP else [])
-        extra = _avertir(manifest, inp.html, expose=expose, geste="op=create")
+        extra = _avertir(manifest, inp.html, expose=expose, geste="op=create",
+                         org=int(ctx.org_id))
         row = db.apps.create(("user", sub), int(ctx.org_id), title=inp.title.strip(),
                              manifest=manifest, html=inp.html or "",
                              thumbnail=_thumbnail(inp.thumbnail), by=sub,
@@ -1983,8 +1988,10 @@ def description_app(liens: bool, standard: bool) -> str:
             "create, update, patch, restore, publish and validate also return `warnings`: "
             "oto.rows / oto.aggregate calls that sort, filter, group or measure on a "
             "field the manifest doesn't declare (`_created_at` / `_updated_at` are "
-            "always sortable and filterable) — the open app would refuse them, so fix "
-            "them first.\n"
+            "always sortable and filterable), oto.set / update / add / upsert calls that "
+            "write a field its `set` / `add` doesn't declare or a value `set` doesn't "
+            "allow — the open app would refuse them, so fix them first — and a page off "
+            "its organization's brand (org guide `brand`).\n"
             + _standard_decrit(standard) + " Every declared "
             "table and agent must be within YOUR reach and in the app's organization: "
             "otherwise 400 invalid_manifest, each problem listed. An editor who can't "

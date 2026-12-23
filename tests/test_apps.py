@@ -111,6 +111,10 @@ def seams(monkeypatch):
     monkeypatch.setattr(M, "tableau_de_l_org",
                         lambda ns, org: org is not None and org_des_tableaux.get(str(ns)) == org)
     monkeypatch.setattr(A, "org_de_l_app", lambda app: ORG_DU_PROJET)
+    # Le guide `brand` de chaque org : aucun par défaut.
+    rec["marques"] = {}
+    from oto_mcp.capabilities import apps_marque
+    monkeypatch.setattr(apps_marque, "_guide", lambda org: rec["marques"].get(org, ""))
 
     def has_option(sub, option, *, org=None):
         rec["options"].append((sub, option, org))
@@ -615,6 +619,66 @@ def test_ecrire_rend_les_avertissements_du_html(seams):
                                 html='<script>oto.rows("leads", {orderBy: "_created_at"})</script>'))
     # Seul l'aperçu du standard (app privée qui écrit sans rôles), rien du HTML.
     assert all(w.startswith("Not exposed yet") for w in ok.get("warnings", []))
+
+
+_MARQUE = "accent: #AB12CD\n"
+
+
+@pytest.mark.parametrize("champs", [
+    {"op": "create", "title": "x", "manifest": GOOD, "html": "<p>x</p>"},
+    {"op": "update", "app_id": 5, "html": "<p>x</p>"},
+    {"op": "patch", "app_id": 5, "edits": [{"find": "x", "replace": "y"}]},
+    {"op": "restore", "app_id": 5, "revision_id": 3},
+    {"op": "validate", "manifest": GOOD, "html": "<p>x</p>"},
+    {"op": "validate", "app_id": 5},
+])
+def test_chaque_ecriture_dit_une_page_hors_marque(seams, champs):
+    def marque():
+        out = A._app(CTX, A.AppInput(**champs))
+        return [w for w in out.get("warnings", []) if "off brand" in w]
+    assert marque() == []                       # l'org n'a pas de marque
+    seams["marques"][42] = _MARQUE
+    assert len(marque()) == 1
+
+
+def test_publier_dit_une_page_hors_marque(seams, monkeypatch):
+    seams["marques"][42] = _MARQUE
+    monkeypatch.setattr(db.app_versions, "draft", lambda i: {
+        "manifest": {}, "html": "<p>y</p>", "rev": "d1", "by": "u1"})
+    monkeypatch.setattr(db.app_versions, "publish", lambda i, **k: dict(ROW, id=i))
+    out = A._app(CTX, A.AppInput(op="publish", app_id=5, expected_rev="d1"))
+    assert any("off brand" in w for w in out["warnings"])
+
+
+def test_la_marque_est_celle_de_l_org_de_l_app(seams):
+    """L'org active de qui écrit (7) n'est pas celle de l'app (42)."""
+    ailleurs = ResolvedCtx(sub="u1", org_id=7)
+    ecrire = A.AppInput(op="update", app_id=5, html="<p>x</p>")
+    seams["marques"][7] = _MARQUE
+    assert "warnings" not in A._app(ailleurs, ecrire)
+    seams["marques"][42] = _MARQUE
+    del seams["marques"][7]
+    assert "off brand" in A._app(ailleurs, ecrire)["warnings"][0]
+
+
+def test_la_borne_ne_coupe_pas_la_marque(seams):
+    seams["marques"][42] = _MARQUE
+    html = "\n".join(f'oto.rows("leads", {{orderBy: "f{i}"}})' for i in range(50))
+    # Et des garde-fous qui rempliraient la borne à eux seuls.
+    m = {"tables": {f"users{i}": {"table": "12", "fields": ["name"], "add": ["name"]}
+                    for i in range(30)} | GOOD["tables"]}
+    out = A._avertir(m, html, org=42)["warnings"]
+    assert len(out) == A.MAX_WARNINGS and "off brand" in out[1]
+
+
+def test_un_guide_de_marque_illisible_n_empeche_pas_d_ecrire(seams, monkeypatch):
+    from oto_mcp.capabilities import apps_marque
+
+    def casse(org):
+        raise RuntimeError("base en panne")
+    monkeypatch.setattr(apps_marque, "_guide", casse)
+    out = A._app(CTX, A.AppInput(op="update", app_id=5, html="<p>y</p>"))
+    assert out["app"] and "warnings" not in out and seams["update"]
 
 
 def test_un_defaut_du_lecteur_de_html_n_ecrit_rien(seams, monkeypatch):
