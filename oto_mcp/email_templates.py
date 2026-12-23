@@ -272,6 +272,57 @@ def send_app_edited_email(to: str, *, name: str | None, editor: str | None,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
 
 
+def send_app_share_on_hold_email(to: str, *, name: str | None, invitee: str | None,
+                                 app_url: str, reopens: bool = False,
+                                 brand: str | None = None,
+                                 locale: str | None = None) -> bool:
+    """Email à l'ÉMETTEUR d'un partage d'une app que l'instance garde en attente
+    (`partage_en_attente.retenu` : standard de sécurité exigé, app hors standard) :
+    l'invité a ouvert le lien, rien ne lui est encore donné. `reopens` = ce qui le retient
+    est le périmètre de lignes d'un partage échu que l'acceptation reprendrait. Best-effort.
+    Voix funnel dans les deux langues : vouvoiement/« you » + minuscules."""
+    m = _charte.marque(brand)
+    locale = locale or m.langue or None
+    if locale == "en":
+        titre = f"the app “{name}”" if name else "an app"
+        qui = _email._esc(invitee) if invitee else "the person you invited"
+        subject = (f"{name} — share on hold on {m.nom}" if name
+                   else f"an app share on hold on {m.nom}")
+        apercu = "a share of your app is on hold"
+        motif = (f'they already held a share of this app, now expired. It would be '
+                 f'reopened with its row scope, and with that scope the app does not yet '
+                 f'meet the app security rules of {_email._esc(m.nom)}.' if reopens else
+                 f'the app does not yet meet the app security rules of '
+                 f'{_email._esc(m.nom)}.')
+        contenu = (f'<p style="{_charte.PARA}">{qui} opened the link to '
+                   f'<strong>{_email._esc(titre)}</strong> you shared on '
+                   f'{_email._esc(m.nom)}. The share stays on hold: {motif}</p>'
+                   f'<p style="{_charte.PARA}">Once the app is fixed, access is given '
+                   f'the next time the link is opened.</p>'
+                   + _email._bouton(app_url, f"open the app in {m.nom}", brand))
+    else:
+        titre = f"l’app « {name} »" if name else "une app"
+        qui = _email._esc(invitee) if invitee else "la personne invitée"
+        subject = (f"{name} — partage en attente sur {m.nom}" if name
+                   else f"un partage d’app en attente sur {m.nom}")
+        apercu = "un partage de votre app est en attente"
+        motif = (f'cette personne tenait déjà un partage de cette app, arrivé à échéance. '
+                 f'Il serait repris avec son périmètre de lignes, et avec ce périmètre '
+                 f'l’app ne respecte pas encore les règles de sécurité des apps de '
+                 f'{_email._esc(m.nom)}.' if reopens else
+                 f'l’app ne respecte pas encore les règles de sécurité des apps de '
+                 f'{_email._esc(m.nom)}.')
+        contenu = (f'<p style="{_charte.PARA}">{qui} a ouvert le lien vers '
+                   f'<strong>{_email._esc(titre)}</strong> que vous avez partagée sur '
+                   f'{_email._esc(m.nom)}. Ce partage reste en attente : {motif}</p>'
+                   f'<p style="{_charte.PARA}">Une fois l’app corrigée, l’accès est donné '
+                   f'à la prochaine ouverture du lien.</p>'
+                   + _email._bouton(app_url, f"ouvrir l’app dans {m.nom}", brand))
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader=apercu,
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+
+
 # Ce qu'un état d'arbitrage DIT à celui qui a signalé — pas le mot interne, dans
 # les deux langues. « declined » se traduit « non retenu »/« not pursued » et
 # jamais « refusé »/« rejected » : le rapporteur a rendu service en signalant,
@@ -682,45 +733,86 @@ def _section_cle(m, t: dict, titre: str, geste: str, agents: list, nb: int, rais
 # Le mail de confirmation dit ce qui va disparaître, quand, et comment l'arrêter : un
 # lien qui détruit tout ne doit jamais ressembler à un lien qu'on clique par réflexe.
 
+def _puces(items: list[str]) -> str:
+    return ('<ul style="margin:0 0 16px;padding-left:18px">'
+            + "".join(f'<li style="margin:0 0 6px">{i}</li>' for i in items) + "</ul>")
+
+
 def send_org_erasure_confirm_email(to: str, *, org_name: str, confirm_url: str,
                                    delai_jours: int, par_operateur: bool,
                                    brand: str | None = None, locale: str | None = None) -> bool:
+    """Le destinataire est le TITULAIRE (créateur admin, sinon l'admin le plus ancien),
+    pas forcément celui qui a demandé : le mail dit qu'une demande existe, jamais « vous
+    avez demandé ». Le bouton ouvre une page où l'on se connecte, relit et tape le nom :
+    il ne supprime rien au clic, d'où « vérifier et confirmer ». Seuls partent les comptes
+    des membres sans autre org (`effacement.perimetre`) : celui du titulaire est donc
+    annoncé sous condition. L'annulation passe par les réglages de l'org (`op=cancel`,
+    un admin), pendant le délai qui court depuis la confirmation. Voix funnel dans les
+    deux langues : vouvoiement/« you » + minuscules."""
     m = _charte.marque(brand)
     locale = locale or m.langue or None
     org = _email._esc(org_name)
+    nom = _email._esc(m.nom)
     if locale == "en":
-        qui = ("our support team, at your request," if par_operateur
-               else "an administrator of the workspace")
         subject = f"confirm the permanent deletion of {org_name}"
+        preheader = "nothing is deleted until you confirm."
+        demande = (f"we received a request to permanently delete the organization "
+                   f"<strong>{org}</strong> and its data from {nom}."
+                   if par_operateur else
+                   f"an administrator of <strong>{org}</strong> asked to permanently "
+                   f"delete the organization and its data from {nom}.")
         contenu = (
-            f'<p style="{_charte.PARA}">{qui} asked to <strong>permanently delete</strong> '
-            f'the workspace <strong>{org}</strong> on {_email._esc(m.nom)}: its projects, '
-            "tables, processes, agents, connected accounts, files and history, and the "
-            "accounts of members who belong to no other workspace.</p>"
-            f'<p style="{_charte.PARA}">once you confirm, the workspace is suspended at once '
-            f"and erased {delai_jours} days later. Until then, an administrator can still "
-            "cancel it from the workspace settings.</p>"
+            f'<p style="{_charte.PARA}">{demande}</p>'
+            f'<p style="{_charte.PARA}">to go ahead, sign in with this email address, '
+            "review what will be deleted, then confirm.</p>"
             + _email._bouton(confirm_url, "review and confirm", brand)
-            + f'<p style="{_charte.PARA}">not expecting this? ignore this email: nothing is '
-            "deleted without your confirmation, and this link expires in 72 hours.</p>")
+            + f'<p style="{_charte.PARA}"><strong>what happens next</strong></p>'
+            + _puces([
+                "as soon as you confirm, the organization is suspended: its members can no "
+                "longer access it.",
+                f"{delai_jours} days later it is permanently deleted: projects, tables, "
+                "processes, agents, connected accounts, files and history, plus the login "
+                "accounts of members who belong to no other organization, yours too if it "
+                "belongs to no other organization. This cannot be undone.",
+                "invoices already issued are kept for the period required by law.",
+            ])
+            + f'<p style="{_charte.PARA}">changed your mind? an administrator can cancel '
+            "the deletion from the organization settings, within "
+            f"{delai_jours} days of your confirmation.</p>"
+            f'<p style="{_charte.PARA}">not expecting this? ignore this email: nothing '
+            "is deleted without your confirmation, and the link expires in 72 hours.</p>")
     else:
-        qui = ("notre support, à votre demande," if par_operateur
-               else "un administrateur de l'espace")
         subject = f"confirmez la suppression définitive de {org_name}"
+        preheader = "rien n'est supprimé tant que vous n'avez pas confirmé."
+        demande = (f"nous avons reçu une demande de suppression définitive de "
+                   f"l'organisation <strong>{org}</strong> et de ses données sur {nom}."
+                   if par_operateur else
+                   f"un administrateur de <strong>{org}</strong> a demandé la suppression "
+                   f"définitive de l'organisation et de ses données sur {nom}.")
         contenu = (
-            f'<p style="{_charte.PARA}">{qui} a demandé la <strong>suppression '
-            f"définitive</strong> de l'espace <strong>{org}</strong> sur "
-            f"{_email._esc(m.nom)} : ses projets, tableaux, processus, agents, comptes "
-            "connectés, fichiers et son historique, ainsi que les comptes des membres qui "
-            "n'appartiennent à aucun autre espace.</p>"
-            f'<p style="{_charte.PARA}">dès votre confirmation, l\'espace est suspendu, puis '
-            f"effacé {delai_jours} jours plus tard. D'ici là, un administrateur peut encore "
-            "annuler depuis les réglages de l'espace.</p>"
+            f'<p style="{_charte.PARA}">{demande}</p>'
+            f'<p style="{_charte.PARA}">pour la lancer, connectez-vous avec cette adresse, '
+            "vérifiez ce qui sera supprimé, puis confirmez.</p>"
             + _email._bouton(confirm_url, "vérifier et confirmer", brand)
-            + f'<p style="{_charte.PARA}">vous n\'attendiez pas ce mail ? ignorez-le : rien '
-            "n'est supprimé sans votre confirmation, et ce lien expire dans 72 heures.</p>")
+            + f'<p style="{_charte.PARA}"><strong>ce qui se passe ensuite</strong></p>'
+            + _puces([
+                "dès votre confirmation, l'organisation est suspendue : ses membres n'y ont "
+                "plus accès.",
+                f"{delai_jours} jours plus tard, elle est supprimée définitivement : "
+                "projets, tableaux, processus, agents, comptes connectés, fichiers et "
+                "historique, ainsi que les comptes des membres sans autre organisation, y "
+                "compris le vôtre s'il n'appartient à aucune autre organisation. C'est "
+                "irréversible.",
+                "les factures déjà émises sont conservées le temps imposé par la loi.",
+            ])
+            + f'<p style="{_charte.PARA}">vous changez d\'avis ? un administrateur peut '
+            "annuler l'effacement depuis les réglages de l'organisation, dans les "
+            f"{delai_jours} jours qui suivent votre confirmation.</p>"
+            f'<p style="{_charte.PARA}">vous n\'attendiez pas ce mail ? ignorez-le : '
+            "rien n'est supprimé sans votre confirmation, et le lien expire dans "
+            "72 heures.</p>")
     return _envoyer(m, to, subject, _charte.page(
-        m, contenu, preheader=subject,
+        m, contenu, preheader=preheader,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
 
 
@@ -730,19 +822,53 @@ def send_org_erasure_done_email(to: str, *, org_name: str | None, brand: str | N
     locale = locale or m.langue or None
     org = _email._esc(org_name or "")
     if locale == "en":
-        subject = f"{org_name or 'your workspace'} has been deleted"
-        contenu = (f'<p style="{_charte.PARA}">the workspace <strong>{org}</strong> and its '
-                   f"data have been permanently erased from {_email._esc(m.nom)}. Invoices "
+        subject = f"{org_name or 'your organization'} has been deleted"
+        contenu = (f'<p style="{_charte.PARA}">the organization <strong>{org}</strong> and its '
+                   f"data have been permanently deleted from {_email._esc(m.nom)}. Invoices "
                    "already issued are kept for the period required by law.</p>"
-                   f'<p style="{_charte.PARA}">this is the last email you will receive about '
-                   "it.</p>")
+                   f'<p style="{_charte.PARA_FIN}">this is the last email you will receive '
+                   "about it.</p>")
     else:
-        subject = f"{org_name or 'votre espace'} a été supprimé"
-        contenu = (f'<p style="{_charte.PARA}">l\'espace <strong>{org}</strong> et ses '
-                   f"données ont été définitivement effacés de {_email._esc(m.nom)}. Les "
+        subject = f"{org_name or 'votre organisation'} a été supprimée"
+        contenu = (f'<p style="{_charte.PARA}">l\'organisation <strong>{org}</strong> et ses '
+                   f"données ont été définitivement supprimées de {_email._esc(m.nom)}. Les "
                    "factures déjà émises sont conservées le temps que la loi impose.</p>"
-                   f'<p style="{_charte.PARA}">c\'est le dernier mail que vous recevrez à son '
-                   "sujet.</p>")
+                   f'<p style="{_charte.PARA_FIN}">c\'est le dernier mail que vous recevrez à '
+                   "son sujet.</p>")
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader=subject,
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+
+
+def send_desktop_signin_email(to: str, *, quand: str, ip: str | None,
+                              user_agent: str | None, locale: str | None = None) -> bool:
+    """L'avis d'une connexion du client de bureau par le navigateur
+    (`api/desktop.py`, à l'échange réussi du code) : quand, d'où, quelle app,
+    et le geste à faire si ce n'est pas la personne. `ip` / `user_agent` : ceux de la
+    requête d'ÉCHANGE, donc du poste et de l'app qui se sont connectés (pas du navigateur
+    qui a approuvé). Ni code, ni jeton."""
+    m = _charte.marque(None)
+    locale = locale or m.langue or None
+    ou = _email._esc(ip or "?")
+    avec = _email._esc(" ".join((user_agent or "?").split())[:200])
+    q = _email._esc(quand)
+    if locale == "en":
+        subject = f"{m.nom} desktop signed in on a new computer"
+        contenu = (f'<p style="{_charte.PARA}">the {_email._esc(m.nom)} desktop app was just '
+                   "signed in to your account through your web browser.</p>"
+                   f'<p style="{_charte.PARA}">when: {q}<br>from the address: {ou}<br>'
+                   f"app: {avec}</p>"
+                   f'<p style="{_charte.PARA}">if this was not you, change your password '
+                   "now and sign out of all your sessions from your account settings.</p>")
+    else:
+        subject = f"{m.nom} desktop connecté sur un nouvel ordinateur"
+        contenu = (f'<p style="{_charte.PARA}">l\'app de bureau {_email._esc(m.nom)} vient '
+                   "d'être connectée à votre compte depuis votre navigateur.</p>"
+                   f'<p style="{_charte.PARA}">quand : {q}<br>depuis l\'adresse : {ou}<br>'
+                   f"app : {avec}</p>"
+                   f'<p style="{_charte.PARA}">si ce n\'est pas vous, changez votre mot de '
+                   "passe tout de suite et fermez toutes vos sessions depuis les réglages "
+                   "de votre compte.</p>")
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader=subject,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
@@ -770,6 +896,24 @@ def send_embed_plafond_email(to: str, *, consommes: int, plafond: int) -> bool:
     ).replace(",", " ")
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader="indexation sémantique arrêtée pour la journée",
+        mention=_charte.mention_transactionnelle(m, None), locale="fr"))
+
+
+def send_role_applicatif_email(to: str, *, ecart: str) -> bool:
+    """L'alerte d'équipe du minuteur de maintenance : la sonde du rôle applicatif
+    (`maintenance role-applicatif`, docs/role-applicatif.md) a relevé un écart. Un
+    message par admin de plateforme, à chaque passage du minuteur tant que l'écart dure."""
+    m = _charte.marque(None)
+    subject = "[équipe] Rôle applicatif : la sonde a relevé un écart"
+    contenu = (
+        f'<p style="{_charte.PARA}">La sonde du rôle applicatif '
+        f'(<code>oto-mcp maintenance role-applicatif</code>) a relevé un écart :</p>'
+        f'<p style="{_charte.PARA}"><code>{_email._esc(ecart)}</code></p>'
+        f'<p style="{_charte.PARA}">Relancer la sonde avec <code>--strict</code> après '
+        f'correction ; un écart de droits se rattrape en rejouant l\'étape des migrations '
+        f'(<code>oto-mcp base preparer</code>).</p>')
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader="écart relevé par la sonde du rôle applicatif",
         mention=_charte.mention_transactionnelle(m, None), locale="fr"))
 
 

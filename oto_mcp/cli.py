@@ -50,10 +50,20 @@ def main() -> None:
         _configurer_le_journal()
         from . import migrer
         raise SystemExit(migrer.main(argv[1:]))
+    if argv and argv[0] == "base":
+        # L'étape des migrations de la livraison : le schéma du démarrage, sous le
+        # propriétaire quand le rôle applicatif est déclaré (docs/role-applicatif.md).
+        _configurer_le_journal()
+        from . import preparer_base
+        raise SystemExit(preparer_base.main(argv[1:]))
     if argv and argv[0] == "perimetre":
         _configurer_le_journal()
         from .export_perimetre import commande
         raise SystemExit(commande.main(argv[1:]))
+    if argv and argv[0] == "runner":
+        _configurer_le_journal()
+        from . import secret_du_runner
+        raise SystemExit(secret_du_runner.main(argv[1:]))
     if argv:
         raise SystemExit(
             f"oto-mcp : argument inconnu {argv[0]!r}.\n"
@@ -62,8 +72,12 @@ def main() -> None:
             "(--help pour la liste)\n"
             "  oto-mcp migrer <args alembic>  Alembic avec la configuration du dépôt "
             "(upgrade head, current…)\n"
+            "  oto-mcp base preparer          joue le schéma du démarrage (étape des "
+            "migrations de la livraison)\n"
             "  oto-mcp perimetre export|naitre|import|journal  export par périmètre de "
-            "propriétaire (docs/export-perimetre.md)")
+            "propriétaire (docs/export-perimetre.md)\n"
+            "  oto-mcp runner secret --fichier F --label L  garde ou crée le secret de "
+            "machine du runner de l'instance (docs/instance-cible.md)")
     # AVANT l'import : cet import EST déjà du démarrage, et il journalise.
     _configurer_le_journal()
     from .server import main as serve

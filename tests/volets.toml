@@ -54,6 +54,8 @@ tests = [
   "tests/test_lot1_sql_hors_boucle.py",
   "tests/test_capacites_hors_boucle.py",
   "tests/test_db_surface_frozen.py",
+  # Le DDL ne vit que dans les migrations et les foyers déclarés (rôle applicatif).
+  "tests/test_ddl_hors_du_service.py",
   "tests/test_schema_assembly_frozen.py",
   "tests/test_access_surface_frozen.py",
   "tests/test_reglement_appel.py",
@@ -132,6 +134,9 @@ chemins = [
   "oto_mcp/capabilities/agent_alerts.py",
   "oto_mcp/db/alertes_slack.py",
   "oto_mcp/migrer.py",
+  "oto_mcp/role_applicatif.py",
+  "oto_mcp/preparer_base.py",
+  "oto_mcp/db/droits_du_role.py",
   "oto_mcp/ferme.py",
   "oto_mcp/scheduler.py",
   "oto_mcp/interrupteurs.py",
@@ -146,9 +151,11 @@ chemins = [
   "oto_mcp/borne_session.py",
   "oto_mcp/egress.py",
   "oto_mcp/egress_transport.py",
+  "oto_mcp/quota_dns.py",
   "oto_mcp/crypto.py",
   "oto_mcp/env_inventory.py",
   "oto_mcp/env_secrets.py",
+  "oto_mcp/cle_de_signature.py",
   "oto_mcp/openapi.py",
   "oto_mcp/brand.py",
   "oto_mcp/geste.py",
@@ -186,6 +193,7 @@ chemins = [
   "oto_mcp/credentials_store.py",
   "oto_mcp/anthropic_cle.py",
   "oto_mcp/cles_plateforme_format.py",
+  "oto_mcp/rechiffrement_coffre.py",  # rechiffrement de fond du coffre (toutes les valeurs chiffrées)
   "oto_mcp/tenancy.py",
   "oto_mcp/session_org.py",
   "oto_mcp/session_visibility.py",
@@ -412,8 +420,11 @@ tests = []
 
 [[volet]]
 nom = "déploiement"
-sources = ["deploy/**", "tests/deploy/**"]
-tests = ["tests/deploy/test_*.py"]
+# `secret_du_runner` : la commande que joue la montée d'une cible pour la clé de son
+# runner (#2269).
+sources = ["deploy/**", "tests/deploy/**", "oto_mcp/secret_du_runner.py",
+           "tests/test_secret_du_runner.py"]
+tests = ["tests/deploy/test_*.py", "tests/test_secret_du_runner.py"]
 
 [[volet]]
 nom = "contrats figés"
@@ -490,6 +501,7 @@ sources = [
   "oto_mcp/capabilities/datastore/**",
   "oto_mcp/db/datastore*.py",
   "oto_mcp/db/valeurs_servies.py",
+  "oto_mcp/db/cle_metier.py",
   "oto_mcp/db/schema/datastore.py",
   "oto_mcp/db/row*.py",
   "oto_mcp/tools/datastore*.py",
@@ -500,6 +512,7 @@ tests = [
   "tests/**/test_datastore*.py",
   "tests/**/test_claim*.py",
   "tests/**/test_row*.py",
+  "tests/test_migration_20261219_cle_metier.py",
 ]
 
 [[volet]]
@@ -515,6 +528,8 @@ tests = ["tests/**/test_service_commerce*.py", "tests/**/test_coupure_du_coeur.p
 nom = "runner et automatisations"
 sources = [
   "oto_mcp/runner_*.py",
+  # La signature HMAC d'une source décrite par des paramètres (`runner_hook`, schéma `hmac`).
+  "oto_mcp/signature_hmac.py",
   "oto_mcp/run_*.py",
   "oto_mcp/routine_fire.py",
   # Les événements de l'app Slack publiée : un déclencheur d'agent (`runner_hook.enfiler`).
@@ -524,7 +539,6 @@ sources = [
   # Le réglage d'org « mention seule » : qui, hors d'un DM, est une demande.
   "oto_mcp/db/slack_reglage.py",
   "oto_mcp/db/apify_runs.py",
-  "oto_mcp/apify_releve.py",
   "oto_mcp/db/higgsfield_jobs.py",
   "oto_mcp/higgsfield_releve.py",
   # Le tour d'un modèle facturé au coût (OpenRouter), journalisé au `meter` du runner.
@@ -554,7 +568,12 @@ tests = [
   "tests/**/test_run_*.py",
   "tests/**/test_routine*.py",
   "tests/**/test_*abonnement*.py",
+  # Le repli d'un abonnement épuisé : sur la clé de l'org, ou sur celle de la plateforme.
+  "tests/**/test_repli*.py",
+  "tests/**/test_migration_20261212_repli_plateforme.py",
+  "tests/**/test_migration_20261215_repli_quand.py",
   "tests/**/test_declencheur*.py",
+  "tests/**/test_webhook*.py",
   "tests/**/test_slack_events.py",
   "tests/**/test_slack_agent_posts_db.py",
   "tests/**/test_slack_reglage.py",
@@ -651,17 +670,23 @@ sources = [
   "oto_mcp/capabilities/apps_manifeste.py",
   "oto_mcp/capabilities/apps_appel.py",
   "oto_mcp/capabilities/apps_roles.py",
+  "oto_mcp/capabilities/apps_garde_fous.py",
   "oto_mcp/capabilities/apps_sections.py",
   "oto_mcp/capabilities/apps_auteur_prevenu.py",
+  "oto_mcp/capabilities/apps_reprise.py",
   "oto_mcp/capabilities/apps_html.py",
   "oto_mcp/capabilities/apps_versions.py",
   "oto_mcp/capabilities/apps_source.py",
+  "oto_mcp/capabilities/apps_arbre.py",
   "oto_mcp/capabilities/remplacements.py",
   "oto_mcp/api/apps_files.py",
   "oto_mcp/db/apps.py",
   "oto_mcp/db/app_versions.py",
+  "oto_mcp/db/app_arbres.py",
   "oto_mcp/db/schema/apps.py",
   "oto_mcp/apps_lecteurs_actifs.py",
+  "oto_mcp/apps_standard_compte.py",
+  "oto_mcp/capabilities/apps_verrou.py",
   "oto_mcp/images_connues.py",
   "oto_mcp/images_connues_worker.py",
   "oto_mcp/db/images_connues.py",
@@ -907,3 +932,13 @@ sources = [
   "oto_mcp/session_humaine.py",
 ]
 tests = ["tests/**/test_lectures_sensibles*.py"]
+
+[[volet]]
+nom = "connexion du client de bureau"
+# Handoff navigateur → client de bureau (code signé, échange contre un one-time token).
+sources = [
+  "oto_mcp/desktop_handoff.py",
+  "oto_mcp/api/desktop.py",
+  "oto_mcp/capabilities/desktop_handoff.py",
+]
+tests = ["tests/test_desktop_handoff.py", "tests/api/test_desktop_handoff_rest.py"]

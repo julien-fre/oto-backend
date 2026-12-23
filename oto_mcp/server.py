@@ -582,11 +582,25 @@ def _prepare_database() -> None:
         return
     _PREPARED = True
     debut = time.monotonic()
-    # init_db idempotent — utile pour que les tables existent avant que
-    # le middleware (per-user disabled_tools) ne les interroge.
-    # Pas de filet ici, et c'est la seule étape qui n'en a pas : sans schéma, il n'y a
-    # rien à servir. Voir le banc `tests/test_boot_schema_refuse.py`.
-    db.init_db()
+    # L'URL du propriétaire n'entre jamais dans le service, quel que soit le régime
+    # (docs/role-applicatif.md) : refus avant tout ordre.
+    # Puis le rôle : déclaré, il doit être un rôle applicatif et avoir tous les droits de
+    # sa table ; sinon refus de démarrer, l'ancienne couleur continue de servir.
+    from . import role_applicatif
+    role_applicatif.refuser_l_url_des_migrations()
+    role_applicatif.controler_le_demarrage()
+    if role_applicatif.role_declare() is None:
+        # Régime d'avant la bascule : init_db idempotent — utile pour que les tables
+        # existent avant que le middleware (per-user disabled_tools) ne les interroge.
+        # Pas de filet ici, et c'est la seule étape qui n'en a pas : sans schéma, il n'y
+        # a rien à servir. Voir le banc `tests/test_boot_schema_refuse.py`.
+        db.init_db()
+    else:
+        # Rôle applicatif déclaré : aucun DDL au démarrage. Le schéma a été joué par
+        # l'étape des migrations de la livraison (`oto-mcp base preparer`), sous le
+        # propriétaire, avant que cette couleur ne démarre.
+        logger.info("boot: schéma non joué — %s posée, la livraison l'a préparé "
+                    "(oto-mcp base preparer)", role_applicatif.REGIME)
     # Suppression du perso : tout user existant sans org reçoit son espace maison
     # (one-shot idempotent, no-op aux boots suivants).
     try:
@@ -976,23 +990,16 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
         ToolCallLogger(_calllog_sink, server="oto", identity=_calllog_identity)
     )
 
-    # Le tampon de compatibilité (`deprecations`) : une ancienne forme d'argument
-    # allumée sur l'instance est traduite ICI — sous le journal (l'appel traduit y a sa
-    # ligne et sa trace), après le contexte de l'appel (org, run). Cf. `middleware/compat`.
-    from .middleware.compat import CompatMiddleware
-    instance.add_middleware(CompatMiddleware())
-
     # Les LECTURES SENSIBLES (#2029, `lectures_sensibles/garde.py`) : la garde avant
     # l'appel d'un outil marqué (direct, admin de l'org de l'appel) et le journal écrit
     # AVANT de rendre. Sous le journal d'appels (le refus y a sa ligne, le `call_uid`
-    # du geste relie les deux journaux) et sous le tampon de compatibilité (la garde lit
-    # les arguments traduits) ; au-dessus du délai et de Sentry (un appel coupé n'écrit
-    # rien, Sentry capture sous la marque). Inerte pour un outil non marqué.
+    # du geste relie les deux journaux) ; au-dessus du délai et de Sentry (un appel
+    # coupé n'écrit rien, Sentry capture sous la marque). Inerte pour un outil non marqué.
     from .middleware.lecture_sensible import LectureSensibleMiddleware
     instance.add_middleware(LectureSensibleMiddleware())
 
     # 8. Capture des exceptions de tools vers Sentry (no-op si OTO_SENTRY_DSN absent) —
-    # INNERMOST des appels d'outil (la visibilité anonyme, sous lui, n'agit qu'au handshake) :
+    # INNERMOST des appels d'outil :
     # au plus près du handler, capture le vrai traceback AVANT le calllog
     # (qui pourra stamper l'event_id) et l'enveloppe (qui scrubbe). Les erreurs de tool
     # sont des erreurs JSON-RPC en HTTP 200 → invisibles à l'intégration Starlette.
@@ -1007,12 +1014,11 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     instance.add_middleware(SentryToolErrorMiddleware())
 
     # 9. Visibilité de la FACE ANONYME (ADR 0032, oto-backend#534) — un registre, deux
-    # faces : ce middleware ne restreint que les sessions nées sur `face_anonyme`, à
-    # l'allowlist du projet publié ; ailleurs il ne fait rien. Le plus INTERNE, comme
-    # quand il était seul sur une instance anonyme construite à part : il masque APRÈS
-    # que tout le reste de la chaîne a servi l'`initialize`.
-    from .anon_visibility import AnonymousVisibilityMiddleware
-    instance.add_middleware(AnonymousVisibilityMiddleware())
+    # faces : sur `face_anonyme`, l'allowlist du projet publié, relue à chaque requête ;
+    # ailleurs elle ne masque rien. Une TRANSFORMATION du registre, pas un middleware :
+    # le listage et l'appel résolvent l'outil par elle, un seul contrôle pour les deux.
+    from .anon_visibility import VisibiliteAnonyme
+    instance.add_transform(VisibiliteAnonyme())
 
     logger.info("boot: middleware_chain[%s] %.0f ms", transport,
                 (time.monotonic() - _debut_middlewares) * 1000)
@@ -1233,10 +1239,11 @@ def main():
     from . import egress
     egress.verifier_reglages()
 
-    # Les réglages du tampon de compatibilité (`OTO_MCP_COMPAT_*`) : une valeur
-    # illisible refuse le démarrage ici. Cf. `deprecations.verifier_reglages`.
-    from . import deprecations
-    deprecations.verifier_reglages()
+    # L'ancienne clé de signature (`OTO_MCP_OAUTH_STATE_SECRET_PREVIOUS`), posée le temps
+    # d'une rotation : égale à la clé courante, elle refuse le démarrage ici, jamais une
+    # rotation qui n'en est pas une en silence. Cf. `cle_de_signature`.
+    from . import cle_de_signature
+    cle_de_signature.verifier_reglages()
 
     # Le trousseau du coffre : les modes de clé sont DÉCLARÉS (plate, Key Manager) ; une
     # déclaration incohérente, aucune clé, ou Key Manager injoignable refuse le démarrage

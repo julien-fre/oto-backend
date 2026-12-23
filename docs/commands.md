@@ -265,7 +265,11 @@ d'API du Secret Manager dans `$CREDENTIALS_DIRECTORY/scw` : hors d'une unité, c
 chiffre ou déchiffre ouvre lui-même son trousseau, avec la clé d'API de `Decrypt`. Une fois
 `/etc/oto-mcp/scw-kms.key` posé, ajouter à la ligne `systemd-run` ci-dessous
 `-p LoadCredential=scw-kms:/etc/oto-mcp/scw-kms.key` ; jamais avant (un chemin absent fait
-échouer la commande). En mode plate, la recette reste telle quelle.
+échouer la commande). En mode plate, la recette reste telle quelle. Un script ponctuel ou
+un rattrapage de données qui déchiffre en a besoin dès que la base porte des lignes `0x02` ;
+sous Key Manager seul, c'est sa seule clé. Le rechiffrement de fond lui-même :
+`lanceur maintenance rechiffrer-coffre [--apply | --verifier] [--lot N]`, avec la même ligne
+`LoadCredential=scw-kms` (docs/connector-vault.md §Le rechiffrement de fond).
 
 ```bash
 # Sur la box (prod).
@@ -308,7 +312,9 @@ systemctl list-timers oto-mcp-maintenance.timer           # le prochain tir
 # le passage au lanceur (#967 lot 5, 30/09/2026), même geste par `lanceur maintenance …` (§précédent).
 sudo -E env $(cat /opt/oto-mcp/.env | xargs) \
   /opt/oto-mcp/.venv/bin/oto-mcp maintenance retention --dry-run
-#   retention | blocks | key-indexes            les travaux du timer
+#   retention | blocks | key-indexes            les travaux du timer (`key-indexes` :
+#                                               vérification EN LECTURE SEULE de la clé
+#                                               métier matérialisée — docs/datastore.md)
 #   revisions                                   (timer) purge du journal des révisions
 #                                               de ligne au-delà de
 #                                               OTO_JOURNAL_REVISIONS_RETENTION_DAYS
@@ -332,9 +338,10 @@ sudo -E env $(cat /opt/oto-mcp/.env | xargs) \
 #   check-boot                                  rejoue l'ORDRE du boot en transaction
 #                                               ANNULÉE — un diagnostic sans effet,
 #                                               jouable contre la base servie
-#   key-index-rebuild                           ⚠️ #421, n'a JAMAIS tourné en prod :
-#                                               l'appeler est une décision, pas une
-#                                               routine (hors `all`, hors timer)
+#   cles-en-doublon [--apply]                   fusionne les lignes d'un tableau qui
+#                                               portent la même clé métier (le remède
+#                                               que nomme la révision de `bkey`) —
+#                                               À BLANC par défaut, hors `all`
 
 # Purge rétroactive des jetons écrits en clair dans le journal (#558). Le SEUL travail
 # qui est à blanc PAR DÉFAUT : ici c'est `--apply` qui écrit, pas `--dry-run` qui
@@ -460,7 +467,7 @@ jetons --appliquer     # écrit ; relancer à blanc ensuite : « aucune » parto
 ### Sceller les secrets d'application — `oto-mcp maintenance secrets-d-application`
 
 Les secrets de l'application OAuth de l'instance (`client_secret`, `app_secret`,
-`user_client_secret`, `signing_secret` de microsoft, jefacture, instagram_meta, hubspot,
+`user_client_secret`, `signing_secret` de microsoft, jefacture, mento, instagram_meta, hubspot,
 slack, linkedin_ads, meta_ads) sont rangés au coffre (`docs/connector-vault.md` §Secrets de
 l'application de l'INSTANCE) ; une base d'avant les porte encore en clair dans
 `connector_settings`. La commande prend **toute** clé de forme secret au palier
@@ -604,6 +611,25 @@ lecteurs                # l'audit, à blanc
 lecteurs --appliquer    # sur décision, après lecture de l'audit
 lecteurs                # « aucun partage viewer par lequel quelqu'un cliquait », code 0
 ```
+
+### Le standard de sécurité des apps, à blanc — `oto-mcp maintenance apps-standard`
+
+Avant d'allumer `OTO_APPS_STANDARD_SECURITE_EXIGE` (`docs/apps.md` § App security
+standard) : ce que le standard refuserait. Pour chaque app, archivées comprises, la
+commande lit son exposition (partages Utiliser vivants à un autre que son propriétaire,
+partages Utiliser en attente, prêt `act_as`), puis juge avec le code servi
+(`apps_garde_fous.violations`) sa version en ligne avec les périmètres posés sur ses
+partages, puis son brouillon, et compte les tableaux bornés sous plusieurs alias.
+**Lecture seule** (une transaction `READ ONLY`, 15 s). N'imprime que des identifiants
+d'app et des comptes par règle : une ligne par app exposée, hors standard ou bornée sous
+plusieurs alias, puis le total. Sorties : 0 aucune app exposée hors standard en ligne, 2
+erreur, 3 au moins une — l'allumage la refuserait au premier geste.
+
+Elle se joue depuis l'arbre du commit qui la porte, comme `apps-lecteurs-actifs`
+ci-dessus (même lanceur, `maintenance apps-standard`).
+
+Allumé, `apps-lecteurs-actifs --appliquer` écarte les partages des apps hors standard en
+ligne : rapportés (« écarté »), jamais promus.
 
 ### Les images des apps d'avant le lot — `oto-mcp maintenance images-connues-reprise`
 

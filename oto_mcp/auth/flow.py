@@ -39,7 +39,7 @@ from typing import Any, Callable, Iterable, Mapping, NoReturn, Optional
 from urllib.parse import urlencode
 
 import requests
-from .. import config
+from .. import config, quota_dns
 from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
@@ -380,7 +380,7 @@ def load_returns() -> dict[str, OAuthReturn]:
     """Les retours déclarés, une fois chargés les modules qui les déclarent — quel que
     soit l'ordre d'import du processus (serveur, test, script)."""
     from . import (api_oauth, google, hubspot, instagram_meta, jefacture,  # noqa: F401
-                   linkedin_ads, meta_ads, microsoft, salesforce, slack,
+                   linkedin_ads, mento, meta_ads, microsoft, salesforce, slack,
                    ubersuggest, wordpress, zoho)
     return dict(_RETURNS)
 
@@ -452,7 +452,9 @@ def complete(retour: OAuthReturn, sub: Optional[str], code: str, state: str, *,
             f"This {label} connection link has already been used. "
             "Start the connection again.")
     try:
-        fin = retour.finish(rs.data, code) or {}
+        # L'échange se résout sous le quota DNS de l'org du state (`quota_dns`).
+        with quota_dns.portee(rs.org, rs.sub):
+            fin = retour.finish(rs.data, code) or {}
     except CompletionRefused:
         raise
     except Exception as e:  # noqa: BLE001 — le diagnostic au journal, un refus nommé à l'appelant

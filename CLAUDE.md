@@ -283,6 +283,9 @@ sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails 
 - `onboarding-et-profil.md` — Découverte, `me.profile`
 - `unipile.md` — split compte/canaux, DSN, identités
 - `browser-automation.md` — Browserbase, cookie-bound
+- `cle-de-signature.md` — `OTO_MCP_OAUTH_STATE_SECRET` : les familles de jetons qu'elle signe, les empreintes du
+  journal qui en dépendent, et sa rotation (l'ancienne clé, `_PREVIOUS`, ne vaut qu'en vérification et pour les
+  liens de désinscription des relances, du digest et du résumé des lecteurs)
 - `liens-de-fichiers.md` — les liens de fichiers signés : URL présignées du stockage, ou servis sous le domaine de l'instance (`OTO_MCP_FILES_BASE_URL`, `/api/files/{token}`, relais en flux) pour un bac à sable à liste de sortie
 - `pennylane-firm.md` — Pennylane cabinet : un jeton pour tout le portefeuille, relais d'upload `/api/relay/{token}` (transit disque assumé, cache anti-doublon), liens par lots servis par un manifeste `/api/relay/batch/{token}`
 - `email.md` — envoi per-org, quiet hours
@@ -304,6 +307,7 @@ sur un tiers (`boucles_de_fond.py`, `config.est_la_production()`) · **détails 
 - `redaction.md` — rédaction de champs, résultat servi, **un seul canal** (le structuré se mérite)
 - `live-migrations.md` — migrations vivantes, base partagée ; un ordre de boot sans rien à faire ne part pas (`db/_ddl_garde.py`, zéro verrou fort sur base à jour)
 - `migrations-versionnees.md` — ce que le boot exécute ; une base neuve naît estampillée à la tête du registre Alembic, jamais une base existante (`db/_version_alembic.py`, §5.2), sur des prérequis vérifiés (`db/_prerequis.py`) et sous le tenant primaire que l'instance DÉCLARE (`OTO_TENANT_PRIMAIRE_SLUG`, `docs/tenants.md`) ; un retrait (DROP, non additif) passe toujours par une révision, jamais par un geste manuel (§5.3) ; le registre part d'une RÉFÉRENCE vide et ne garde que les révisions sur lesquelles une base vivante est en retard — une base plus ancienne est refusée en nommant le tag qui la monte (§5.4)
+- `role-applicatif.md` — règle « Migrations » du socle : `OTO_MCP_APP_ROLE` absente, rien ne change ; posée, le démarrage ne joue plus de DDL et la livraison joue le schéma (`oto-mcp base preparer`) sous le propriétaire (`OTO_MCP_MIGRATION_DATABASE_URL`, `/etc/oto-mcp/migration.env`) ; table des droits rejouée dans la même transaction (`db/droits_du_role.py` : une table neuve y déclare ses droits), refus de démarrer sous un rôle trop puissant ou incomplet, sonde `maintenance role-applicatif` ; ordre de la bascule et conflits ouverts (index de clé du datastore)
 - `sirene-stock.md` — DuckDB sur parquet INSEE
 - `connector-test-gate-theirstack-origami.md` — porte de test locale
 - `export-perimetre.md` — extraire d'une base partagée tout ce qui appartient à un propriétaire, et rien

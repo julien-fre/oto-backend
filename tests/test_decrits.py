@@ -266,6 +266,10 @@ def test_a_sensitive_function_without_effect_is_refused_at_mount():
 @pytest.mark.parametrize("mutate, raison", [
     (lambda d: d["functions"][0].update({"async": {"collect": "get_thing"}}), "function get_account: async"),
     (lambda d: d["functions"][0].update({"checks": []}), "function get_account: checks"),
+    # The reader notes one settled quantity per call: a cost in several units would raise after the vendor billed it.
+    (lambda d: d["functions"][0].update({"cost": {"per": "request", "units": [
+        {"unit": "input_tokens", "worst": 1000}, {"unit": "output_tokens", "worst": 1000}]}}),
+     r"function get_account: a cost in several units \(cost.units\)"),
     (lambda d: d["functions"][0].update({"background": True}),
      "essai.get_account: a background function is not run by the Python engine"),
     (lambda d: d["functions"][0].update({"output": {"file": {"from": "body"}}}), "essai.get_account: a rendered file"),
@@ -762,6 +766,65 @@ def test_instantly_move_leads_answers_its_job_projected(prospection, vendeur):
     assert (envoi["method"], envoi["url"]) == ("POST", "https://api.instantly.ai/api/v2/leads/move")
     assert envoi["headers"]["authorization"] == "Bearer key-of-instantly"
     assert envoi["body"]["limit"] == 25 and len(vendeur.requests) == 1
+
+
+# --- Skipcall: one workspace key (bearer), call lists and their results, writes on the act side ---------------------
+
+_SKIPCALL_LIT = ["get_me", "list_workspaces", "list_workspace_members", "list_users", "list_phone_numbers", "list_tags",
+                 "list_custom_fields", "list_contacts", "get_contact", "list_contact_notes", "get_contacts_bulk_job",
+                 "list_tasks", "list_calls", "get_call", "get_call_transcription", "list_call_summaries",
+                 "search_calls", "list_sequences", "get_sequence", "get_sequence_stats", "list_sequence_contacts",
+                 "get_sequence_bulk_job", "get_activity_overview", "get_team_performance", "get_call_stats",
+                 "get_call_status_distribution", "get_tag_distribution"]
+_SKIPCALL_AGIT = ["create_contact", "update_contact", "upsert_contacts", "add_contact_note", "create_task",
+                  "complete_task", "update_call_note", "create_sequence", "rename_sequence", "add_sequence_contacts",
+                  "add_sequence_contacts_bulk", "remove_sequence_contacts", "remove_sequence_contacts_bulk",
+                  "tag_sequence_contact", "untag_sequence_contact", "archive_sequence", "unarchive_sequence"]
+
+
+@pytest.fixture
+def skipcall(vendeur, monkeypatch):
+    """The real description mounted as the registry inscribes it, the caller's key by `resolve_api_key`."""
+    monkeypatch.setattr(decrits.access, "resolve_api_key", lambda nom, *a, **k: (f"key-of-{nom}", False))
+    yield {t.name: t for t in decrits.monter(FastMCP("skipcall"), "skipcall", descriptions.charger("skipcall"))}
+    connector_verify._REGISTRY.pop("skipcall", None)
+    connector_verify._COUVERTURE.pop("skipcall", None)
+
+
+def test_skipcall_is_inscribed_with_the_customers_key():
+    c = providers.REGISTRY["skipcall"]
+    assert (c.namespaces, c.auth_modes, c.secret_kind, c.keyed, c.decrit) == (
+        ("skipcall",), frozenset({"byo_user", "byo_org"}), "api_key", True, True)
+    assert [f.name for f in c.credential_fields] == ["key"]
+    assert descriptions.refus_de_montage(descriptions.charger("skipcall")) == []
+    assert "skipcall" not in providers.DEFAULT_ACTIVE_CONNECTORS
+
+
+def test_skipcall_writes_are_on_the_act_side_and_leaving_a_sequence_destroys(skipcall):
+    """Contacts, notes, tasks and sequences are written by `skipcall_act`; taking contacts out of a sequence drops
+    their result tags there and archiving one takes it off the reps' lists (`destroy`). Nothing dials or texts: a rep runs the sequence in Skipcall."""
+    assert set(skipcall) == {"skipcall", "skipcall_act"}
+    assert skipcall["skipcall"].parameters["properties"]["op"]["enum"] == _SKIPCALL_LIT
+    assert skipcall["skipcall_act"].parameters["properties"]["op"]["enum"] == _SKIPCALL_AGIT
+    assert (skipcall["skipcall"].annotations, skipcall["skipcall_act"].annotations) == (LECTURE, ACTE)
+    assert effets.EFFETS["skipcall_act"] == descriptions.effets(descriptions.charger("skipcall"))["skipcall_act"]
+    assert effets.EFFETS["skipcall_act"]["detruire"] == ("remove_sequence_contacts remove_sequence_contacts_bulk "
+                                                         "archive_sequence")
+
+
+def test_skipcall_reads_a_sequences_calls_with_the_bearer_key(skipcall, vendeur):
+    """skipcall 1.0.0: the calls of a sequence, their page in `data`, the key as a bearer token, lists by commas."""
+    vendeur.answers.append((200, {"data": [{"id": "c-1", "status": "CONNECTED"}], "total": 1, "page": 1,
+                                  "limit": 50, "totalPages": 1}))
+    rendu = _appel(skipcall["skipcall"], op="list_calls", sequence_id="9b2d4f6a-1c3e-4a5b-8d7f-0e1a2b3c4d5e",
+                   tag_ids=["2c1d0e9f-8a7b-4c6d-9e5f-4a3b2c1d0e9f", "16fd2706-8baf-433b-82eb-8c7fada847da"], limit=50)
+    assert "c-1" in json.dumps(rendu)
+    envoi = essai.envoyee(vendeur.requests[0])
+    assert (envoi["method"], envoi["url"]) == ("GET", "https://api-public.skipcall.app/v1/calls")
+    assert dict(envoi["query"]) == {"sequenceId": "9b2d4f6a-1c3e-4a5b-8d7f-0e1a2b3c4d5e",
+                                    "tagIds": "2c1d0e9f-8a7b-4c6d-9e5f-4a3b2c1d0e9f,16fd2706-8baf-433b-82eb-8c7fada847da",
+                                    "limit": "50"}
+    assert envoi["headers"]["authorization"] == "Bearer key-of-skipcall"
 
 
 # --- Metricool: one user token, the planner on the act side, closed until opened ------------------------------------
@@ -1400,7 +1463,8 @@ def test_a_setting_is_checked_when_it_is_written(monkeypatch):
 #: 09/12/2026. A setting added to one of them (a bump of the library) would move its key under the description's
 #: field name, in a `fields` record (`descriptions.champ_du_coffre`): every key already set would no longer be read,
 #: silently. One leaves this list only with the takeover of its rows written; a new one keyed enters it.
-_A_CLE_BRUTE = frozenset({"alma", "demodesk", "heyreach", "instantly", "metricool", "seranking"})
+_A_CLE_BRUTE = frozenset({"alma", "demodesk", "heyreach", "instantly", "metricool", "pharow", "seranking",
+                          "skipcall"})
 
 
 def _cles_brutes_qui_changent_de_forme() -> list[str]:
@@ -1431,3 +1495,92 @@ def test_the_raw_key_ratchet_sees_a_setting_appear(monkeypatch):
         return d
     monkeypatch.setattr(descriptions, "charger", avec_reglage)
     assert _cles_brutes_qui_changent_de_forme() == ["alma"]
+
+
+# --- Pharow: the customer's key and credits; every call that spends credits is an act ---------------------------------
+
+
+@pytest.fixture
+def pharow(vendeur, monkeypatch):
+    """The real description mounted as the registry inscribes it, the caller's key by `resolve_api_key`."""
+    monkeypatch.setattr(decrits.access, "resolve_api_key", lambda nom, *a, **k: (f"key-of-{nom}", False))
+    yield {t.name: t for t in decrits.monter(FastMCP("pharow"), "pharow", descriptions.charger("pharow"))}
+    connector_verify._REGISTRY.pop("pharow", None)
+    connector_verify._COUVERTURE.pop("pharow", None)
+
+
+def test_pharow_is_inscribed_with_the_customers_key():
+    c = providers.REGISTRY["pharow"]
+    assert (c.namespaces, c.auth_modes, c.secret_kind, c.keyed, c.decrit) == (
+        ("pharow",), frozenset({"byo_user", "byo_org"}), "api_key", True, True)
+    assert descriptions.refus_de_montage(descriptions.charger("pharow")) == []
+
+
+def test_pharow_reads_for_free_and_spends_credits_on_the_act_side(pharow):
+    assert set(pharow) == {"pharow", "pharow_act"}
+    assert pharow["pharow"].annotations == LECTURE and pharow["pharow_act"].annotations == ACTE
+    assert set(pharow["pharow"].parameters["properties"]["op"]["enum"]) == {
+        "get_credits", "get_company_enrichment", "get_position_enrichment"}
+    assert set(pharow["pharow_act"].parameters["properties"]["op"]["enum"]) == {
+        "lookup_company", "search_positions_in_company", "lookup_position",
+        "start_company_enrichment", "start_position_enrichment"}
+
+
+def test_pharow_lookup_company_posts_its_identifiers_with_the_bearer_key(pharow, vendeur):
+    vendeur.answers.append((200, {"data": [{"company": {"pharow_company_id": "1835583", "company_name": "Example"}}],
+                                  "meta": {"credits": {"consumed": 0.1, "remaining": 99.9}}}))
+    rendu = _appel(pharow["pharow_act"], op="lookup_company", company_siren="552100554", per_page=5)
+    assert "1835583" in json.dumps(rendu)
+    envoi = essai.envoyee(vendeur.requests[0])
+    assert (envoi["method"], envoi["url"]) == ("POST", "https://api.pharow.com/v1/company/lookup")
+    assert envoi["headers"]["authorization"] == "Bearer key-of-pharow"
+    assert envoi["body"] == {"company_siren": "552100554", "per_page": 5}
+
+
+def test_pharow_an_enrichment_still_running_answers_pending(pharow, vendeur):
+    """The collect answers 202 `pending` with the delay to wait: a success the agent reads, never a refusal."""
+    vendeur.answers.append((202, {"status": "pending", "retry_after_seconds": 5}))
+    uuid = "3f8a1c2e-5b7d-4e9a-8c61-2d4f7a9b0e13"
+    rendu = _appel(pharow["pharow"], op="get_position_enrichment", enrichment_uuid=uuid)
+    assert '"pending"' in json.dumps(rendu) and '"retry_after_seconds": 5' in json.dumps(rendu)
+    envoi = essai.envoyee(vendeur.requests[0])
+    assert (envoi["method"], envoi["url"]) == ("GET", f"https://api.pharow.com/v1/position/enrich/{uuid}")
+
+
+def test_pharow_probe_reads_the_credits_left(pharow, vendeur):
+    sonde = connector_verify.probe_for("pharow")
+    assert connector_verify.couverture("pharow") == connector_verify.AUTH_QUOTA
+    vendeur.answers.append((200, {"data": {"credits": {"remaining": 1489.9}}}))
+    assert sonde({"key": "k"}, {}) == {"quota": {"restant": 1489.9, "unite": "credits", "seuil": 0.1}}
+    envoi = essai.envoyee(vendeur.requests[-1])
+    assert (envoi["method"], envoi["url"]) == ("GET", "https://api.pharow.com/v1/credits")
+    assert envoi["headers"]["authorization"] == "Bearer k"
+    vendeur.answers.append((200, {"data": {"credits": {"remaining": 0.05}}}))
+    with pytest.raises(connector_verify.QuotaEpuise):
+        sonde({"key": "k"}, {})
+    vendeur.answers.append((401, {"error": {"type": "authentication_error", "code": "invalid_api_key"}}))
+    with pytest.raises(connector_verify.NonAutorise):
+        sonde({"key": "k"}, {})
+
+
+def test_pharow_lists_drop_the_legal_clause_and_crm_matches(pharow, vendeur):
+    vendeur.answers.append((200, {"data": [{"company": {"pharow_company_id": "1000001", "company_name": "Example",
+                                                        "company_legal_description": "clause",
+                                                        "company_integration_matches": [{"integration": "crm-0"}]}}],
+                                  "meta": {"pagination": {"page": 1, "total_pages": 1}}}))
+    rendu = json.dumps(_appel(pharow["pharow_act"], op="lookup_company", company_name="example"))
+    assert "Example" in rendu and "total_pages" in rendu
+    assert "company_legal_description" not in rendu and "integration_matches" not in rendu
+
+
+def test_pharow_a_batch_over_the_balance_names_its_reservation_and_marks_nothing(pharow, vendeur):
+    """402 on an enrichment start: the reservation of the batch exceeds the balance, the account is not empty."""
+    corps = {"error": {"type": "insufficient_credits_error", "code": "insufficient_credits", "message": "m",
+                       "param": None}}
+    e = _refus(pharow["pharow_act"], vendeur, (402, corps), op="start_position_enrichment",
+               items=[{"pharow_people_id": "2000001", "pharow_company_id": "1000001"}], search_phone=True)
+    assert (e.code, e.marks_account) == ("reservation_exceeds_balance", None)
+    assert "search_phone" in str(e)
+    e = _refus(pharow["pharow_act"], vendeur, (402, corps), op="lookup_company", company_name="example")
+    assert (e.code, e.marks_account) == ("insufficient_credits", "quota_exhausted")
+

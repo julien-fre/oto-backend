@@ -14,7 +14,7 @@ from fastmcp import FastMCP
 from ..mcp_errors import McpError
 from mcp.types import INVALID_PARAMS, ErrorData
 
-from .. import access, output_projection, session_org
+from .. import access, output_projection, quota_dns, session_org
 from .lecture import LECTURE
 # Outside `tools/`: this module serves NO tool, it carries the reading of the
 # people register. `tools/<m>.py` is reserved for modules mounted from
@@ -58,14 +58,15 @@ _NAF_LABELS: dict[str, str] = {}
 
 
 def _naf_labels() -> dict[str, str]:
-    """NAF rév. 2 code → label, read once from the connector library's nomenclature.
+    """Activity code → label, read once from the connector library: every nomenclature it
+    carries (no code belongs to both NAF rev. 2 and NAF 2025).
     An empty table is a broken install, never "no label": it raises."""
     if not _NAF_LABELS:
         from oto.tools.sirene import load_naf_codes
         codes = load_naf_codes()
         if not codes:
             raise RuntimeError("NAF nomenclature missing from oto.tools.sirene "
-                               "(data/naf_codes.txt): reinstall oto-core")
+                               "(data/): reinstall oto-core")
         _NAF_LABELS.update(codes)
     return _NAF_LABELS
 
@@ -174,7 +175,9 @@ def register(mcp: FastMCP) -> None:
 
         Args:
             query: Full-text search (company name, SIREN, brand…).
-            naf: NAF activity codes, comma-separated (e.g. "62.01Z,62.02A").
+            naf: Main activity codes, comma-separated: NAF rev. 2 (62.01Z), then NAF 2025
+                (62.10Y) from a date the source has not announced. It refuses a code of
+                the list it does not hold: search again with the code of the other list.
             departement: Department code (e.g. "75").
             code_postal: Postal code (e.g. "75001").
             commune: INSEE commune code (COG, 5 digits — e.g. "67482" for
@@ -197,13 +200,19 @@ def register(mcp: FastMCP) -> None:
 
         # Compaction, legal-form retry (page 1, no explicit form) and the revenue-filter
         # warning: `compact.rechercher` (#399, feedback #325).
-        return compact.rechercher(
-            entreprises, query=query, naf=_liste(naf), departement=departement,
-            code_postal=code_postal, commune=commune, employees=_liste(employees),
-            categorie_entreprise=categorie_entreprise, ca_min=ca_min, ca_max=ca_max,
-            idcc=_liste(idcc), nature_juridique=_liste(nature_juridique), page=page,
-            per_page=per_page, naf_labels=_naf_labels(),
-        )
+        try:
+            return compact.rechercher(
+                entreprises, query=query, naf=_liste(naf), departement=departement,
+                code_postal=code_postal, commune=commune, employees=_liste(employees),
+                categorie_entreprise=categorie_entreprise, ca_min=ca_min, ca_max=ca_max,
+                idcc=_liste(idcc), nature_juridique=_liste(nature_juridique), page=page,
+                per_page=per_page, naf_labels=_naf_labels(),
+            )
+        except fod_fr.FodError as e:
+            if e.status_code != 400:
+                raise
+            # The service's own words, unscrubbed: its refusal names what to send instead.
+            raise McpError(ErrorData(code=INVALID_PARAMS, message=e.detail)) from e
 
     @mcp.tool(annotations=LECTURE)
     def fr_get(siren: str | None = None, sirens: list | None = None) -> dict:
@@ -351,7 +360,7 @@ def register(mcp: FastMCP) -> None:
 
         # 4 in flight, like the `fr_get` batch — but spread out (see above).
         with ThreadPoolExecutor(max_workers=4) as pool:
-            fiches = list(pool.map(_one, cleaned))
+            fiches = list(pool.map(quota_dns.dans_le_contexte(_one), cleaned))
         # An upstream failure is NOT a record. `count` used to be the number of rows
         # returned, failures included: a response of 50 where 21 had failed was
         # read as "50 records, none not found", and the 21 companies
@@ -469,8 +478,9 @@ def register(mcp: FastMCP) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f_items = pool.submit(inpi.list_exercises, siren)
-            f_dpc = pool.submit(bodacc.search_by_siren, siren, "dpc", _DPC_NOTICES_MAX)
+            f_items = pool.submit(quota_dns.dans_le_contexte(inpi.list_exercises), siren)
+            f_dpc = pool.submit(quota_dns.dans_le_contexte(bodacc.search_by_siren), siren, "dpc",
+                                _DPC_NOTICES_MAX)
         items = f_items.result()
         out = {"siren": siren, "items": items, "total": len(items)}
         try:

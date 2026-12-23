@@ -313,6 +313,10 @@ _DECLARATIONS: tuple[str, ...] = (
     # Neighbour of `waalaxy` by trade (LinkedIn outreach), served by the generic
     # reader of its description.
     "heyreach",
+    # French B2B prospecting database (companies, people in post, emails and phones),
+    # by the customer's own key and credits; served by the generic reader of its
+    # description.
+    "pharow",
     "airtable",
     "tally",
     # Neighbour of `tally` by trade (online forms); read-only.
@@ -339,6 +343,9 @@ _DECLARATIONS: tuple[str, ...] = (
     # Same family (recorded sales calls, transcripts, AI notes), read only and
     # served by the generic reader of its description.
     "demodesk",
+    # Same family (meeting recordings, transcripts, minutes), read only: each person
+    # signs in with their own mento.cc account (OAuth, platform application).
+    "mento",
     # Neighbour of `linear`: Productlane's roadmap is BACKED by Linear
     # (projects and issues are born there, then mirrored). The two cards
     # read together.
@@ -397,6 +404,10 @@ _DECLARATIONS: tuple[str, ...] = (
     # Neighbour of `aircall` by situation: a team's calls and texts with their AI
     # summaries, its contacts CRM and Power Dialer queue, on one Allo API key.
     "allo",
+    # Same situation (a team's prospecting calls): contacts, call lists (sequences)
+    # and their results, the AI transcription of a call, served by the generic reader
+    # of its description.
+    "skipcall",
     # --- customer messaging, read-only — wired 2026-11-03 --------------------
     # A workspace's conversations across its channels, their messages, contacts
     # and knowledge base, on one website token and the website ID.
