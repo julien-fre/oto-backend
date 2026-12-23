@@ -718,6 +718,8 @@ _SUB_COLUMNS = [
     ("app_files", "sub"),
     # à qui était un objet qui attend son effacement : attribution, hors PK, UPDATE nu.
     ("objets_a_retirer", "sub"),
+    # qui a joint un fichier à une ligne : attribution (`mine`), hors PK, UPDATE nu.
+    ("app_row_files", "uploaded_by"),
     # qui a ouvert un tableau à travers une app : attribution, hors PK, UPDATE nu.
     ("app_table_access", "granted_by"),
     # - qui a écrit un commentaire de ligne : une signature d'auteur (`mine`, le droit

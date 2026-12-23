@@ -1532,7 +1532,7 @@ def _roles(sub: str, row: dict, inp: AppInput) -> dict:
                 # la lecture de `vivants`, et rien ne s'écrit alors.
                 _require(db.apps.grant_through_app(
                     int(row["id"]), int(ns), inp.principal_type, str(inp.principal_id),
-                    "write" if (t.get("set") or t.get("add")) else "read", sub),
+                    "write" if (t.get("set") or t.get("add") or t.get("files")) else "read", sub),
                     "not_shared", "This app isn't shared with them: share it first.", 404)
     if inp.op == "set_role":
         # Changer le rôle de qui tient des tableaux PAR L'APP, c'est changer ce qu'il en
@@ -2037,6 +2037,11 @@ def description_app(liens: bool, standard: bool, recettes: bool) -> str:
             "`files: true`; PDF, Word, Excel, text, CSV, JSON; 20 MB a file, 1 GB per "
             "viewer per app, kept 30 days) / files() → each with origin upload or agent / "
             "download(fileId) (opens the viewer's own file) / "
+            "files ON A ROW (a table declared `files: true`, kept as long as the row, "
+            "seen by whoever sees the row): upload(file, {table, rowId}) / "
+            "files({table, rowId}) → each with mine / download(fileId, {table, rowId}) / "
+            "deleteFile(fileId, {table, rowId}) (a role drops them with `files: false` on "
+            "the table) / "
             "runAgent(agent, {input, files: [ids]}) → {jobId} — the run gets each file's "
             "text and reads it in full with op=read_file / "
             + (_PONT_RECETTES if recettes else _PONT_SANS_RECETTES) +
@@ -2044,11 +2049,11 @@ def description_app(liens: bool, standard: bool, recettes: bool) -> str:
             "go(route)"
             + (_PONT_LIENS_EXTERIEURS if liens else ".") + " "
             "A click in the app is the viewer's approval: set, update, add, upsert, "
-            f"remove, {lances} must come from a click, key or file drop in the "
+            f"remove, deleteFile, {lances} must come from a click, key or file drop in the "
             "app (on load or on a timer they are refused) — the server still judges each "
             "one and refuses what the viewer can't do. set, update, add and upsert then go "
             "ahead at once, without a host dialog unless the server asks for one; remove "
-            "always shows the HOST screen's dialog (outside the app, with what it does: a "
+            "and deleteFile always show the HOST screen's dialog (outside the app, with what it does: a "
             "removal is final), even after a click; " + lances + " show it when the "
             "host can't count the click as the viewer's; and the host asks for any gesture "
             "when the app's live version was written by someone other than its author"
