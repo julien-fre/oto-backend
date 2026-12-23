@@ -1945,8 +1945,8 @@ def _par_l_app(sub: str, app: dict):
     seuls tableaux du manifeste resserré au rôle du lecteur, au droit que tient par
     CETTE app (`app_table_access`, tant qu'il est un partage vivant de l'app) l'un des
     partages RETENUS pour son rôle et son périmètre (`_ouvre_par_l_app`) — en écriture
-    seulement si l'app y écrit (`set`, `add` ou `remove`). Lu une fois par tableau et
-    par appel."""
+    seulement si l'app y écrit (`set`, `add`, `remove` ou `files`). Lu une fois par
+    tableau et par appel."""
     from ..datastore import par_l_app
 
     tables = {str(t.get("table")): t for t in (app["manifest"].get("tables") or {}).values()

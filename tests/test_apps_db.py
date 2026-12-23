@@ -407,3 +407,34 @@ def test_fichiers_de_ligne_la_purge_attend_la_grace_et_epargne_les_lignes_vivant
     assert supprimes == ["app-files/p/partie"]
     assert db.apps.row_file_of(ns, "vive", vive["id"]) is not None
     assert db.apps.row_file_of(ns, "partie", partie["id"]) is None
+
+
+def test_fichiers_de_ligne_survivent_a_l_app_et_partent_apres_le_tableau(projet, monkeypatch):
+    """L'app de provenance supprimée : le fichier reste à sa ligne. Le TABLEAU supprimé :
+    plus personne ne le lit, il attend la grâce, puis son objet et sa ligne partent."""
+    from oto_mcp import maintenance, media_store
+    from oto_mcp.db._conn import _connect
+
+    ns = db.create_datastore("user", MOI, "row-files-tableau")
+    db.datastore_insert_row(ns, "l", {})
+    app = db.apps.create(("user", MOI), None, title="T", manifest={}, html="", thumbnail=None, by=MOI)
+    f = db.apps.row_file_add(ns, "l", app["id"], MOI, "app-files/t/l", "l.pdf", "application/pdf",
+                             3, max_row_files=10, max_table_bytes=10 ** 6)
+    with _connect() as conn:
+        conn.execute("DELETE FROM apps WHERE id = %s", (app["id"],))
+    vu = db.apps.row_file_of(ns, "l", f["id"])
+    assert vu is not None and vu["app_id"] is None
+    supprimes = []
+    monkeypatch.setattr(media_store, "delete_by_key", supprimes.append)
+    with _connect() as conn:
+        conn.execute("DELETE FROM user_datastores WHERE id = %s", (ns,))
+    assert db.apps.row_file_of(ns, "l", f["id"]) is None
+    maintenance.app_row_files()
+    assert "app-files/t/l" not in supprimes
+    with _connect() as conn:
+        conn.execute("UPDATE app_row_files SET orphaned_at = now() - interval '31 days' "
+                     "WHERE id = %s", (f["id"],))
+    maintenance.app_row_files()
+    assert "app-files/t/l" in supprimes
+    with _connect() as conn:
+        assert conn.execute("SELECT 1 FROM app_row_files WHERE id = %s", (f["id"],)).fetchone() is None

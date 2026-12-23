@@ -8,7 +8,7 @@ copie directe d'un seau à l'autre, aucune URL signée.
 
 **Quels objets.** Ceux que désigne une ligne du périmètre :
 - par une CLÉ (`COLONNES_DE_CLES`) : `project_files.s3_key`, `transcription_jobs.audio_key`,
-  `app_files.s3_key` ;
+  `app_files.s3_key`, `app_row_files.s3_key` ;
 - par une URL de notre stockage public, où qu'elle soit : dans une colonne d'URL
   (`COLONNES_D_URL`) comme dans un contenu (le corps d'une page, un JSON). Une image
   qu'un agent a déposée (`images/<sub>/…`) n'a d'autre trace que son URL, collée
