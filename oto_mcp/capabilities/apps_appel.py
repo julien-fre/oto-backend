@@ -5,8 +5,12 @@ lit, écrit ou lance passe par le front, qui le relaie ICI, au nom du lecteur. C
 la seule porte : le front n'appelle plus les tableaux ni les agents pour une app.
 
 **Ce qui est servi** : lire (`read_rows`, `read_aggregate`), écrire une valeur
-déclarée (`write_cell`), ajouter une ligne (`add_row`), lancer un agent
-(`start_agent`), suivre ses runs (`agent_runs`, `run_result`). Et un LOT de lectures
+déclarée (`write_cell`), plusieurs valeurs typées d'une ligne montrée (`update_row`),
+ajouter une ligne (`add_row`), ajouter ou modifier la ligne d'une clé métier
+(`upsert_row`, tableau à clé, champs dans `add` ET `set`), supprimer une ligne montrée
+(`remove_row`, tableau déclaré `remove: true`), lancer un agent
+(`start_agent`), suivre ses runs (`agent_runs`, `run_result`), dire qui l'ouvre (`me`,
+manifeste `me: true` : le lecteur lui-même). Et un LOT de lectures
 (`batch`, au plus `MAX_LECTURES_PAR_LOT`) : l'écran d'une app s'ouvre sur huit à quinze
 lectures, qui prenaient chacune une place des routes lourdes (8 en cours pour tout le
 processus) et rejouaient chacune l'authentification, l'app, son partage et ses tableaux.
@@ -113,14 +117,23 @@ from .. import client_trace, config, db, geste, images_connues, ownership, roles
 from . import _acces_agent
 from ._authz import ORG_MEMBER
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
-from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, lisible, org_de_l_app,
-                             tableau_de_l_org)
+from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, TYPES_LIBRES, lisible,
+                             org_de_l_app, tableau_de_l_org)
 from .registry import CAPABILITIES
 
 logger = logging.getLogger(__name__)
 
 APP_RTYPE = "app"
 MAX_ROWS = 200
+# Le total d'un `read_rows` d'app est BORNÉ (`page_rows(total_max=…)`) : une app pagine
+# en boucle, et chaque page recomptait le jeu entier — avec `q`, chaque ligne trouvée
+# coûte (19-22 s mesurés pour 1 243 lignes, `db.datastore_count_rows`). La borne glisse
+# avec la page (`offset + limit + 1`) : un lecteur séquentiel (`offset >= total`) ne
+# s'arrête jamais avant la fin. Sans `q`, elle reste au-dessus de ce que les modèles
+# d'app lisent en une fois depuis la 1re page (10 pages de 200) : `rows.length >= total`
+# n'y dit jamais « tout lu » à tort. Au-delà, `total_capped: true` le DIT.
+TOTAL_MAX_APP = 5000
+TOTAL_MAX_APP_RECHERCHE = 1000
 # Ce qu'une ligne porte toujours, en plus des champs déclarés : de quoi la désigner
 # et la dater.
 _META = frozenset({"_id", "_revision", "_created_at", "_updated_at"})
@@ -130,7 +143,8 @@ MAX_NOTE = 4000
 MAX_RUNS = 50
 _JOB_DONE = frozenset({"done", "failed", "expired"})
 # Ce qui écrit, lance ou dépose : servi seulement avec un consentement du lecteur.
-GESTES = frozenset({"write_cell", "add_row", "start_agent", "upload_file"})
+GESTES = frozenset({"write_cell", "update_row", "add_row", "upsert_row", "remove_row",
+                    "start_agent", "upload_file"})
 # Le rôle de partage qui CLIQUE sans modifier l'app (« Use ») ; Edit et Manage aussi.
 ROLE_USE = frozenset({"contributor"})
 # Un accord = un jeton = UN geste, celui que le résumé décrit : jamais un lot sur un clic.
@@ -177,17 +191,18 @@ MAX_ID_DE_LECTURE = 64
 # Le code d'une lecture d'un lot que la borne `statement_timeout` a coupée : SA réponse.
 READ_TIMEOUT = "read_timeout"
 
-Action = Literal["read_rows", "read_aggregate", "write_cell", "add_row",
-                 "start_agent", "agent_runs", "run_result", "upload_file", "list_files",
-                 "file_url", "batch"]
+Action = Literal["read_rows", "read_aggregate", "write_cell", "update_row", "add_row",
+                 "upsert_row", "remove_row", "start_agent", "agent_runs", "run_result", "upload_file", "list_files",
+                 "file_url", "batch", "me"]
 
 
 class AppCallInput(BaseModel):
     app_id: int
     action: Action
     table: Optional[str] = Field(default=None, description="The table's name in the manifest.")
-    # read_rows : limit, offset, order_by, order_dir, filter, q — read_aggregate :
-    # group_by, metrics, filter — agent_runs : limit.
+    # read_rows : limit, offset, order_by (un champ, ou une liste de clés), order_dir,
+    # filter (un objet, ou une liste avec des groupes `{any: [...]}`), q —
+    # read_aggregate : group_by, metrics, filter — agent_runs : limit.
     options: dict = Field(default_factory=dict)
     agent: Optional[str] = Field(default=None, description="The agent's name in the manifest.")
     row_id: Optional[str] = None
@@ -205,14 +220,14 @@ class AppCallInput(BaseModel):
     # route de dépôt vérifie que ce qui arrive y correspond.
     file: Optional[dict] = None
     consent: Optional[str] = Field(
-        default=None, description="write_cell, add_row, start_agent: the token "
-        "`POST /api/me/apps/{app_id}/consent` returned for this exact gesture.")
+        default=None, description="write_cell, update_row, add_row, upsert_row, remove_row, start_agent: the "
+        "token `POST /api/me/apps/{app_id}/consent` returned for this exact gesture.")
     # Posé par l'HÔTE seul, après avoir affiché `summary` dans son chrome et reçu la
     # confirmation du lecteur — jamais recopié du message de l'app. Exigé quand le
     # consentement a rendu `confirm: true` (`accord_exige`) ; hors de l'empreinte.
     confirmed: bool = Field(
-        default=False, description="write_cell, add_row, start_agent: set by the HOST "
-        "only, after it showed the consent's `summary` in its own chrome and the viewer "
+        default=False, description="write_cell, update_row, add_row, upsert_row, remove_row, start_agent: set by "
+        "the HOST only, after it showed the consent's `summary` in its own chrome and the viewer "
         "confirmed there — never copied from the app's message. Required when the "
         "consent answered `confirm: true`.")
     draft: bool = Field(
@@ -236,6 +251,8 @@ class AppBatchResult(BaseModel):
     ok: bool
     rows: Optional[list[dict]] = None
     total: Optional[int] = None
+    # Vrai quand `total` est la borne et pas le compte exact (`TOTAL_MAX_APP`).
+    total_capped: Optional[bool] = None
     groups: Optional[list[dict]] = None
     status: Optional[int] = None
     code: Optional[str] = None
@@ -268,15 +285,34 @@ class AppFile(BaseModel):
     created_at: Optional[Any] = None
 
 
+class AppViewer(BaseModel):
+    """Qui ouvre l'app (`me`, manifeste `me: true`) : le lecteur LUI-MÊME, jamais un
+    autre. `email` : son adresse VÉRIFIÉE (celle que `$email` compare), sinon null.
+    `role` : son rôle d'app (celui qu'un éditeur essaie par `as_role`), null pour qui
+    modifie l'app ou une app sans rôle — son libellé et ses sections : `oto.access()`."""
+    id: str
+    email: Optional[str] = None
+    name: Optional[str] = None
+    role: Optional[str] = None
+
+
 class AppCallOut(BaseModel):
     rows: Optional[list[dict]] = None
     total: Optional[int] = None
+    # read_rows : vrai quand `total` est la borne et pas le compte exact
+    # (`TOTAL_MAX_APP`) — il y a alors PLUS de lignes que `total`.
+    total_capped: Optional[bool] = None
     groups: Optional[list[dict]] = None
     row: Optional[dict] = None
     # write_cell / add_row : vrai quand l'écriture est passée par l'accès que l'app PRÊTE
     # (`_preteur`) — le lecteur n'a pas d'accès propre au tableau : l'hôte ne propose
     # pas de l'annuler par les routes de tableau, qui le lui refuseraient.
     through_app: Optional[bool] = None
+    # remove_row : l'`_id` de la ligne supprimée.
+    removed: Optional[str] = None
+    # upsert_row : vrai quand la ligne a été AJOUTÉE, faux quand une ligne de cette clé
+    # a été modifiée.
+    created: Optional[bool] = None
     job_id: Optional[int] = None
     runs: Optional[list[AppRun]] = None
     run: Optional[AppRun] = None
@@ -288,6 +324,8 @@ class AppCallOut(BaseModel):
     expires_in: Optional[int] = None
     # batch : une réponse par lecture, dans l'ordre du lot.
     results: Optional[list[AppBatchResult]] = None
+    # me : le LECTEUR, lui seul (`AppViewer`).
+    me: Optional[AppViewer] = None
 
 
 class AppGestureSummary(BaseModel):
@@ -510,7 +548,8 @@ def prets_permis(org_id: Optional[int]) -> bool:
     return apps_act_as.permis(org_id)
 
 
-def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str]:
+def _preteur(app: dict, ns: str, t: dict, want: str,
+             de_l_app: Optional[tuple[Optional[str], str]] = None) -> tuple[Optional[str], str]:
     """`(qui, "")` quand l'app PRÊTE l'accès de `qui` à ce tableau pour `want`, sinon
     `(None, pourquoi)`. Les gardes, toutes requises (`docs/apps.md` § Une app qui prête
     l'accès de quelqu'un) :
@@ -531,7 +570,63 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
       elle-même.
 
     Les agents ne se prêtent pas : un lancement reste au nom du lecteur, avec ses
-    droits (`_agent`) — un invité ne fait jamais agir les connexions d'un autre."""
+    droits (`_agent`) — un invité ne fait jamais agir les connexions d'un autre.
+
+    `de_l_app` : ce que `_pret_de_l_app(app)` a déjà rendu — ce qui ne dépend pas du
+    tableau, jugé une fois quand on juge chaque tableau déclaré (`apps._pret_vu`)."""
+    qui, raison = de_l_app if de_l_app is not None else _pret_de_l_app(app)
+    if qui is None:
+        return None, raison
+    if not isinstance(t.get("fields"), list):
+        return None, "the table is declared without a list of fields"
+    if not ownership.can_govern(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns):
+        return None, "the person who lent their access can't share this table"
+    if not ownership.can_access(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
+        return None, f"the person who lent their access can't {want} this table"
+    return str(qui), ""
+
+
+def _preteurs(app: dict, tables: dict[str, dict], want: str,
+              de_l_app: tuple[Optional[str], str]) -> dict[str, tuple[Optional[str], str]]:
+    """`_preteur` pour CHAQUE tableau déclaré `{alias: t}` (numéro dans `t["table"]`) :
+    `{alias: (qui, pourquoi)}`, sous les mêmes gardes, dans le même ordre (liste de
+    champs, puis partager, puis `want`). Ce qui dépend du tableau se lit d'un coup :
+    les propriétaires en une requête (`db.datastore_owners`), puis `can_govern_many` et
+    `can_access_many` — la règle de `can_govern` et `can_access`, écrite une fois.
+
+    ⚠️ Pourquoi elle existe : l'ouverture d'une app qui prête par un éditeur
+    (`apps._pret_vu`) jugeait chaque tableau à part, ~7 requêtes chacun (2 113 à 300).
+    L'appel, lui, ne juge qu'un tableau : il garde `_preteur`."""
+    qui, raison = de_l_app
+    if qui is None:
+        return {a: (None, raison) for a in tables}
+    out: dict[str, tuple[Optional[str], str]] = {}
+    bornes: dict[str, str] = {}
+    for alias, t in tables.items():
+        if not isinstance(t.get("fields"), list):
+            out[alias] = (None, "the table is declared without a list of fields")
+        else:
+            bornes[alias] = str(t["table"])
+    lus = db.datastore_owners([int(ns) for ns in set(bornes.values())])
+    owners = {ns: ownership.proprietaire_de_ligne(lus[int(ns)]) if int(ns) in lus else None
+              for ns in set(bornes.values())}
+    gouverne = ownership.can_govern_many(qui, ownership.TYPE_RESSOURCE_DATASTORE, owners)
+    a_juger = {ns: o for ns, o in owners.items() if gouverne[ns] and o is not None}
+    acces = (ownership.can_access_many(qui, ownership.TYPE_RESSOURCE_DATASTORE, a_juger, want)
+             if a_juger else {})
+    for alias, ns in bornes.items():
+        if not gouverne[ns]:
+            out[alias] = (None, "the person who lent their access can't share this table")
+        elif not acces.get(ns, False):
+            out[alias] = (None, f"the person who lent their access can't {want} this table")
+        else:
+            out[alias] = (str(qui), "")
+    return {a: out[a] for a in tables}
+
+
+def _pret_de_l_app(app: dict) -> tuple[Optional[str], str]:
+    """Les gardes du prêt qui ne dépendent pas du tableau (`_preteur`) : `(qui, "")`
+    quand l'app prête encore l'accès de `qui`, sinon `(None, pourquoi)`."""
     qui = app.get("acts_as")
     if app.get("_brouillon"):
         return None, "a draft preview never lends access"
@@ -551,12 +646,6 @@ def _preteur(app: dict, ns: str, t: dict, want: str) -> tuple[Optional[str], str
         # écriture de l'état vivant le suspend. Elle le retire par `op=act_as
         # enabled=false`. Qu'elle ne gère plus l'app, et le prêt tombe.
         return None, "the person who lent their access no longer manages this app"
-    if not isinstance(t.get("fields"), list):
-        return None, "the table is declared without a list of fields"
-    if not ownership.can_govern(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns):
-        return None, "the person who lent their access can't share this table"
-    if not ownership.can_access(qui, ownership.TYPE_RESSOURCE_DATASTORE, ns, want):
-        return None, f"the person who lent their access can't {want} this table"
     return str(qui), ""
 
 
@@ -578,16 +667,97 @@ def _sous(ctx: ResolvedCtx, app: dict, preteur: Optional[str]) -> Iterator[Resol
         session_org.reset_call_org(jeton)
 
 
-def _filtre(t: dict, raw: Any) -> Optional[str]:
+# Le filtre d'une app (`options.filter`) :
+# - un OBJET `{champ: valeur | {op: valeur, op2: valeur…}}` — chaque entrée en ET ; une
+#   valeur nue est une égalité, un objet un ou PLUSIEURS opérateurs du store sur ce champ
+#   (`gte` et `lte` ensemble : un intervalle) ;
+# - une LISTE de tels objets, en ET, où un élément `{"any": [filtre, filtre…]}` est un
+#   groupe OU (chaque branche un objet ou une liste, `_MAX_PROFONDEUR_FILTRE` niveaux).
+# Traduit ICI en clauses du store (`filters`, la forme riche) : le périmètre de lignes
+# du lecteur s'y ajoute en ET, en clauses à part — aucun groupe OU de l'app ne l'englobe.
+# Seuls les champs déclarés (et les dates de la ligne) se filtrent, à toute profondeur.
+_MAX_PROFONDEUR_FILTRE = 3
+_OU = "any"
+
+
+def _clauses_de_l_app(t: dict, raw: Any, profondeur: int = 0) -> list[dict]:
     if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise _refus(400, "invalid_filter", "A filter is an object of field → value.")
-    caches = sorted(k for k in raw if k not in DATES and not lisible(t, k))
-    if caches:
-        raise _refus(403, "undeclared_field",
-                     f"An app can only filter on the fields it declares (not {', '.join(caches)}).")
-    return json.dumps(raw) if raw else None
+        return []
+    if isinstance(raw, dict):
+        clauses = []
+        caches = sorted(k for k in raw if k not in DATES and not lisible(t, k))
+        if caches:
+            raise _refus(403, "undeclared_field",
+                         f"An app can only filter on the fields it declares (not {', '.join(caches)}).")
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                if not v:
+                    raise _refus(400, "invalid_filter", f"`{k}`: give at least one operator.")
+                clauses += [{"field": k, "op": str(op), "value": val} for op, val in v.items()]
+            else:
+                clauses.append({"field": k, "op": "eq", "value": v})
+        return clauses
+    if isinstance(raw, list):
+        clauses = []
+        for e in raw:
+            if isinstance(e, dict) and set(e) == {_OU} and isinstance(e[_OU], list):
+                if profondeur + 1 > _MAX_PROFONDEUR_FILTRE:
+                    raise _refus(400, "invalid_filter",
+                                 f"`any` groups nest at most {_MAX_PROFONDEUR_FILTRE} levels.")
+                if not e[_OU]:
+                    raise _refus(400, "invalid_filter", "`any` needs at least one branch.")
+                branches = [_clauses_de_l_app(t, b, profondeur + 1) for b in e[_OU]]
+                if any(not b for b in branches):
+                    # Une branche vide vaudrait pour toutes les lignes.
+                    raise _refus(400, "invalid_filter", "Each `any` branch needs a condition.")
+                clauses.append({_OU: branches})
+            elif isinstance(e, dict):
+                clauses += _clauses_de_l_app(t, e, profondeur)
+            else:
+                raise _refus(400, "invalid_filter",
+                             "A filter list holds objects of field → value, or {any: [...]}.")
+        return clauses
+    raise _refus(400, "invalid_filter",
+                 "A filter is an object of field → value, or a list of them.")
+
+
+def _filtres(t: dict, raw: Any, portee: Optional[list]) -> Optional[str]:
+    """Les clauses que le store reçoit (`filters`) : celles de l'app, puis le périmètre
+    du lecteur, en ET. None quand il n'y en a aucune."""
+    clauses = _clauses_de_l_app(t, raw) + list(portee or [])
+    return json.dumps(clauses) if clauses else None
+
+
+# Le tri d'une app (`options.order_by`) : un champ (avec `order_dir`, « desc » par
+# défaut, comme toujours), ou une LISTE de clés — `"champ"` / `"-champ"`, ou
+# `{field, dir}` (`asc` par défaut) — la première triant, les suivantes départageant.
+_MAX_CLES_DE_TRI = 5
+
+
+def _tri(t: dict, o: dict) -> tuple[Optional[str], str, Optional[list[str]]]:
+    order_by = o.get("order_by")
+    sens = "asc" if o.get("order_dir") == "asc" else "desc"
+    if order_by is None or isinstance(order_by, str):
+        if order_by is not None and order_by not in DATES and not lisible(t, order_by):
+            raise _refus(403, "undeclared_field", "An app can only sort on a field it declares.")
+        return order_by, sens, None
+    if not isinstance(order_by, list) or not order_by or len(order_by) > _MAX_CLES_DE_TRI:
+        raise _refus(400, "invalid_options",
+                     f"`options.order_by` is a field, or a list of 1 to {_MAX_CLES_DE_TRI} keys.")
+    cles = []
+    for k in order_by:
+        if isinstance(k, str):
+            champ, desc = (k[1:], True) if k.startswith("-") else (k, False)
+        elif isinstance(k, dict) and isinstance(k.get("field"), str):
+            champ, desc = k["field"], k.get("dir") == "desc"
+        else:
+            raise _refus(400, "invalid_options",
+                         "A sort key is \"field\", \"-field\" or {field, dir}.")
+        if not champ or (champ not in DATES and not lisible(t, champ)):
+            raise _refus(403, "undeclared_field", "An app can only sort on a field it declares.")
+        cles.append((champ, desc))
+    (premier, desc), suite = cles[0], cles[1:]
+    return premier, "desc" if desc else "asc", [("-" if d else "") + c for c, d in suite] or None
 
 
 def _entier(o: dict, cle: str, defaut: int) -> int:
@@ -678,9 +848,10 @@ def _resume(app: dict, action: str, target: dict, content: dict, text: str) -> d
 
 
 def _dans_le_perimetre(ctx: ResolvedCtx, app: dict, ns: str, row_id: str,
-                       field: Optional[str], preteur: Optional[str]) -> None:
-    """`write_cell` sur un tableau au périmètre de lignes : la ligne visée doit en être,
-    lue au serveur par la MÊME requête qu'une lecture de l'app (clauses du périmètre +
+                       fields: "list[str] | tuple", preteur: Optional[str]) -> None:
+    """`write_cell`, `update_row` ou `remove_row` sur un tableau au périmètre de lignes :
+    aucun des champs écrits (`fields`) ne place la ligne dans le périmètre, et la ligne visée
+    doit en être, lue au serveur par la MÊME requête qu'une lecture de l'app (clauses du périmètre +
     `_id`), jamais comparée ici — couches et types se lisent comme à la lecture. Sinon
     le refus d'une ligne qui n'existe pas (404 `row_not_found`) : rien ne dit qu'elle
     existe chez un autre. Jugé AVANT l'écriture, donc avant le 409 de révision qui
@@ -694,9 +865,10 @@ def _dans_le_perimetre(ctx: ResolvedCtx, app: dict, ns: str, row_id: str,
     if p is None:
         return
     clauses, champs = p
-    if champs is not None and field in champs:
-        raise _refus(403, "row_scope_field",
-                     f"“{field}” places a row in your scope: it can't be changed here.")
+    for field in fields:
+        if champs is not None and field in champs:
+            raise _refus(403, "row_scope_field",
+                         f"“{field}” places a row in your scope: it can't be changed here.")
     with _sous(ctx, app, preteur) as qui:
         trouve = R._list_rows(qui, R.ListRowsInput(
             datastore=ns, limit=1, fields=["_id"],
@@ -784,6 +956,143 @@ def _comme(preteur: Optional[str]) -> str:
             else "as you")
 
 
+# Une date telle qu'une app la pose : année, mois, jour, ou instant ISO (le store la
+# relit et la range — `datastore.dates`).
+_DATE_D_APP = re.compile(r"^\d{4}(-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?"
+                         r"(Z|[+-]\d{2}:?\d{2})?)?)?)?$")
+
+
+def _valeur_permise(allowed: Any, field: str, value: Any) -> None:
+    """`value` est-elle ce que `set` déclare pour `field` : une des valeurs de sa liste,
+    un texte libre borné (le vide efface), ou une valeur du TYPE déclaré (`null`
+    efface) ? Le format du champ au schéma reste jugé par l'écriture elle-même."""
+    if allowed == TEXTE_LIBRE:
+        if not isinstance(value, str):
+            raise _refus(400, "value_required", f"Give a text for {field}.")
+        if len(value) > MAX_TEXTE_LIBRE:
+            raise _refus(400, "value_too_long",
+                         f"{field} takes at most {MAX_TEXTE_LIBRE} characters.")
+        return
+    if isinstance(allowed, str):
+        if value is None:
+            return
+        if allowed == "number":
+            ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                  and value == value and value not in (float("inf"), float("-inf")))
+        elif allowed == "boolean":
+            ok = isinstance(value, bool)
+        else:   # date
+            ok = isinstance(value, str) and bool(_DATE_D_APP.match(value))
+        if not ok:
+            raise _refus(400, "invalid_value", f"{field} takes a {allowed} (or null to clear it).")
+        return
+    if not isinstance(value, str) or value not in allowed:
+        raise _refus(403, "undeclared_value",
+                     f"“{_valeur(value)}” isn't a value this app may set {field} to.")
+
+
+def _upsert(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
+    """`upsert_row` : la ligne dont la CLÉ MÉTIER du tableau (`schema.key`, lue sur le
+    schéma vivant) porte cette valeur est modifiée, sinon une ligne est ajoutée. Jugé
+    comme les deux gestes qu'il peut devenir : chaque champ autre que la clé est dans
+    `add` ET dans `set` (sa valeur jugée par `set`), la clé dans `add` et lisible par
+    l'app. La ligne se cherche par la MÊME lecture qu'une lecture de l'app — sous les
+    droits de l'écriture, dans le périmètre de lignes du lecteur — jamais par la
+    désignation par clé du store, qui viserait le tableau entier : une ligne hors du
+    périmètre n'est jamais modifiée, son ajout se heurte à la clé et le refus reste
+    neutre (`_ajout_neutre`). Les champs du périmètre ne se choisissent pas : imposés à
+    l'ajout, jamais modifiés. Sans révision montrée : c'est le geste « ajouter ou mettre
+    à jour » ; la modification se fait à la révision lue ici (un 409 si la ligne change
+    entre-temps). Le résumé dit lequel des deux, tel que la ligne est À l'émission."""
+    from .datastore import rows as R
+
+    ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
+    values = dict(inp.values or {})
+    cle = _cle_du_tableau(ns)
+    if cle is None:
+        raise _refus(400, "no_unique_key",
+                     f"Table “{inp.table}” declares no unique key (`schema.key`): "
+                     "an upsert matches on it. Use add_row and update_row.")
+    cols, sets = t.get("add") or [], t.get("set") or {}
+    if cle not in cols or not lisible(t, cle):
+        raise _refus(403, "undeclared_write",
+                     f"An upsert matches on “{cle}”, the table's unique key: the app must "
+                     "show it and declare it in `add`.")
+    v_cle = values.get(cle)
+    if v_cle is None or v_cle == "" or isinstance(v_cle, (dict, list)):
+        raise _refus(400, "key_required", f"Give a value for “{cle}”, the table's unique key.")
+    p = _perimetre(app, ns)
+    imposes = {} if p is None else p[1]
+    if imposes is None:
+        raise _refus(403, "row_scope_unresolved",
+                     "Your rows in this table can't be told apart (no value set on "
+                     "your share, or no verified email): you can't add or change one.")
+    autres = {k: v for k, v in values.items() if k != cle and k not in imposes}
+    interdits = sorted(k for k in autres if k not in cols or not sets.get(k))
+    if interdits:
+        raise _refus(403, "undeclared_write",
+                     "An upsert may add or change a row: each field must be in `add` and "
+                     f"in `set` (not {', '.join(interdits)}).")
+    for k, v in autres.items():
+        _valeur_permise(sets[k], k, v)
+    _cle_hors_perimetre(app, ns, set(values))
+    clauses = [] if p is None else p[0]
+    champs = t.get("fields")
+
+    def chercher() -> Optional[dict]:
+        with _sous(ctx, app, preteur) as qui:
+            trouve = R._list_rows(qui, R.ListRowsInput(
+                datastore=ns, limit=2,
+                fields=(None if champs is None
+                        else [f for f in champs if isinstance(f, str)] + sorted(_META - {"_id"})),
+                filters=json.dumps(clauses + [{"field": cle, "op": "eq", "value": v_cle}])))
+        lignes = trouve.get("rows") or []
+        if len(lignes) > 1:
+            raise _refus(409, "row_conflict",
+                         f"Several rows carry this “{cle}”: the upsert can't tell which.")
+        return lignes[0] if lignes else None
+
+    en_place = chercher()
+
+    def faire(_consent_id: int) -> dict:
+        ligne = chercher()
+        if ligne is not None:
+            if not autres:
+                return {"row": _projeter(t, ligne), "through_app": preteur is not None,
+                        "created": False}
+            with _sous(ctx, app, preteur) as qui:
+                row = R._update_row(qui, R.UpdateRowInput(
+                    datastore=ns, row_id=str(ligne["_id"]), patch=dict(autres),
+                    expected_revision=ligne.get("_revision")))
+            return {"row": _projeter(t, row), "through_app": preteur is not None,
+                    "created": False}
+        refus = None
+        with _sous(ctx, app, preteur) as qui:
+            try:
+                row = R._append_row(qui, R.AppendRowInput(
+                    datastore=ns, row={cle: v_cle, **autres, **imposes}))
+            except AuthzDenied as e:
+                refus = e
+        if refus is not None:
+            raise _ajout_neutre(ctx, app, inp.table, refus) from None
+        return {"row": _projeter(t, row), "through_app": preteur is not None, "created": True}
+
+    if en_place is not None:
+        quoi = (f"update row {en_place['_id']} (its “{cle}” is {_valeur(v_cle)})"
+                if autres else f"keep row {en_place['_id']} as it is")
+    else:
+        quoi = f"add a row with “{cle}” = {_valeur(v_cle)} (none has it today)"
+    return faire, _resume(
+        app, inp.action,
+        {"table": inp.table, "table_id": ns, "key": cle, "key_value": v_cle,
+         "row_id": None if en_place is None else str(en_place["_id"])},
+        {"key": {cle: v_cle}, "set": dict(autres),
+         **({"row": {cle: v_cle, **autres, **imposes}} if en_place is None else {})},
+        f"In table “{inp.table}”, {_comme(preteur)}: {quoi}"
+        + (": " + "; ".join(f"{k} = {_valeur(v)}" for k, v in autres.items()) if autres else "")
+        + ". If that row appears or goes before this runs, it is added or updated instead.")
+
+
 def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     """Juge un geste qui écrit ou lance — TOUT ce que l'appel jugera, sans rien
     faire — et rend `(faire, résumé)` : de quoi le faire, et ce que l'écran hôte
@@ -796,24 +1105,18 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         allowed = (t.get("set") or {}).get(inp.field or "")
         if not allowed:
             raise _refus(403, "undeclared_write", f"This app may not change “{inp.field}”.")
-        if allowed == TEXTE_LIBRE:
-            # Texte libre : toute chaîne, bornée ; le vide efface. Le format déclaré
-            # du champ (email, url…) reste jugé par l'écriture elle-même.
-            if not isinstance(inp.value, str):
-                raise _refus(400, "value_required", f"Give a text for {inp.field}.")
-            if len(inp.value) > MAX_TEXTE_LIBRE:
-                raise _refus(400, "value_too_long",
-                             f"{inp.field} takes at most {MAX_TEXTE_LIBRE} characters.")
-        elif inp.value not in allowed:
-            raise _refus(403, "undeclared_value",
-                         f"“{inp.value}” isn't a value this app may set {inp.field} to.")
+        if isinstance(allowed, str) and allowed in TYPES_LIBRES:
+            # `write_cell` ne porte qu'un texte : un champ typé s'écrit par `update_row`.
+            raise _refus(400, "typed_field",
+                         f"{inp.field} takes a {allowed}: write it with `update_row`.")
+        _valeur_permise(allowed, inp.field or "", inp.value)
         if not inp.row_id or not inp.expected_revision:
             # Une app écrit une ligne qu'elle a MONTRÉE : sans révision, elle écraserait
             # ce qu'un autre a changé depuis.
             raise _refus(400, "revision_required",
                          "An app's write names the row's `_revision` as it was shown.")
         _cle_hors_perimetre(app, ns, {inp.field} if inp.field else set())
-        _dans_le_perimetre(ctx, app, ns, inp.row_id, inp.field, preteur)
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, [inp.field] if inp.field else [], preteur)
 
         def faire(_consent_id: int) -> dict:
             with _sous(ctx, app, preteur) as qui:
@@ -827,6 +1130,42 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             {"set": {inp.field: inp.value}},
             f"Set “{inp.field}” to “{inp.value}” on row {inp.row_id} of table "
             f"“{inp.table}”, {_comme(preteur)}.")
+
+    if inp.action == "update_row":
+        # Plusieurs champs d'UNE ligne montrée, en une écriture : chacun déclaré dans
+        # `set`, sa valeur jugée comme `write_cell` la juge (liste, texte, ou type).
+        ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
+        values = inp.values or {}
+        if not values:
+            raise _refus(400, "empty_update", "Give at least one field to change.")
+        sets = t.get("set") or {}
+        interdits = sorted(k for k in values if not sets.get(k))
+        if interdits:
+            raise _refus(403, "undeclared_write",
+                         f"This app may not change: {', '.join(interdits)}.")
+        for k, v in values.items():
+            _valeur_permise(sets[k], k, v)
+        if not inp.row_id or not inp.expected_revision:
+            raise _refus(400, "revision_required",
+                         "An app's write names the row's `_revision` as it was shown.")
+        _cle_hors_perimetre(app, ns, set(values))
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, sorted(values), preteur)
+
+        def faire(_consent_id: int) -> dict:
+            with _sous(ctx, app, preteur) as qui:
+                row = R._update_row(qui, R.UpdateRowInput(
+                    datastore=ns, row_id=inp.row_id, patch=dict(values),
+                    expected_revision=inp.expected_revision))
+            return {"row": _projeter(t, row), "through_app": preteur is not None}
+        return faire, _resume(
+            app, inp.action,
+            {"table": inp.table, "table_id": ns, "row_id": inp.row_id},
+            {"set": dict(values)},
+            f"On row {inp.row_id} of table “{inp.table}”, {_comme(preteur)}, set "
+            + "; ".join(f"{k} = {_valeur(v)}" for k, v in values.items()) + ".")
+
+    if inp.action == "upsert_row":
+        return _upsert(ctx, app, inp)
 
     if inp.action == "add_row":
         ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
@@ -866,6 +1205,34 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             app, inp.action, {"table": inp.table, "table_id": ns}, {"row": values},
             f"Add a row to table “{inp.table}”, {_comme(preteur)}: "
             + "; ".join(f"{k} = {_valeur(v)}" for k, v in values.items()) + ".")
+
+    if inp.action == "remove_row":
+        ns, t, preteur = _table(app, inp.table, ctx.sub, "write")
+        if t.get("remove") is not True:
+            raise _refus(403, "undeclared_write",
+                         f"This app may not remove rows from “{inp.table}”.")
+        if not inp.row_id or not inp.expected_revision:
+            # Une app supprime une ligne qu'elle a MONTRÉE, à la révision montrée : une
+            # ligne changée depuis (ou sortie du périmètre) n'est pas supprimée.
+            raise _refus(400, "revision_required",
+                         "An app's removal names the row's `_revision` as it was shown.")
+        _dans_le_perimetre(ctx, app, ns, inp.row_id, [], preteur)
+
+        def faire(_consent_id: int) -> dict:
+            # Le chemin des routes de tableau (`me.datastore.delete_row`) : verrou de
+            # la ligne, bail, révision, journal du tableau.
+            with _sous(ctx, app, preteur) as qui:
+                out = R._delete_row(qui, R.DeleteRowInput(
+                    datastore=ns, row_id=inp.row_id,
+                    expected_revision=inp.expected_revision))
+            return {"removed": str(out.get("id") or inp.row_id),
+                    "through_app": preteur is not None}
+        return faire, _resume(
+            app, inp.action,
+            {"table": inp.table, "table_id": ns, "row_id": inp.row_id},
+            {"remove": {"row_id": inp.row_id}},
+            f"Remove row {inp.row_id} from table “{inp.table}”, {_comme(preteur)}. "
+            "This can't be undone.")
 
     if inp.action == "upload_file":
         name, size, media_type = _annonce(app, inp.file)
@@ -1406,7 +1773,8 @@ def _par_l_app(sub: str, app: dict):
     seuls tableaux du manifeste resserré au rôle du lecteur, au droit que tient par
     CETTE app (`app_table_access`, tant qu'il est un partage vivant de l'app) l'un des
     partages RETENUS pour son rôle et son périmètre (`_ouvre_par_l_app`) — en écriture
-    seulement si l'app y écrit (`set` ou `add`). Lu une fois par tableau et par appel."""
+    seulement si l'app y écrit (`set`, `add` ou `remove`). Lu une fois par tableau et
+    par appel."""
     from ..datastore import par_l_app
 
     tables = {str(t.get("table")): t for t in (app["manifest"].get("tables") or {}).values()
@@ -1434,7 +1802,7 @@ def _par_l_app(sub: str, app: dict):
                     app["updated_by"], ownership.TYPE_RESSOURCE_DATASTORE, ns):
                 d = None
             t = tables[ns]
-            if d == "write" and not (t.get("set") or t.get("add")):
+            if d == "write" and not (t.get("set") or t.get("add") or t.get("remove")):
                 d = "read"
             vus[ns] = d
         return vus[ns]
@@ -1487,6 +1855,21 @@ def _droit_du_run(sub: str, ns: str) -> Optional[str]:
     return "read" if d else None
 
 
+def _lecteur(ctx: ResolvedCtx, app: dict) -> dict:
+    """`me` : le lecteur, à une app qui le DÉCLARE (`me: true`) — son identifiant, son
+    adresse vérifiée (la même que `$email`, null sans le claim), son nom et son rôle
+    d'app. Rien d'un autre, rien d'écrit ; une lecture, sans consentement, ni dans un
+    lot. Le rôle est celui que `_au_role` a résolu : sous `as_role`, celui qu'essaie
+    l'éditeur."""
+    if app["manifest"].get("me") is not True:
+        raise _refus(403, "identity_not_declared",
+                     "This app doesn't declare `me: true`: it can't read who opens it.")
+    nom = (db.get_user(ctx.sub) or {}).get("name")
+    return {"id": str(ctx.sub), "email": _email_verifie(ctx.sub),
+            "name": nom.strip() if isinstance(nom, str) and nom.strip() else None,
+            "role": app.get("app_role")}
+
+
 def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
     o = inp.options or {}
 
@@ -1511,6 +1894,9 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
             raise _refus(403, "consent_invalid",
                          "This consent is used, expired, or for another gesture: ask again.")
         return faire(consent_id)
+
+    if inp.action == "me":
+        return {"me": _lecteur(ctx, app)}
 
     if inp.action == "list_files":
         # Les SIENS : un fichier déposé n'est lisible que par qui l'a déposé.
@@ -1576,13 +1962,10 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
     # LECTEUR (`_au_role`), et vaut aussi quand l'app lit avec les droits qu'elle prête
     # (`_sous`) : le prêt change qui lit, jamais quelles lignes.
     p = _perimetre(app, ns)
-    portee = json.dumps(p[0]) if p is not None else None
+    portee = p[0] if p is not None else None
 
     if action == "read_rows":
-        order_by = o.get("order_by")
-        if order_by is not None and (not isinstance(order_by, str)
-                                     or (order_by not in DATES and not lisible(t, order_by))):
-            raise _refus(403, "undeclared_field", "An app can only sort on a field it declares.")
+        order_by, order_dir, then_by = _tri(t, o)
         q = o.get("q")
         if q and t.get("fields") is not None:
             raise _refus(403, "search_needs_all_fields",
@@ -1592,18 +1975,22 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
         # jetée ensuite par `_projeter`. Les métadonnées que l'hôte relit (`_revision`
         # pour écrire contre la version montrée, les dates) sont demandées avec.
         champs = t.get("fields")
+        limit = min(max(_entier(o, "limit", 50), 1), MAX_ROWS)
+        offset = max(_entier(o, "offset", 0), 0)
+        q = q if isinstance(q, str) and q else None
+        borne = TOTAL_MAX_APP_RECHERCHE if q else TOTAL_MAX_APP
         entree = R.ListRowsInput(
-            datastore=ns, limit=min(max(_entier(o, "limit", 50), 1), MAX_ROWS),
+            datastore=ns, limit=limit,
             fields=(None if champs is None
                     else [f for f in champs if isinstance(f, str)] + sorted(_META - {"_id"})),
-            offset=max(_entier(o, "offset", 0), 0), order_by=order_by,
-            order_dir="asc" if o.get("order_dir") == "asc" else "desc",
-            q=q if isinstance(q, str) and q else None, filter=_filtre(t, o.get("filter")),
-            filters=portee)
+            offset=offset, order_by=order_by, order_dir=order_dir, then_by=then_by,
+            q=q, filters=_filtres(t, o.get("filter"), portee),
+            total_max=max(borne, offset + limit + 1))
         with _sous(ctx, app, preteur) as qui:
             page = R._list_rows(qui, entree)
         return {"rows": [_projeter(t, r) for r in page.get("rows") or []],
-                "total": page.get("total")}
+                "total": page.get("total"),
+                "total_capped": bool(page.get("total_capped"))}
 
     # read_aggregate
     group_by = o.get("group_by")
@@ -1623,7 +2010,7 @@ def _lire(ctx: ResolvedCtx, app: dict, action: str, alias: Optional[str], o: dic
         propres.append({"op": m["op"], **({"field": m["field"]} if m.get("field") else {}),
                         "label": m.get("label") if isinstance(m.get("label"), str) else f"m{i}"})
     entree = R.AggregateInput(datastore=ns, group_by=group_by, metrics=json.dumps(propres),
-                              filter=_filtre(t, o.get("filter")), filters=portee)
+                              filters=_filtres(t, o.get("filter"), portee))
     with _sous(ctx, app, preteur) as qui:
         out = R._aggregate(qui, entree)
     return {"groups": out.get("groups") or []}
@@ -1636,8 +2023,10 @@ CAPABILITIES += [
         description=(
             "What an open app asks, relayed by the front on behalf of its viewer: read "
             "rows or aggregates of a declared table (declared fields only), set a "
-            "declared field to a declared value (with the row's `_revision`), add a "
-            "row with declared columns, start a declared agent, follow its runs — "
+            "declared field to a declared value (with the row's `_revision`), set "
+            "several declared fields of one shown row (`update_row`, typed values), add a "
+            "row with declared columns, add-or-update the row of a unique key "
+            "(`upsert_row`), start a declared agent, follow its runs — "
             "or `batch` up to 10 reads, each answered as its own call in `results`. "
             "Allowed when the app's author may do it AND either the viewer may too, "
             "or the app lends a named person's access to that table (`oto_apps "
@@ -1664,8 +2053,8 @@ CAPABILITIES += [
                           "quelqu'un d'autre depuis le prêt, org qui ne le permet pas, tableau sans liste "
                           "de champs, prêteur qui ne peut pas partager le tableau"),
             DeclaredError(403, "app_view_only",
-                          "un geste (write_cell, add_row, start_agent) par qui ne tient "
-                          "que View (`viewer`) : il faut Use (`contributor`), Edit ou "
+                          "un geste (write_cell, update_row, add_row, upsert_row, remove_row, start_agent) par "
+                          "qui ne tient que View (`viewer`) : il faut Use (`contributor`), Edit ou "
                           "Manage"),
             DeclaredError(403, "confirmation_required",
                           "un geste sur une app dont la version servie a été écrite par "
@@ -1682,8 +2071,8 @@ CAPABILITIES += [
         authz=ORG_MEMBER,
         description=(
             "Asked by the HOST screen (the front embedding the app, outside its frame) "
-            "for one gesture an open app requests (write_cell, add_row, start_agent, "
-            "upload_file). Judged exactly as the call will be, it returns a one-time "
+            "for one gesture an open app requests (write_cell, update_row, add_row, upsert_row, remove_row, "
+            "start_agent, upload_file). Judged exactly as the call will be, it returns a one-time "
             "token — valid two minutes (15 for an upload), for that one gesture and "
             "those arguments only — and `summary`, built by the server: the action, its "
             "target and the content it writes. The host MUST show the summary in its "

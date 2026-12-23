@@ -43,6 +43,7 @@ GET,HEAD,POST /o/u/{token} -> outreach_unsubscribe
 GET,HEAD,POST /o/d/{token} -> digest_unsubscribe
 GET,HEAD /api/public/process-shares/{token} -> process_share_preview
 OPTIONS /api/public/process-shares/{token} -> options_handler
+POST /api/desktop/exchange -> desktop_exchange
 GET,HEAD,POST /o/r/{token} -> readers_digest_unsubscribe
 GET,HEAD,POST /o/a/{token} -> agent_alerts_unsubscribe
 POST /api/orgs/{id}/logo -> org_logo_save
@@ -57,6 +58,7 @@ GET,HEAD /api/hubspot/oauth/callback -> callback
 GET,HEAD /api/instagram_meta/oauth/callback -> callback
 GET,HEAD /api/jefacture/oauth/callback -> callback
 GET,HEAD /api/linkedin_ads/oauth/callback -> callback
+GET,HEAD /api/mento/oauth/callback -> callback
 GET,HEAD /api/meta_ads/oauth/callback -> callback
 GET,HEAD /api/microsoft/oauth/callback -> callback
 GET,HEAD /api/salesforce/oauth/callback -> callback
@@ -400,6 +402,8 @@ GET,HEAD /api/me/legal -> _handler
 OPTIONS /api/me/legal -> options_handler
 POST /api/me/legal/accept -> _handler
 OPTIONS /api/me/legal/accept -> options_handler
+POST /api/desktop/handoff -> _handler
+OPTIONS /api/desktop/handoff -> options_handler
 GET,HEAD /api/datastore/schema/keys -> _handler
 OPTIONS /api/datastore/schema/keys -> options_handler
 GET,HEAD /api/admin/users/{sub}/legal/acceptances -> _handler

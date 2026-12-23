@@ -33,6 +33,7 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
 
+import requests
 from fastmcp import FastMCP
 from ..mcp_errors import ErreurAmont, McpError
 from mcp.types import ErrorData, INVALID_PARAMS
@@ -129,6 +130,14 @@ _SEUIL_ATTEINT = 0.95
 # Apify's own cap on `waitForFinish`, and the 300 s the synchronous endpoint used to hold.
 _SYNC_BUDGET_S = 300
 _WAIT_SLICE_S = 60
+#: Les coupures réseau (read timeout, connexion tombée) tolérées D'AFFILÉE sur l'attente
+#: d'un run : un `GET /actor-runs/{id}` ne lance rien, le rejouer est sûr. Au-delà — ou
+#: le budget de `_SYNC_BUDGET_S` épuisé — l'erreur nomme le run pour `apify_run_status`.
+_COUPURES_TOLEREES = 2
+#: Au-delà de `waitForFinish`, ce qu'Apify a pour répondre avant qu'on coupe.
+_MARGE_POLL_S = 15
+#: Ce qu'est une coupure réseau ; le client (connectors) ne rejoue que des statuts HTTP.
+_COUPURES = (requests.Timeout, requests.ConnectionError)
 
 
 def _maintenant() -> float:
@@ -215,8 +224,8 @@ def _cout(run: dict, run_id: str, outil: str,
     what is booked so far: that figure, kept as the job's first, was the under-count
     reported on 12/11/2026 (company employees: 0, or the actor start alone, for runs
     that returned 25 profiles). The caller traces 0 WITHOUT the job and the launch
-    record stays open: the next read, or the nightly settlement once Apify has booked
-    everything, bills the real figure (`_releve`, `apify_releve.py`).
+    record stays open: the next read, once Apify has booked everything, bills the real
+    figure (`_releve`).
 
     Nothing is guessed: without the booked counts (absent or `null`), the gap cannot be
     told from what `usageTotalUsd` already holds — adding every counted event could
@@ -262,8 +271,8 @@ def _cout(run: dict, run_id: str, outil: str,
             return None
         total += ecart * unitaire
     # Apify never charges a run above its own ceiling: a priced gap past it is a wrong
-    # price (a tier misread), not a cost. Not final either — Apify's own figure, once
-    # everything is booked, is billed instead (`_cout_final`, `apify_releve.py`).
+    # price (a tier misread), not a cost. Not final either: the next read, once
+    # everything is booked, bills the real figure.
     options = run.get("options")
     plafond = _usd(options.get("maxTotalChargeUsd")) if isinstance(options, dict) else None
     if plafond is not None and total > max(plafond, _usd(run.get("usageTotalUsd")) or 0.0):
@@ -658,9 +667,9 @@ def _dire_plafond_ramene(usd: float, borne: _Borne) -> None:
 
 def _noter_lancement(run_id: str, actor_id: str, outil: str,
                      plafond: Optional[float]) -> None:
-    """Record a run started on the platform key, so that a run nobody reads back is
-    still billed (`apify_releve.py`). A customer's own key pays Apify directly. Never
-    blocks the run: a miss is logged, and the monthly comparison shows it."""
+    """Record a run started on the platform key: the record names the org that
+    launched it (`_hors_du_lanceur`). A customer's own key pays Apify directly. Never
+    blocks the run: a miss is logged."""
     releve = session_org.current_call_trace() or {}
     if releve.get("key_mode") != "platform":
         return
@@ -676,19 +685,16 @@ def _noter_lancement(run_id: str, actor_id: str, outil: str,
 
 
 def _hors_du_lanceur(run_id: str, statut: str, cout: float) -> bool:
-    """Whether this read must trace 0 WITHOUT the job, the launch record being the
-    one that bills (`apify_releve.py`). Only a platform-key read looks the table up:
-    a customer's own key pays Apify directly, and its runs are never recorded.
+    """Whether this read must trace 0 WITHOUT the job: a platform-key run is billed
+    to the org that launched it, never to another reader. Only a platform-key read
+    looks the table up: a customer's own key pays Apify directly, and its runs are
+    never recorded.
 
-    - read by the org that launched it: billed here, and the record is settled, so
-      the nightly settlement does not bill it again;
-    - read from another org (a platform operator looking at it): billed to nobody
-      here, the settlement bills the launcher;
+    - read by the org that launched it: billed here, and the record is settled;
+    - read from another org (a platform operator looking at it): billed to nobody;
     - not recorded (launched before the table): billed where it is read, as always;
-    - the record cannot be read: billed to nobody here, and said. Billing the reader
-      would bill the run twice when it was recorded — the reader now, the launcher at
-      the settlement. A run older than the table whose record lookup fails is lost
-      instead: the log names it, and the monthly comparison sees the gap."""
+    - the record cannot be read: billed to nobody here, and said — the reader may not
+      be the launcher."""
     if (session_org.current_call_trace() or {}).get("key_mode") != "platform":
         return False
     import psycopg
@@ -698,7 +704,7 @@ def _hors_du_lanceur(run_id: str, statut: str, cout: float) -> bool:
         ligne = apify_runs.lire(run_id)
     except psycopg.Error:
         logger.warning("apify %s: launch record unreadable, cost traced 0 without the "
-                       "job (the settlement bills the launcher)", run_id, exc_info=True)
+                       "job", run_id, exc_info=True)
         return True
     if ligne is None:
         return False
@@ -750,12 +756,11 @@ def _releve(out: Any, run_id: str, outil: str = "apify_run_status",
     without a readable price for this account — `_cout`; `palier` reads the account's
     tier) traces 0 WITHOUT the job as well, and its launch record stays open: billing
     the booked part as the job's figure would keep the under-count for good (12/11/2026).
-    The next read, or the nightly settlement, bills the real figure.
+    The next read bills the real figure.
 
     ⚠️ A platform-key run belongs to the org that LAUNCHED it: read from another org
     (a platform operator looking at it), or when its launch record cannot be read, it
-    traces 0 without the job, and the settlement bills the launcher
-    (`_hors_du_lanceur`, `apify_releve.py`).
+    traces 0 without the job (`_hors_du_lanceur`).
 
     Returns what was traced (`_Releve`), for the run's receipt."""
     run = _run_of(out)
@@ -893,6 +898,11 @@ def _upstream_du_run(run_id: str):
         raise _bad(str(e) + reprise)
     except UpstreamHTTPError as e:
         raise _bad(_upstream_message(e) + reprise)
+    except requests.RequestException as e:
+        # Total Energies, 17/12/2026 : un read timeout sur l'attente remontait nu, sans
+        # le run — l'agent ne pouvait que relancer (et repayer) le scrape.
+        raise _bad(f"Apify did not answer while waiting for the run ({type_de(e)})."
+                   + reprise)
 
 
 def lancer_acteur(
@@ -936,6 +946,7 @@ def lancer_acteur(
     # From here the run EXISTS: every refusal names it, so the agent can pick it
     # up with `apify_run_status` instead of launching (and paying for) it again.
     with _upstream_du_run(run_id):
+        coupures = 0
         while run.get("status") not in _TERMINAL:
             reste = _SYNC_BUDGET_S - (_maintenant() - debut)
             if reste < 1:
@@ -948,8 +959,21 @@ def lancer_acteur(
                     f"after {_SYNC_BUDGET_S} s. It keeps running: poll it with "
                     f"`apify_run_status(run_id=\"{run_id}\")`, then read its output "
                     "with `apify_dataset_items`.")
-            out = client.run_status(
-                run_id, wait_for_finish=min(_WAIT_SLICE_S, int(reste)))
+            try:
+                attente = min(_WAIT_SLICE_S, int(reste))
+                # Le read timeout suit l'attente demandée (pas les 90 s du client) : trois
+                # coupures tiennent dans le budget, et l'erreur qui nomme le run arrive
+                # avant le mur de 300 s du runner.
+                out = client.run_status(run_id, wait_for_finish=attente,
+                                        timeout=attente + _MARGE_POLL_S)
+            except _COUPURES as e:
+                coupures += 1
+                if coupures > _COUPURES_TOLEREES:
+                    raise
+                logger.warning("apify: attente du run %s coupée (%s), nouvel essai %s/%s",
+                               run_id, type_de(e), coupures, _COUPURES_TOLEREES)
+                continue
+            coupures = 0
             run = _run_of(out) or {}
     # Finished: billed NOW, before reading the output — a dataset that cannot be
     # read must not leave a finished run unbilled. Only an ANSWERED call is billed
@@ -960,7 +984,7 @@ def lancer_acteur(
     dataset_id = run.get("defaultDatasetId")
     try:
         items = client.dataset_items(dataset_id, limit=limit, fields=fields)
-    except (ValueError, UpstreamHTTPError) as e:
+    except (ValueError, UpstreamHTTPError, requests.RequestException) as e:
         detail = (_upstream_message(e) if isinstance(e, UpstreamHTTPError)
                   else str(e))
         return {"error": f"Apify run {run_id} ({actor_id}) ended {status}, but its "
@@ -1119,7 +1143,7 @@ def register(mcp: FastMCP) -> None:
         run_id = run.get("id") if run else None
         if isinstance(run_id, str) and run_id:
             _noter_lancement(run_id, actor_id, "apify_run", plafond)
-        # Launching is free; the cost comes from `apify_run_status`, or the settlement.
+        # Launching is free; the cost comes from `apify_run_status`.
         _gratuit()
         return _avec_recu(out, _recu(out, run_id if isinstance(run_id, str) else None))
 

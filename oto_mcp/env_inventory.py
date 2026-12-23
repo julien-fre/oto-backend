@@ -120,18 +120,19 @@ _REQUISES: tuple[Variable, ...] = (
     Variable("OTO_MCP_S3_BUCKET", Classe.REQUISE, None,
              "Bucket S3 du store média.", ("oto_mcp/media_store.py:70",)),
     Variable("OTO_MCP_MASTER_KEY", Classe.REQUISE, None,
-             "Clé AES-256 (hex 64 ou base64) du coffre credentials — HORS DB. "
-             "Obligatoire DE FAIT : la lecture rend `None` sans lever, mais "
-             "`encrypt`/`decrypt` lèvent nommé au premier usage réel. Porte le "
-             "`key_ref` 0x01 du trousseau (mode plate, et lecture de 0x01 pendant la "
-             "transition vers Key Manager ; docs/connector-vault.md).",
-             ("oto_mcp/crypto.py:141",)),
+             "Clé plate AES-256 (hex 64 ou base64) du coffre — HORS DB, `key_ref` 0x01 du "
+             "trousseau. Requise (mode plate, et transition vers Key Manager), SAUF sous "
+             "`OTO_MCP_COFFRE_MODE=key_manager` (Key Manager seul, après le rechiffrement "
+             "de fond : `oto-mcp maintenance rechiffrer-coffre`), où elle doit être absente "
+             "(`env_secrets.REQUIS_SAUF_SI`, docs/connector-vault.md).",
+             ("oto_mcp/crypto.py:150",)),
     Variable("OTO_MCP_OAUTH_STATE_SECRET", Classe.REQUISE, None,
              "Clé qui signe l'état OAuth et les jetons courts (upload, invite, "
              "optout). Obligatoire DE FAIT à 4 des 5 sites qui la lisent (lèvent "
              "nommé) ; `journal_secrets.py` est l'exception VOLONTAIRE — sans elle "
              "(dev, tests) il dégrade vers une clé de process aléatoire, le masque "
-             "reste correct et cesse seulement d'être corrélable entre deux boots.",
+             "reste correct et cesse seulement d'être corrélable entre deux boots. "
+             "Rotation : docs/cle-de-signature.md.",
              ("oto_mcp/auth/flow.py:66", "oto_mcp/auth/google.py:87",
               "oto_mcp/outreach_optout.py:57", "oto_mcp/upload_tokens.py:72")),
     Variable("GOOGLE_ACCOUNT_SERVICES", Classe.REGLAGE, "",
@@ -445,6 +446,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "Absente, vide ou un non = l'hôte ne le gère pas. Toute autre valeur lève "
              "au démarrage.",
              ("oto_mcp/capabilities/apps.py:505",)),
+    Variable("OTO_APPS_STANDARD_SECURITE_EXIGE", Classe.REGLAGE, "",
+             "Le standard de sécurité des apps REFUSE sur CETTE instance (`docs/apps.md` "
+             "§ App security standard) : une app exposée (partage Utiliser, prêt act_as, "
+             "partage par défaut en Utiliser) dont le manifeste ne le respecte pas ne "
+             "s'écrit, ne se partage, ne se prête et ne change de rôles qu'une fois "
+             "corrigée (400 `app_security_standard`). `1`, `true`, `yes`, `on` "
+             "l'allument ; absente, vide ou un non = les violations partent en "
+             "avertissements, rien n'est refusé. Toute autre valeur lève au démarrage. "
+             "Aucun réglage par org.",
+             ("oto_mcp/capabilities/apps.py:678",)),
     Variable("OTO_APPS_ACT_AS_DEFAULT", Classe.REGLAGE, "",
              "Le défaut de CETTE instance pour les orgs qui n'ont rien choisi : leurs apps "
              "peuvent-elles prêter l'accès d'une personne nommée à qui elles sont "
@@ -467,6 +478,17 @@ _REGLAGES: tuple[Variable, ...] = (
              "Absente, vide ou un non = ces travaux attendent la réinitialisation ; "
              "l'org peut toujours l'ouvrir ou le couper. Toute autre valeur lève.",
              ("oto_mcp/db/org_subscription_pool.py:75",)),
+    Variable("OTO_REPLI_CLE_PLATEFORME_PERMIS", Classe.REGLAGE, "",
+             "Permet qu'un travail d'abonnement Claude épuisé, d'une org SANS clé déposée "
+             "qui l'a choisi (`repli_cle_plateforme`, réglé par un org_admin), rejoue sur "
+             "la clé PARTAGÉE de la plateforme accordée à l'org, chaque appel refacturé à "
+             "ses crédits (`1`, `true`, `yes`, `on`) ; et qu'une org choisisse de se "
+             "replier AUSSI quand l'abonnement est déconnecté depuis dix minutes "
+             "(`repli_quand`). Absente, vide ou un non = rien de neuf n'est servi (ses "
+             "routes `…/platform-key-fallback` et `…/fallback-when` ne sont pas montées, "
+             "lu au démarrage) et un réglage déjà posé est ignoré. À ne déclarer que sur "
+             "une instance qui facture sa clé partagée. Toute autre valeur lève.",
+             ("oto_mcp/db/org_subscription_pool.py:196",)),
     Variable("OTO_CONNECTEURS_ACTIFS_PAR_DEFAUT", Classe.REGLAGE, "",
              "Ouvre à la plateforme, à chaque boot, tout connecteur du registre qui n'y "
              "a encore AUCUNE ligne (`1`, `true`, `yes`, `on`) — arriéré compris : au "
@@ -806,6 +828,21 @@ _REGLAGES: tuple[Variable, ...] = (
     Variable("FR_DIRECTORS_CADENCE_S", Classe.REGLAGE, "0.2",
              "Cadence (s) entre appels dans le scan dirigeants FR.",
              ("oto_mcp/tools/fr.py:432",)),
+    Variable("OTO_DESKTOP_HANDOFF_TTL_S", Classe.REGLAGE, "60",
+             "Durée de vie (s) du code qu'un client de bureau reçoit du navigateur et "
+             "échange contre un one-time token (`desktop_handoff.py`).",
+             ("oto_mcp/desktop_handoff.py:73",)),
+    Variable("OTO_DESKTOP_OTT_TTL_S", Classe.REGLAGE, "120",
+             "Durée de vie (s) du one-time token d'annuaire minté à l'échange du code "
+             "d'un client de bureau.",
+             ("oto_mcp/desktop_handoff.py:79",)),
+    Variable("OTO_DESKTOP_HANDOFF_CLIENT_IDS", Classe.REGLAGE, "",
+             "Ids d'application Logto (claim `azp`/`client_id` du JWT), séparés par des "
+             "virgules, dont la session peut approuver la connexion d'un client de bureau "
+             "(`POST /api/desktop/handoff`) : le SPA du tableau de bord de l'instance, et "
+             "lui seul. Vide = toute demande refusée (`403 client_forbidden`), la "
+             "connexion par le navigateur est alors fermée.",
+             ("oto_mcp/desktop_handoff.py:89",)),
     Variable("OTO_ANON_RATE_PER_MIN", Classe.REGLAGE, "120",
              "Débit anonyme (req/min) par endpoint de projet publié.",
              ("oto_mcp/subdomain_project.py:132",)),
@@ -944,6 +981,28 @@ _REGLAGES: tuple[Variable, ...] = (
              ("oto_mcp/db/_conn.py:316",)),
     Variable("FOD_DVF_TIMEOUT_S", Classe.REGLAGE, "20",
              "Timeout (s) des requêtes DVF (FOD).", ("oto_mcp/fod/foncier.py:29",)),
+    Variable("OTO_MCP_APP_ROLE", Classe.REGLAGE, "",
+             "Le rôle applicatif (règle « Migrations » du socle, docs/role-applicatif.md). "
+             "Absente : régime d'avant la bascule, le démarrage joue le schéma sous "
+             "`DATABASE_URL`. Posée (nom du rôle) : le démarrage ne joue plus aucun DDL, "
+             "l'étape des migrations de la livraison le joue sous le propriétaire.",
+             ("oto_mcp/role_applicatif.py:46",)),
+    Variable("OTO_MCP_ROLE_APPLICATIF_EXIGE", Classe.REGLAGE, "",
+             "L'instance se déclare basculée sous le rôle applicatif (docs/role-applicatif.md). "
+             "`1`, `true`, `yes`, `on` l'allument : sans `OTO_MCP_APP_ROLE`, ou sous une "
+             "connexion qui n'est pas celle du rôle, le démarrage refuse et la sonde "
+             "`maintenance role-applicatif` échoue. Absente, vide ou un non : comportement "
+             "d'avant, pour les instances non basculées (absente : un avertissement au "
+             "journal). Toute autre valeur lève, rôle déclaré ou non.",
+             ("oto_mcp/role_applicatif.py:53",)),
+    Variable("OTO_MCP_MIGRATION_DATABASE_URL", Classe.REGLAGE, "",
+             "L'URL du PROPRIÉTAIRE de la base, lue par la seule étape des migrations "
+             "(`oto-mcp base preparer`, `oto-mcp migrer`) quand `OTO_MCP_APP_ROLE` est "
+             "posée ; elle vit dans `/etc/oto-mcp/migration.env` (root 600), jamais dans "
+             "l'environnement du service, qui refuse de démarrer s'il l'y trouve. Secret "
+             "hors serveur (`env_secrets.HORS_SERVEUR`) : jamais tirée du Secret Manager, le "
+             "lanceur ne la laisse passer qu'à une commande, jamais au serveur.",
+             ("oto_mcp/role_applicatif.py:70", "oto_mcp/role_applicatif.py:90")),
     Variable("OTO_MCP_INIT_DB_ATTEMPTS", Classe.REGLAGE, "3",
              "Tentatives de `init_db()` au boot avant abandon.",
              ("oto_mcp/db/_init.py:53",)),
@@ -974,12 +1033,6 @@ _REGLAGES: tuple[Variable, ...] = (
              "anonyme des projets publiés, séparés par des virgules.",
              ("oto_mcp/auth/anon.py:59",)),
     # -- interrupteurs booléens (défaut neutre = comportement historique) -----
-    Variable("OTO_MCP_COMPAT_TABLEAU_PAR_NOM", Classe.REGLAGE, "0",
-             "Tampon de compatibilité (`deprecations`) : allumé, un tableau désigné "
-             "par son NOM est traduit en numéro au bord (MCP, REST) et tracé "
-             "(`args.ref_kind = 'name'`) ; éteint, il est refusé (`datastore_by_name`). "
-             "Valeur illisible = refus de démarrer. Retrait au compteur zéro.",
-             ("oto_mcp/deprecations.py:477",)),
     Variable("OTO_HANG_WATCH_ENABLED", Classe.REGLAGE, "1",
              "Surveillance des callbacks lents de l'event loop.",
              ("oto_mcp/hang_watch.py:68", "oto_mcp/hang_watch.py:85")),
@@ -1149,6 +1202,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "ou illisible, le travail lève dès qu'une clé plateforme unipile existe, "
              "à blanc compris.", ("oto_mcp/maintenance.py:751",)),
     # -- secrets / URLs optionnels (absence = dégradation propre) -------------
+    Variable("OTO_MCP_OAUTH_STATE_SECRET_PREVIOUS", Classe.REGLAGE, None,
+             "Ancienne valeur de `OTO_MCP_OAUTH_STATE_SECRET`, posée le temps d'une rotation "
+             "de la clé de signature. Vérification seule, et seulement pour trois liens de "
+             "désinscription qui n'expirent pas (relances, digest de signaux, résumé des "
+             "lecteurs) ; ni les alertes d'agents ni aucune autre famille de jetons ne la "
+             "lit, et elle ne signe rien. Absente ou vide : rien ne change. Égale à la clé "
+             "courante, faite d'espaces ou de moins de 32 caractères : refus de démarrer. "
+             "Secret facultatif, tiré par le lanceur "
+             "(`OTO_SECRETS_OPTIONNELS`). Procédure : docs/cle-de-signature.md.",
+             ("oto_mcp/cle_de_signature.py:36",)),
     Variable("BLS_API_KEY", Classe.REGLAGE, None,
              "Clé d'enregistrement BLS de l'exploitant — lève le quota de l'API publique "
              "(500 requêtes/jour au lieu de 25, partagées par toute la plateforme). "
@@ -1249,6 +1312,14 @@ _REGLAGES: tuple[Variable, ...] = (
              "Second émetteur Logto toléré (coexistence multi-domaine), pour les "
              "personnes comme pour les services.",
              ("oto_mcp/server.py:228", "oto_mcp/auth/service_identity.py:91")),
+    Variable("OTO_MCP_COFFRE_MODE", Classe.REGLAGE, "",
+             "Le mode du coffre, DÉCLARÉ : vide (défaut) = la clé plate "
+             "`OTO_MCP_MASTER_KEY` est requise (mode plate, ou transition vers Key Manager "
+             "avec `OTO_MCP_TROUSSEAU`) ; `key_manager` = Key Manager seul, posé au retrait de "
+             "la clé plate, après le rechiffrement de fond : le lanceur ne tire plus la clé "
+             "plate, le serveur refuse qu'elle soit présente et exige le trousseau. Toute "
+             "autre valeur refuse le démarrage (docs/connector-vault.md).",
+             ("oto_mcp/crypto.py:206",)),
     Variable("OTO_MCP_TROUSSEAU", Classe.REGLAGE, "",
              "Mode Key Manager du coffre : les clés de données ENVELOPPÉES de l'instance, "
              "en JSON `{\"02\": \"<sortie de GenerateDataKey>\"}` (key_ref en deux "
@@ -1257,26 +1328,26 @@ _REGLAGES: tuple[Variable, ...] = (
              "processus par `Decrypt` de Scaleway Key Manager, et ne vit qu'en RAM. Vide = "
              "mode plate. Posée, elle exige `OTO_MCP_KMS_CLE` et `OTO_MCP_KMS_REGION`, "
              "sinon refus de démarrer (docs/connector-vault.md).",
-             ("oto_mcp/crypto.py:192",)),
+             ("oto_mcp/crypto.py:201",)),
     Variable("OTO_MCP_KMS_CLE", Classe.REGLAGE, "",
              "Identifiant de la clé Scaleway Key Manager qui enveloppe les clés de "
              "`OTO_MCP_TROUSSEAU` (non secret). Exigée avec le trousseau, refusée sans lui.",
-             ("oto_mcp/crypto.py:193",)),
+             ("oto_mcp/crypto.py:202",)),
     Variable("OTO_MCP_KMS_REGION", Classe.REGLAGE, "",
              "Région Scaleway de cette clé Key Manager (ex. fr-par ; non secret). Exigée "
              "avec le trousseau, refusée sans lui.",
-             ("oto_mcp/crypto.py:194",)),
+             ("oto_mcp/crypto.py:203",)),
     Variable("OTO_MCP_CLE_ECRITURE", Classe.REGLAGE, "01",
              "Le key_ref sous lequel le coffre ÉCRIT (deux chiffres hexadécimaux) : `01` "
              "(clé plate) par défaut, `02` une fois le trousseau posé et vérifié. Un key_ref "
              "absent du trousseau refuse le démarrage.",
-             ("oto_mcp/crypto.py:195",)),
+             ("oto_mcp/crypto.py:204",)),
     Variable("CREDENTIALS_DIRECTORY", Classe.REGLAGE, "",
              "Posée par systemd, jamais à la main : le dossier des credentials de l'unité. "
              "Le coffre y lit `scw-kms`, la clé d'API de `Decrypt` de Key Manager "
              "(`LoadCredential=scw-kms:/etc/oto-mcp/scw-kms.key`, ligne ajoutée à l'unité au passage à Key "
              "Manager), en mode Key Manager seulement.",
-             ("oto_mcp/crypto.py:232",)),
+             ("oto_mcp/crypto.py:271",)),
     Variable("OTO_EXPORT_CLE_CIBLE", Classe.REGLAGE, None,
              "Clé maîtresse (hex 64 ou base64) de l'instance CIBLE d'un export par "
              "périmètre, pour cette seule exécution de `oto-mcp perimetre export` : les "

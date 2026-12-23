@@ -51,9 +51,8 @@ invariants gardés ici :
   brute, l'enveloppe scrubbe en dernier.
 - `UserDisabledToolsMiddleware` plus externe que `ToolCallLogger` : un refus de gate
   n'est pas journalisé.
-- `LectureSensibleMiddleware` (#2029) sous `ToolCallLogger` et le tampon de
-  compatibilité : la garde d'un outil marqué lecture sensible et son journal, écrit
-  avant de rendre. Plus interne que le journal d'appels (le refus y a sa ligne, et le
+- `LectureSensibleMiddleware` (#2029) sous `ToolCallLogger` : la garde d'un outil
+  marqué lecture sensible et son journal, écrit avant de rendre. Plus interne que le journal d'appels (le refus y a sa ligne, et le
   `call_uid` du geste qu'il pose relie les deux journaux) ; plus externe que le délai
   (un appel coupé n'écrit rien) et que Sentry (qui capture sous la marque, sans contenu).
 - `DelaiOutilMiddleware` (#1232, lot 4) sous `ToolCallLogger` : le délai d'un
@@ -62,10 +61,6 @@ invariants gardés ici :
   Sentry, à qui une annulation n'apprend rien.
 - `SentryToolErrorMiddleware` sous eux : capture le vrai traceback en premier et
   pose `last_event_id` que le calllog (plus externe) stampe sur la ligne tool_calls.
-- `AnonymousVisibilityMiddleware` INNERMOST (oto-backend#534) : il n'agit que sur la
-  face anonyme, au handshake, et masque APRÈS que tout le reste a servi l'`initialize`
-  — la place qu'il avait, seul, sur l'instance anonyme construite à part. Il ne touche
-  ni aux appels ni aux résultats : sous Sentry, il ne lui dérobe aucun traceback.
 """
 from oto_mcp import server
 
@@ -91,7 +86,6 @@ OURS = [
     "LectureSensibleMiddleware",
     "DelaiOutilMiddleware",
     "SentryToolErrorMiddleware",
-    "AnonymousVisibilityMiddleware",
 ]
 
 

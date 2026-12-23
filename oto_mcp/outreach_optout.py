@@ -33,6 +33,17 @@ secret, même forme) mais chacun a son `typ` scellé (`optout` / `digest_optout`
 sa route (`/o/u/<token>` / `/o/d/<token>`) : un jeton de relance ne vérifie jamais
 comme un jeton de digest, et réciproquement — `verify()` ne rend un `sub` que pour
 `_TYP`, `verify_digest()` que pour `_TYP_DIGEST`.
+
+⚠️ **Rotation de la clé de signature : trois liens de désinscription survivent.**
+Posée, `OTO_MCP_OAUTH_STATE_SECRET_PREVIOUS` (l'ancienne clé, `cle_de_signature`) est
+essayée APRÈS la clé courante, pour `optout`, `digest_optout` et `readers_digest_optout`
+seulement (`_TYPS_SOUS_CLE_PRECEDENTE`) : ces envois ne sont pas indispensables, et leur
+lien déjà envoyé doit continuer de désinscrire. Les alertes d'agents
+(`agent_alert_optout`) n'y sont PAS : ce sont des messages de service, qu'un lien forgé
+avec l'ancienne clé couperait sans bruit ; après une rotation, leur ancien lien est
+refusé, et la page de refus dit comment les couper autrement (`_REFUS_PAR_KIND`). La
+signature n'utilise que la clé courante ; aucune autre famille de jetons ne lit
+l'ancienne clé (procédure et effets : `docs/cle-de-signature.md`).
 """
 from __future__ import annotations
 
@@ -43,12 +54,18 @@ import json
 import os
 from typing import Optional
 
-from . import config
+from . import cle_de_signature, config
 
 _TYP = "optout"                  # relance de plateforme (oto_admin_outreach) — inchangé
 _TYP_DIGEST = "digest_optout"    # digest de signaux (send_signal_digest_email, oto#150)
 _TYP_LECTEURS = "readers_digest_optout"  # résumé des lecteurs d'une procédure partagée
 _TYP_ALERTES = "agent_alert_optout"     # alertes d'agents par courriel (bloqué, clé en panne)
+
+# Les seuls `typ` qu'une ANCIENNE clé ouvre encore après une rotation (cf. l'en-tête du
+# module) : les désinscriptions d'envois non indispensables, qui n'expirent pas. Pas les
+# alertes d'agents (messages de service). Un `typ` n'y entre que par décision écrite
+# (`docs/cle-de-signature.md`).
+_TYPS_SOUS_CLE_PRECEDENTE = frozenset({_TYP, _TYP_DIGEST, _TYP_LECTEURS})
 
 
 class OptOutSecretManquant(RuntimeError):
@@ -85,6 +102,16 @@ def sign(sub: str) -> str:
     return _sign(sub, _TYP)
 
 
+def _cles_de_verification(typ: str) -> tuple[bytes, ...]:
+    """La clé courante, puis l'ancienne si ce `typ` y a droit et qu'elle est posée.
+    Une ancienne clé égale à la courante lève (`cle_de_signature.ClePrecedenteInvalide`)."""
+    courante = _secret()
+    if typ not in _TYPS_SOUS_CLE_PRECEDENTE:
+        return (courante,)
+    precedente = cle_de_signature.precedente()
+    return (courante,) if precedente is None else (courante, precedente)
+
+
 def _verify(token: str, typ: str) -> Optional[str]:
     if not token or "." not in token:
         return None
@@ -95,7 +122,8 @@ def _verify(token: str, typ: str) -> Optional[str]:
     # noqa: SILENT — fail-closed : toute erreur de vérification ⇒ jeton refusé
     except Exception:
         return None
-    if not hmac.compare_digest(sig, hmac.new(_secret(), payload, hashlib.sha256).digest()):
+    if not any(hmac.compare_digest(sig, hmac.new(cle, payload, hashlib.sha256).digest())
+               for cle in _cles_de_verification(typ)):
         return None
     try:
         data = json.loads(payload)
@@ -183,7 +211,7 @@ def lien_alertes(sub: str, base: str | None = None) -> str:
     """L'adresse servie dans le pied des ALERTES D'AGENTS (`alerte_agents_bloques`,
     `maintenance.alertes_credential`) — route `/o/a/`, `typ` à lui. `base` comme
     `lien_lecteurs` : l'hôte du tenant qui porte l'org, absent = l'instance. Le refus se
-    lève depuis les réglages personnels du tableau de bord."""
+    lève depuis la page « préférences » du compte, dans le tableau de bord."""
     racine = base.rstrip("/") if base else config.public_base_url()
     return f"{racine}/o/a/{_sign(sub, _TYP_ALERTES)}"
 
@@ -252,12 +280,11 @@ _TEXTES = {
     "alertes": {
         "fr": ("C'est noté",
                "Vous ne recevrez plus par email les alertes de vos agents (agent bloqué, "
-               "clé en panne). Pour les réactiver : Réglages personnels, dans "
-               "l'application. Les alertes Slack de votre espace ne changent pas."),
+               "clé en panne).{reactiver} Les alertes Slack de votre espace ne changent "
+               "pas."),
         "en": ("Done",
                "You will not receive agent alerts by email any more (blocked agent, "
-               "failing key). To turn them back on: Personal settings, in the app. "
-               "Your workspace's Slack alerts are unchanged."),
+               "failing key).{reactiver} Your workspace's Slack alerts are unchanged."),
     },
 }
 # La question posée par le GET, et le libellé du bouton qui y répond.
@@ -298,13 +325,29 @@ _DEMANDES = {
     "alertes": {
         "fr": ("Ne plus recevoir ces alertes par email ?",
                "Confirmez pour ne plus recevoir par email les alertes de vos agents "
-               "(agent bloqué, clé en panne). Vous pourrez les réactiver dans vos "
-               "réglages personnels.",
+               "(agent bloqué, clé en panne).{reactiver}",
                "Me désinscrire"),
         "en": ("Stop receiving these alerts by email?",
                "Confirm to stop receiving agent alerts by email (blocked agent, "
-               "failing key). You can turn them back on in your personal settings.",
+               "failing key).{reactiver}",
                "Unsubscribe me"),
+    },
+}
+# Où réactiver les alertes d'agents, inséré à `{reactiver}` : les libellés sont ceux de
+# l'écran du tableau de bord. Seulement pour un compte qui a cet écran
+# (`links.a_l_ecran_des_alertes`) ; pour les autres la page n'en annonce aucun.
+_REACTIVER = {
+    "confirmation": {
+        "fr": (" Pour les réactiver : page « préférences » de votre compte, section "
+               "« alertes de tes agents par email »."),
+        "en": (" To turn them back on: the \"preferences\" page of your account, section "
+               "\"your agents' alerts by email\"."),
+    },
+    "demande": {
+        "fr": (" Vous pourrez les réactiver sur la page « préférences » de votre compte, "
+               "section « alertes de tes agents par email »."),
+        "en": (" You can turn them back on from the \"preferences\" page of your account, "
+               "section \"your agents' alerts by email\"."),
     },
 }
 # Le formulaire POSTe sur l'adresse de la page elle-même (`action` vide garde le
@@ -319,27 +362,41 @@ _FORMULAIRE = ('<form method="post" action="" style="margin:20px 0 0">'
 _REFUS = ("Lien invalide",
           "Ce lien de désinscription n'est pas valide. Répondez simplement à "
           "l'email que vous avez reçu, on s'en occupe.")
+# Le lien d'une alerte d'agent n'est pas accepté à l'ancienne clé après une rotation
+# (`_TYPS_SOUS_CLE_PRECEDENTE`) : la page dit comment couper ces alertes autrement. Un
+# jeton refusé ne désigne aucun compte, et tous les produits n'ont pas l'écran de
+# réglage : la page n'en annonce donc pas.
+_REFUS_PAR_KIND = {
+    "alertes": ("Lien invalide",
+                "Ce lien de désinscription n'est plus valide. Pour ne plus recevoir "
+                "par email les alertes de vos agents, répondez simplement à l'une de "
+                "ces alertes : on les coupe pour vous."),
+}
 
 
-def page_confirmation(locale: Optional[str] = None, *, kind: str = "relance") -> str:
+def page_confirmation(locale: Optional[str] = None, *, kind: str = "relance",
+                      ecran: bool = False) -> str:
     """`kind` choisit la PROMESSE tenue par la page — `relance` (défaut, inchangé)
     ou `digest` (oto#150) : les deux canaux ne s'arrêtent pas ensemble, la page ne
     doit donc jamais dire l'inverse de ce que le lien vient de faire."""
-    titre, corps = _TEXTES[kind]["en" if locale == "en" else "fr"]
-    return _PAGE.format(lang="en" if locale == "en" else "fr", titre=titre, corps=corps,
-                        suite="")
+    lang = "en" if locale == "en" else "fr"
+    titre, corps = _TEXTES[kind][lang]
+    corps = corps.format(reactiver=_REACTIVER["confirmation"][lang] if ecran else "")
+    return _PAGE.format(lang=lang, titre=titre, corps=corps, suite="")
 
 
-def page_demande(locale: Optional[str] = None, *, kind: str = "relance") -> str:
+def page_demande(locale: Optional[str] = None, *, kind: str = "relance",
+                 ecran: bool = False) -> str:
     """La page du GET : la question et le bouton, SANS rien écrire. Le texte de
     `page_confirmation` ne s'affiche qu'après le POST — il ne doit jamais dire « c'est
     noté » d'un refus qui n'a pas été enregistré."""
     lang = "en" if locale == "en" else "fr"
     titre, corps, bouton = _DEMANDES[kind][lang]
+    corps = corps.format(reactiver=_REACTIVER["demande"][lang] if ecran else "")
     return _PAGE.format(lang=lang, titre=titre, corps=corps,
                         suite=_FORMULAIRE.format(bouton=bouton))
 
 
-def page_refus() -> str:
-    titre, corps = _REFUS
+def page_refus(kind: str = "relance") -> str:
+    titre, corps = _REFUS_PAR_KIND.get(kind, _REFUS)
     return _PAGE.format(lang="fr", titre=titre, corps=corps, suite="")

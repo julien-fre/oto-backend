@@ -408,7 +408,17 @@ def platform_grant(provider: str, scope: str, daily_quota: "int | None" = None,
             (mode, json.dumps(down), json.dumps(meta), PLATFORM, label, provider))
 
 
-def platform_revoke(provider: str, scope: str, label: "str | None" = None) -> None:
+@dataclass(frozen=True)
+class Revocation:
+    """Ce qu'une révocation a réellement écrit. Tout à zéro = rien n'a changé : la clé
+    était déjà refusée à ce scope, ou il n'y avait rien à révoquer — à l'appelant de
+    distinguer (une clé plateforme existe-t-elle ?) plutôt que de répondre `ok`."""
+    archived: int = 0   # arêtes vivantes archivées (connecteur chaîné)
+    denied: int = 0     # refus NOUVEAUX : arête née archivée (chaîné), lignes du coffre
+                        # où `share_denied` gagne ce scope (non chaîné)
+
+
+def platform_revoke(provider: str, scope: str, label: "str | None" = None) -> Revocation:
     """ADR 0044 §F R4 : retire l'accès de `scope` (retire du share_down + du rate_limit_by).
 
     F-046 : retirer du `share_down` ne coupait RIEN sur une clé ouverte à tous (`open`,
@@ -428,18 +438,18 @@ def platform_revoke(provider: str, scope: str, label: "str | None" = None) -> No
         # L5 : l'arête s'ARCHIVE (0053-D7, jamais de suppression — sinon la
         # consommation passée disparaît). L'accès est coupé à la lecture suivante :
         # la chaîne, ayant un avis (« révoqué »), ne retombe pas sur l'ancien chemin.
-        grants_chain.revoke(provider, scope, label=label)
-        return
+        return grants_chain.revoke(provider, scope, label=label)
     with _connect() as conn:
-        lignes = _lignes_plateforme_verrouillees(conn, provider)
-        for row in lignes:
-            if label is None or row["label"] == label:
-                _revoquer_ligne(conn, provider, scope, row)
+        nouveaux = sum(_revoquer_ligne(conn, provider, scope, row)
+                       for row in _lignes_plateforme_verrouillees(conn, provider)
+                       if label is None or row["label"] == label)
+    return Revocation(denied=nouveaux)
 
 
-def _revoquer_ligne(conn, provider: str, scope: str, row: dict) -> None:
+def _revoquer_ligne(conn, provider: str, scope: str, row: dict) -> bool:
     """Retire `scope` d'UNE ligne plateforme (verrouillée par l'appelant) et l'inscrit
-    révoqué (`meta.share_denied`)."""
+    révoqué (`meta.share_denied`). Rend True si le refus est NOUVEAU : au rejeu, il était
+    déjà inscrit, et la révocation ne doit pas le compter deux fois."""
     avant = list(row["share_down"] or [])
     down = [s for s in avant if s != scope]
     mode = row["share_mode"]
@@ -453,7 +463,8 @@ def _revoquer_ligne(conn, provider: str, scope: str, row: dict) -> None:
     else:
         meta.pop("rate_limit_by", None)
     refus = list(meta.get(_REVOQUES) or [])
-    if scope not in refus:
+    nouveau = scope not in refus
+    if nouveau:
         refus.append(scope)
     meta[_REVOQUES] = refus
     conn.execute(
@@ -461,6 +472,7 @@ def _revoquer_ligne(conn, provider: str, scope: str, row: dict) -> None:
         "meta=%s::jsonb, version=version+1 "
         "WHERE entity_type=%s AND entity_id=%s AND connector=%s AND account=''",
         (mode, json.dumps(down), json.dumps(meta), PLATFORM, row["label"], provider))
+    return nouveau
 
 
 # --- app OAuth de l'ÉDITEUR ---------------------------------------------------
@@ -786,7 +798,7 @@ def clear_api_app_client(org_id: int, app_id: int) -> bool:
 # --- secrets de l'application OAuth de l'INSTANCE --------------------------------
 #
 # L'app d'éditeur, sous la forme que prennent les connecteurs dont l'application est
-# celle de l'instance, sans région ni tenant (microsoft, jefacture, instagram_meta,
+# celle de l'instance, sans région ni tenant (microsoft, jefacture, mento, instagram_meta,
 # hubspot, slack, linkedin_ads, meta_ads, stripe) : leurs secrets (`client_secret`,
 # `app_secret`, `user_client_secret`, `signing_secret`…) sont rangés ICI, chiffrés par
 # la clé maître ; leurs réglages publics (`client_id`, `app_id`, `config_id`) restent
@@ -1429,6 +1441,33 @@ def aad_satellite(entity_type: str, entity_id: str, connector: str, account: str
     return f"{_aad(entity_type, entity_id, connector, account)}#{nom}"
 
 
+def satellites_suivent(meta: Optional[dict], ancienne: tuple, nouvelle: tuple) -> dict:
+    """`meta` pour la ligne qui change d'identité — `ancienne` et `nouvelle` sont
+    `(entity_type, entity_id, connector, account)` : chaque satellite scellé est rouvert
+    sous l'AAD de l'ancienne identité et rescellé sous celle de la nouvelle. Recopié tel
+    quel, il resterait lié à une ligne qui n'existe plus et ne se relirait jamais.
+
+    Un satellite qui ne s'ouvre déjà plus (`EnveloppeIndechiffrable`, ou pas une
+    enveloppe) est retiré, journalisé : c'est un cache, la session se reprend. Une clé
+    absente du trousseau (`CleInconnue`) LÈVE : la valeur se relira quand la clé sera là,
+    on ne la jette pas."""
+    meta = dict(meta or {})
+    for nom in SEALED_SATELLITES:
+        cle = f"{nom}_enc"
+        enc = meta.get(cle)
+        if not enc:
+            continue
+        try:
+            clair = crypto.decrypt(enc, aad_satellite(*ancienne, nom))
+        except (crypto.EnveloppeIndechiffrable, ValueError):
+            logger.warning("satellite scellé %s de %s/%s/%s (compte %r) illisible : retiré "
+                           "au changement d'identité de la ligne", nom, *ancienne)
+            del meta[cle]
+            continue
+        meta[cle] = crypto.encrypt(clair, aad_satellite(*nouvelle, nom))
+    return meta
+
+
 def seal_satellite(entity_type: str, entity_id: str, connector: str, account: str,
                    nom: str, valeur: str) -> bool:
     """Range `valeur` CHIFFRÉE dans `meta.<nom>_enc` de la ligne, par fusion JSONB
@@ -1880,7 +1919,9 @@ def rename_account(entity_type: str, entity_id: str, connector: str,
         moved, archivee, conservee = connector_instances.move_instance_to_account(
             c, entity_type, entity_id, connector, old_account, new_account)
         _upsert(c, entity_type, entity_id, connector, new_account, row["secret"],
-                None, row.get("meta"))
+                None, satellites_suivent(
+                    row.get("meta"), (entity_type, entity_id, connector, old_account),
+                    (entity_type, entity_id, connector, new_account)))
         _delete(c, entity_type, entity_id, connector, old_account)
     return RenameOutcome(renamed=True, moved=moved, archived_instance_id=archivee,
                          kept_instance_id=conservee)
@@ -2097,7 +2138,7 @@ def rekey_personal_credentials(conn, old_sub: str, new_sub: str) -> dict:
     if not old_sub or not new_sub or old_sub == new_sub:
         return bilan
     rows = conn.execute(
-        "SELECT entity_type, entity_id, connector, account, secret_enc "
+        "SELECT entity_type, entity_id, connector, account, secret_enc, meta "
         "FROM connector_credentials "
         "WHERE (entity_type = %s AND entity_id = %s) "
         "   OR (entity_type = %s AND entity_id ~ '^[0-9]+:' "
@@ -2127,6 +2168,8 @@ def rekey_personal_credentials(conn, old_sub: str, new_sub: str) -> dict:
         try:
             secret = crypto.decrypt(r["secret_enc"],
                                     _aad(etype, ancien, connector, account))
+            meta = satellites_suivent(r["meta"], (etype, ancien, connector, account),
+                                      (etype, nouveau, connector, account))
         except Exception:
             logger.warning(
                 "rekey clés personnelles : %s %s/%s (compte %r) indéchiffrable — "
@@ -2135,11 +2178,11 @@ def rekey_personal_credentials(conn, old_sub: str, new_sub: str) -> dict:
             bilan["illisibles"] += 1
             continue
         conn.execute(
-            "UPDATE connector_credentials SET entity_id = %s, secret_enc = %s "
+            "UPDATE connector_credentials SET entity_id = %s, secret_enc = %s, meta = %s "
             "WHERE entity_type = %s AND entity_id = %s AND connector = %s "
             "AND account = %s",
             (nouveau, crypto.encrypt(secret, _aad(etype, nouveau, connector, account)),
-             etype, ancien, connector, account))
+             json.dumps(meta), etype, ancien, connector, account))
         connector_instances.move_instance_to_owner(conn, etype, ancien, nouveau,
                                                    connector, account)
         loan_events.suivre_la_ligne(conn, etype, ancien, nouveau, connector, account)
@@ -2385,15 +2428,17 @@ def backfill_member_scope() -> dict:
                            sub, connector)
             counts["skipped"] += 1
             continue
+        meta = r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}")
         try:
             secret = crypto.decrypt(r["secret_enc"], _aad(USER, sub, connector, account))
+            meta = satellites_suivent(meta, (USER, sub, connector, account),
+                                      (MEMBER, member_id(home, sub), connector, account))
         except Exception:
             logger.warning("backfill_member_scope: %s/%s (account=%r) indéchiffrable — "
                            "laissé en scope user (inerte)", sub, connector, account,
                            exc_info=True)
             counts["skipped"] += 1
             continue
-        meta = r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}")
         with _connect() as conn:
             _upsert(conn, MEMBER, member_id(home, sub), connector, account,
                     secret, r["set_by"] or sub, meta)

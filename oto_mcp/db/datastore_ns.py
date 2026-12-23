@@ -41,7 +41,6 @@ from .favoris import purger as purger_favoris
 from .lecture_d_appel import lecture_d_appel
 from ._partage_vivant import PARTAGE_VIVANT, PARTAGE_VIVANT_G, partage_vivant
 from .users import upsert_user
-from ..journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +233,71 @@ def resolve_datastore_ns(
     return premier
 
 
+def resolve_datastore_ns_many(
+    refs: list[str], *, sub: str, org_ids: list[int], group_ids: list[int],
+) -> dict[str, list[dict]]:
+    """`resolve_datastore_ns` pour une LISTE d'adresses en chiffres, en UNE requête : pour
+    chaque adresse, TOUTES les lignes visibles qu'elle désigne (par identifiant ou par
+    nom), sous le même prédicat de visibilité. Ne tranche rien : l'appelant ne prend
+    une adresse que si elle désigne une seule ligne, dont c'est l'identifiant — le cas
+    où `resolve_datastore_ns` rendrait cette ligne-là sans hésiter ; tout autre cas
+    (absent, homonyme en chiffres, plusieurs) repasse par la résolution d'un tableau.
+
+    Rend aussi `context_org_id` (l'org de rangement d'un tableau perso), que la
+    résolution d'un tableau relit à part (`get_datastore_by_id`)."""
+    refs = [str(r) for r in refs]
+    ids = sorted({int(r) for r in refs if r.isascii() and r.isdigit()})
+    if not refs:
+        return {}
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT d.id, d.owner_type, d.owner_id, d.namespace AS datastore, d.schema, "
+            "       d.created_at, d.context_org_id "
+            "FROM user_datastores d "
+            "WHERE (d.namespace = ANY(%(refs)s) OR d.id = ANY(%(ids)s)) AND ("
+            # ⚠️ Le prédicat de `resolve_datastore_ns`, recopié À L'IDENTIQUE (la garde
+            # des partages échus lit chaque requête dans sa fonction) : l'équivalence
+            # des deux est jouée cas par cas, `tests/test_apps_acces_equivalence_db.py`.
+            "     (d.owner_type = 'user' AND d.owner_id = %(sub)s)"
+            "  OR (d.owner_type = 'org'  AND d.owner_id = ANY(%(org)s))"
+            # ADR 0049 (cadrage 10/07) : team-owned = visible dans le contexte de l'org
+            # parente (le caller passe mes équipes — ou toutes celles de l'org si admin).
+            "  OR (d.owner_type = 'group' AND d.owner_id = ANY(%(grp)s))"
+            "  OR EXISTS ("
+            "       SELECT 1 FROM resource_grants g"
+            "        WHERE g.resource_type = 'datastore_namespace' AND g.resource_id = d.id::text"
+            f"          AND {PARTAGE_VIVANT_G}"
+            "          AND ( (g.principal_type = 'user'  AND g.principal_id = %(sub)s)"
+            "             OR (g.principal_type = 'org'   AND g.principal_id = ANY(%(org)s))"
+            "             OR (g.principal_type = 'group' AND g.principal_id = ANY(%(grp)s)) ))"
+            ")",
+            {"refs": refs, "ids": ids, "sub": sub,
+             "org": [str(o) for o in org_ids], "grp": [str(g) for g in group_ids]},
+        ).fetchall()
+    out: dict[str, list[dict]] = {r: [] for r in refs}
+    for row in rows:
+        row = dict(row)
+        for r in {str(row["id"]), str(row["datastore"])}:
+            if r in out:
+                out[r].append(row)
+    return out
+
+
+def datastore_owners(ns_ids: list[int]) -> dict[int, dict]:
+    """`get_datastore_owner` pour une LISTE, en une requête : `{ns_id: {owner_type,
+    owner_id}}` ; un tableau qui n'existe pas n'a pas d'entrée."""
+    ids = sorted({int(i) for i in ns_ids})
+    if not ids:
+        return {}
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, owner_type, owner_id FROM user_datastores WHERE id = ANY(%s)",
+            (ids,),
+        ).fetchall()
+    return {int(r["id"]): {"owner_type": r["owner_type"], "owner_id": r["owner_id"]}
+            for r in rows}
+
+
 def resolve_datastore_ids_by_name(
     names: list[str], *, sub: str, org_ids: list[int], group_ids: list[int],
 ) -> tuple[dict[str, int], set[str]]:
@@ -392,9 +456,9 @@ def rename_datastore_by_id(ns_id: int, new: str) -> bool:
 
 def delete_datastore_by_id(ns_id: int) -> bool:
     """Supprime un namespace par id (CASCADE sur `datastore_rows`) + ses grants
-    (`resource_grants` n'a pas de FK car `resource_id` est générique) + son
-    éventuel index de clé métier (#109 ch.3 — orphelin inoffensif sinon, mais
-    autant nettoyer)."""
+    (`resource_grants` n'a pas de FK car `resource_id` est générique). La clé métier
+    de ses lignes part avec elles : l'index unique `(ns_id, bkey)` est commun à tous les
+    tableaux (`db/cle_metier.py`), il n'y a plus d'index propre au tableau à retirer."""
     with _connect() as conn:
         with conn.transaction():
             conn.execute(
@@ -403,18 +467,6 @@ def delete_datastore_by_id(ns_id: int) -> bool:
             )
             cur = conn.execute("DELETE FROM user_datastores WHERE id = %s", (ns_id,))
             purger_favoris(conn, "table", [ns_id])   # ses favoris d'org, toutes portées
-    # Import LOCAL : l'index de clé métier vit avec les lignes, pas avec le tableau.
-    # Le faire en tête créerait un cycle (les lignes connaissent déjà le tableau).
-    from .datastore import KeyIndexStillEnforced, datastore_drop_key_index
-    try:
-        datastore_drop_key_index(ns_id)
-    except KeyIndexStillEnforced as e:
-        # oto#82 : le retrait est borné. Ici la suppression a DÉJÀ abouti, et l'index
-        # qui survit ne garde plus rien (le tableau n'existe plus, les ids ne se
-        # réutilisent pas) — c'est le cas « orphelin inoffensif » que dit le docstring
-        # ci-dessus. On le journalise au lieu de faire échouer une suppression faite,
-        # et l'attente exclusive sur la table commune ne retient plus personne.
-        logger.warning("ds_bkey ns=%s : index non retiré à la suppression — %s", ns_id, type_de(e))
     return cur.rowcount > 0
 
 
@@ -521,6 +573,7 @@ def grant_resource(
     resource_type: str, resource_id: str, principal_type: str, principal_id: str,
     permission: Optional[str] = None, granted_by: Optional[str] = None,
     role: Optional[str] = None, ttl_days: Optional[int] = None,
+    clear_expiry: bool = False,
 ) -> Optional[object]:
     """Accorde (ou met à jour) un RÔLE à un principal sur une ressource (ADR 0048).
     `role` ∈ {viewer, editor, manager} prime ; à défaut `permission` read/write est mappé
@@ -531,14 +584,19 @@ def grant_resource(
     L'échéance (otomata-tech/oto#39) : `ttl_days` (entier ≥ 1) la pose à `NOW() + N
     jours`. Omis, un partage VIVANT garde la sienne — un re-partage qui ne change qu'un
     rôle ne retire pas une échéance en silence — et un partage neuf ou ÉCHU n'en a pas :
-    re-partager ce qui a expiré le rouvre, sans le laisser mort-né. Rend l'échéance
-    ÉCRITE (None = sans échéance), pour que la réponse décrive la base.
+    re-partager ce qui a expiré le rouvre, sans le laisser mort-né. `clear_expiry`
+    retire celle d'un partage vivant, sur la même ligne (tout le reste du partage est
+    gardé) ; jamais avec `ttl_days`. Rend l'échéance ÉCRITE (None = sans échéance), pour
+    que la réponse décrive la base.
 
     L'IDENTITÉ du partage (`share_id`, `docs/apps.md` § Accès par l'app) : un partage
     VIVANT la garde (changer son rôle, Voir → Utiliser, ou son échéance ne le remplace
-    pas) ; un partage neuf ou repris ÉCHU en tire une neuve, et repart du rôle d'app par
-    défaut (`app_role` NULL), comme un partage neuf. Ce qui avait été ouvert sous
-    l'ancien (`app_table_access`) ne revit pas sous lui."""
+    pas) ; un partage neuf ou repris ÉCHU en tire une neuve : ce qui avait été ouvert
+    sous l'ancien (`app_table_access`) ne revit pas sous lui. Ce qui BORNE un partage
+    d'app — son rôle d'app (`app_role`) et son périmètre de lignes (`app_scope`) — reste
+    dans tous les cas, échu compris : seul un retrait l'efface."""
+    if ttl_days is not None and clear_expiry:
+        raise ValueError("ttl_days et clear_expiry s'excluent : poser une échéance, ou la retirer")
     if ttl_days is not None and (isinstance(ttl_days, bool) or int(ttl_days) < 1):
         raise ValueError(f"ttl_days doit être un entier ≥ 1 (reçu {ttl_days!r})")
     eff_role = _normalize_role(role, permission)
@@ -557,21 +615,20 @@ def grant_resource(
             "DO UPDATE SET permission = EXCLUDED.permission, role = EXCLUDED.role, "
             "granted_by = EXCLUDED.granted_by, "
             "expires_at = CASE WHEN %(ttl)s::int IS NOT NULL THEN EXCLUDED.expires_at "
-            f"                 WHEN {vivant} "
+            f"                 WHEN NOT %(clear)s::boolean AND {vivant} "
             "                 THEN resource_grants.expires_at END, "
             # À droite, `resource_grants` est la ligne d'AVANT : vivante, elle garde son
-            # identité (numérotée si elle n'en avait pas) et son rôle d'app ; échue, la
-            # pose est un partage neuf. Le PÉRIMÈTRE DE LIGNES (`app_scope`) reste, lui,
-            # dans les deux cas : il ne fait que restreindre, et le perdre élargirait ce
-            # que ce lecteur voit (`docs/apps.md` § Périmètre de lignes).
+            # identité (numérotée si elle n'en avait pas) ; échue, elle en tire une neuve.
+            # `app_role` et `app_scope` ne sont pas écrits ici, donc gardés dans les deux
+            # cas : les perdre changerait en silence ce que ce lecteur voit
+            # (`docs/apps.md` § Rôles d'une app, § Périmètre de lignes).
             f"share_id = CASE WHEN {vivant} "
             "                THEN COALESCE(resource_grants.share_id, EXCLUDED.share_id) "
-            "                ELSE EXCLUDED.share_id END, "
-            f"app_role = CASE WHEN {vivant} THEN resource_grants.app_role END "
+            "                ELSE EXCLUDED.share_id END "
             "RETURNING expires_at",
             {"rt": resource_type, "rid": resource_id, "pt": principal_type,
              "pid": principal_id, "perm": eff_perm, "role": eff_role, "by": granted_by,
-             "ttl": ttl},
+             "ttl": ttl, "clear": clear_expiry},
         ).fetchone()
     return row["expires_at"] if row else None
 
@@ -687,10 +744,11 @@ def list_resource_grants(resource_type: str, resource_id: str) -> list[dict]:
     """Bénéficiaires d'une ressource (principal + permission + email si user), pour
     l'UI de gestion du partage.
 
-    ⚠️ La SEULE lecture qui rend les partages ÉCHUS (otomata-tech/oto#39), marqués
-    `expired` : comme un jeton expiré, que son propriétaire doit pouvoir constater
-    expiré plutôt que le voir disparaître. Elle ne donne aucun accès — elle répond à
-    « à qui l'ai-je partagé, et jusqu'à quand ? »."""
+    ⚠️ Rend les partages ÉCHUS (otomata-tech/oto#39), marqués `expired` — seule avec
+    `db.apps.expired_app_grants` (`oto_apps op=roles`) à les lire : comme un jeton expiré,
+    que son propriétaire doit pouvoir constater expiré plutôt que le voir disparaître.
+    Elle ne donne aucun accès — elle répond à « à qui l'ai-je partagé, et jusqu'à
+    quand ? »."""
     with _connect() as conn:
         rows = conn.execute(
             "SELECT g.principal_type, g.principal_id, g.permission, g.role, g.granted_at, "

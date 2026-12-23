@@ -357,11 +357,11 @@ partout).
 Relevés pendant l'inventaire de découpe ; le premier a été traité par le lot 0 de
 l'ADR 0065 (2026-08-28), le second reste ouvert.
 
-1. **`migrate_business_key_indexes()` ne tournait jamais** — *traité, oto-backend#421*.
-   Le lot 0 a retiré l'appel mort et en a fait `oto-mcp maintenance
-   key-index-rebuild`, **hors du timer** : la fonction est maintenant appelable, mais
-   la faire tourner pour la première fois reste une décision (elle reconstruit tous
-   les index de clé métier de la production). Le constat d'origine : Elle est appelée à la
+1. **`migrate_business_key_indexes()` ne tournait jamais** — *traité, oto-backend#421*,
+   puis *retiré le 19/12/2026* avec tous les index `ds_bkey_<ns>` : la clé métier est
+   matérialisée (`datastore_rows.bkey`, `db/cle_metier.py`) sous un seul index posé par
+   révision. Le lot 0 avait retiré l'appel mort et en avait fait `oto-mcp maintenance
+   key-index-rebuild`, hors du timer. Le constat d'origine : Elle est appelée à la
    dernière ligne d'`init_db`, *après* la boucle de retry — dont le corps `return`
    en cas de succès et `raise` à la dernière tentative. Aucun chemin n'atteint donc
    l'appel, et `attempts` ne peut pas valoir 0 (`max(1, …)`). **Vérifié
@@ -478,6 +478,14 @@ production, pas par un déploiement. **Une base NEUVE, elle, reçoit sa version 
 démarrage** (§5.2).
 
 ### 5.1 Chaque révision suivante s'applique À LA MAIN, pas au déploiement (17/09/2026)
+
+> **Rôle applicatif déclaré** (`OTO_MCP_APP_ROLE`, `docs/role-applicatif.md`) : le
+> démarrage ne joue plus le schéma, la livraison le joue (`oto-mcp base preparer`) sous le
+> propriétaire, et `migrer` lit `OTO_MCP_MIGRATION_DATABASE_URL` : la ligne `systemd-run`
+> du §5 prend alors en plus `-p EnvironmentFile=/etc/oto-mcp/migration.env`, et chaque
+> `migrer upgrade|downgrade|stamp` rejoue la table des droits juste après (sortie en
+> erreur si ce rejeu échoue ; la sonde `maintenance role-applicatif` fait foi). Sans la
+> variable, rien de ce qui suit ne change.
 
 **Rien n'appelle `alembic upgrade` automatiquement sur NOTRE box** : ni le pipeline de
 déploiement (`.github/`), ni le démarrage du serveur (`server.main`/`db._init`). C'est voulu

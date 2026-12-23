@@ -90,7 +90,9 @@ ECRITURES = {
     "me.app": {"create", "update", "patch", "archive", "unarchive", "restore", "file",
                "unfile", "put_file", "publish", "delete_draft", "set_drafts", "act_as",
                # les rôles, le périmètre et l'accès par l'app de ses partages
-               "set_role", "set_scope", "grant_through_app", "revoke_through_app"},
+               "set_role", "set_scope", "grant_through_app", "revoke_through_app",
+               # les fichiers d'une app en plusieurs fichiers
+               "split", "join", "put_source", "delete_source", "move_source"},
     "me.doc": {"create", "bulk_create", "update", "patch", "delete", "move", "revert",
                "set_public", "archive", "unarchive", "verify", "set_owner"},
     "me.function": {"create", "propose", "run", "test", "publish", "refuse"},
@@ -107,7 +109,7 @@ ECRITURES = {
     "resources.govern": {"share", "unshare", "transfer"},
     "resources.govern.v2": {"share", "unshare", "transfer"},
     "runner.fleets": {"create", "update", "launch", "stop", "take", "beat", "ack_stop"},
-    "runner.jobs": {"enqueue", "claim", "bind_run", "extend", "complete", "reserve",
+    "runner.jobs": {"enqueue", "claim", "bind_run", "extend", "complete", "defer", "reserve",
                     "meter", "forfait"},
     "runner.triggers": {"create", "update", "delete", "clear_queue", "rotate_secret",
                         "take_over", "give", "rotate_address", "share", "unshare",

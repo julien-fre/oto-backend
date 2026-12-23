@@ -54,7 +54,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 import requests
 
-from .. import credentials_store
+from .. import credentials_store, egress, egress_transport
 from ..connectors import flow as connector_flow
 from . import flow as oauth_flow
 
@@ -275,10 +275,13 @@ connector_flow.declare(
 
 # --- the token endpoint ------------------------------------------------------
 
-def _post(data: dict, secret_key: str) -> requests.Response:
+def _post(data: dict, secret_key: str, *, titulaire: tuple) -> requests.Response:
     """Form-encoded body, the instance's secret key as HTTP Basic user (Stripe's own
-    scheme) — never in a URL or a log line."""
-    return requests.post(TOKEN_URL, data=data, auth=(secret_key, ""), timeout=_TIMEOUT)
+    scheme) — never in a URL or a log line. Goes out through the egress guard, on
+    behalf of `titulaire`, the holder of the vault row."""
+    with egress_transport.session(connector=CONNECTOR, field="token_url",
+                                  titulaire=titulaire) as s:
+        return s.post(TOKEN_URL, data=data, auth=(secret_key, ""), timeout=_TIMEOUT)
 
 
 def _error_of(body: dict, status: int) -> str:
@@ -298,7 +301,7 @@ def _body(r: requests.Response) -> dict:
     return body if isinstance(body, dict) else {}
 
 
-def exchange_code(code: str, mode: Optional[str] = None) -> dict:
+def exchange_code(code: str, mode: Optional[str] = None, *, titulaire: tuple) -> dict:
     """The code (5 min, single use) → `{access_token, refresh_token, stripe_user_id,
     livemode, scope}`. A refusal by Stripe stays `OAuthExchangeRefused`: the callback
     tells it apart from a fault of ours. `mode` (the state's): the instance's key must
@@ -308,7 +311,8 @@ def exchange_code(code: str, mode: Optional[str] = None) -> dict:
         raise StripeOAuthError(
             f"The instance's Stripe key changed mode during the connection (started in "
             f"{mode} mode): nothing was saved, restart the connection.")
-    r = _post({"grant_type": "authorization_code", "code": code}, secret_key)
+    r = _post({"grant_type": "authorization_code", "code": code}, secret_key,
+              titulaire=titulaire)
     body = _body(r)
     if r.status_code >= 400 or "error" in body or not body.get("access_token"):
         desc = body.get("error_description")
@@ -319,12 +323,13 @@ def exchange_code(code: str, mode: Optional[str] = None) -> dict:
     return body
 
 
-def refresh(refresh_token: str) -> dict:
+def refresh(refresh_token: str, *, titulaire: tuple) -> dict:
     """`refresh_token` → a new `{access_token, refresh_token, …}`; the old refresh
     token is dead from now on. A dead grant raises `StripeReauthRequired`; a refusal of
     OUR key raises `StripeOAuthError` and marks nothing (`grant_is_dead`)."""
     _, secret_key = app()
-    r = _post({"grant_type": "refresh_token", "refresh_token": refresh_token}, secret_key)
+    r = _post({"grant_type": "refresh_token", "refresh_token": refresh_token}, secret_key,
+              titulaire=titulaire)
     body = _body(r)
     if r.status_code < 400 and body.get("access_token") and body.get("refresh_token"):
         return body
@@ -462,7 +467,7 @@ def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
         if (hit := _cached(row, refresh_token)):
             return hit  # renewed while we waited for the lock
         try:
-            grant = refresh(refresh_token)
+            grant = refresh(refresh_token, titulaire=egress.titulaire_de(row[0], row[1]))
         except StripeReauthRequired as e:
             dead = e
         else:
@@ -515,7 +520,10 @@ def _finish_return(d: dict, code: str) -> dict:
         oauth_flow.not_allowed("You no longer have the right to connect Stripe at this "
                                "level.")
     mode = d.get("mode") or "live"
-    result = persist(sub, org_id, scope, group_id, exchange_code(code, mode), mode)
+    titulaire = egress.titulaire_de(
+        *credentials_store.entity_for_scope(scope, org_id, sub, group_id))
+    tokens = exchange_code(code, mode, titulaire=titulaire)
+    result = persist(sub, org_id, scope, group_id, tokens, mode)
     logger.info("stripe: account connected (scope=%s, org=%s)", scope, org_id)
     return {"account": None, "scope": result["scope"]}
 

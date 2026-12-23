@@ -25,7 +25,6 @@ from __future__ import annotations
 import contextvars
 import functools
 import logging
-import re
 from typing import Awaitable, Callable, Optional
 
 from fastmcp.server.auth.providers.jwt import JWTVerifier
@@ -33,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
-from .. import config, db, deprecations
+from .. import config, db
 from ..auth import platform_worker, service_identity, token_scopes
 from ..datastore.errors import (CODE_TABLEAU_PAR_NOM, est_un_nom_de_tableau,
                                refus_tableau_par_nom)
@@ -41,10 +40,6 @@ from .. import verrou_org
 from ..tenant_migration import alias_drain_armed
 from .. import garde_identite
 from .. import garde_admin
-
-#: Le tableau d'une route `/api/datastores/{tableau}/…` : là où le tampon de
-#: compatibilité (`deprecations`) remet le numéro à la place d'un nom traduit.
-_PREFIXE_TABLEAU = re.compile(r"^(/api/datastores/)[^/]+")
 
 # Signature de `_authenticate`, telle que la consomment les modules de routes.
 AuthFn = Callable[..., Awaitable["tuple[str | None, JSONResponse | None]"]]
@@ -151,7 +146,8 @@ CLE_ALIAS_DEPRECIE = "oto_alias_deprecie"
 
 def _publier_principal(request: Request, sub: str, *,
                        token_id: int | None = None,
-                       token_kind: str | None = None) -> None:
+                       token_kind: str | None = None,
+                       client_id: str | None = None) -> None:
     """Dépose dans le scope QUI a été authentifié, pour le journal.
 
     `sub` = le porteur RÉEL du bearer — celui qui s'est authentifié, jamais la
@@ -166,10 +162,16 @@ def _publier_principal(request: Request, sub: str, *,
 
     ⚠️ Le jeton lui-même n'entre JAMAIS ici : on nomme son identifiant, pas sa
     valeur.
+
+    `client_id` : l'application OAuth CLIENTE d'une session interactive (`azp`, à défaut
+    `client_id`, des claims VÉRIFIÉES du JWT) — None pour tout autre porteur. Une route
+    qui n'ouvre son geste qu'à une application nommée le lit ici
+    (`capabilities/desktop_handoff`).
     """
-    request.scope[CLE_PRINCIPAL] = {
-        "sub": sub, "token_id": token_id, "token_kind": token_kind,
-    }
+    principal = {"sub": sub, "token_id": token_id, "token_kind": token_kind}
+    if client_id:  # session interactive seulement : les autres formes ne changent pas
+        principal["client_id"] = client_id
+    request.scope[CLE_PRINCIPAL] = principal
 
 
 # Clé du porteur DÉJÀ authentifié pour cette requête, déposée dans le `scope` ASGI.
@@ -189,11 +191,11 @@ CLE_PORTEUR = "oto_porteur_authentifie"
 
 def _memoriser_porteur(request: Request, cle: tuple, sub: str, *, scopes=None,
                        token_id=None, token_kind=None, verrou=None,
-                       email_verified=None, porteur=None) -> None:
+                       email_verified=None, porteur=None, client_id=None) -> None:
     request.scope[CLE_PORTEUR] = {"cle": cle, "sub": sub, "scopes": scopes,
                                   "token_id": token_id, "token_kind": token_kind,
                                   "verrou": verrou, "email_verified": email_verified,
-                                  "porteur": porteur}
+                                  "porteur": porteur, "client_id": client_id}
 
 
 _log = logging.getLogger(__name__)
@@ -243,6 +245,12 @@ ROUTES_DE_LA_DELEGATION: dict[tuple[str, str], str] = {
         "le fil du run : le worker le relit à la reprise et y appose chaque tour "
         "(`Backend.thread_read` / `thread_append`, `worker.py`) avec le jeton délégué — "
         "le fil vit dans l'org du déclarant, que le secret du worker n'atteint pas."),
+    ("POST", "/api/me/recipes"): (
+        "un AGENT-RECETTE (`capabilities/_declencheur_recette`) : le worker `recette` "
+        "joue `op=run` de la recette épinglée du travail, au nom de son demandeur. La "
+        "capacité n'y sert QUE ce run-là — la recette, la version, les params et le "
+        "tableau de la charge du travail (`recipes._exiger_la_recette_du_travail`), "
+        "tout autre corps est refusé."),
 }
 
 
@@ -290,7 +298,8 @@ async def _authenticate(
                 "A hosted agent's token cannot view as another account.")
         # Le journal a la même publication que le premier appel : reposée, pas supposée.
         _publier_principal(request, deja["sub"], token_id=deja["token_id"],
-                           token_kind=deja["token_kind"])
+                           token_kind=deja["token_kind"],
+                           client_id=deja.get("client_id"))
         return servi, None
 
     auth = request.headers.get("authorization", "")
@@ -370,24 +379,12 @@ async def _authenticate(
         # Un NOM de tableau dans le chemin est refusé (08/11/2026) — avec le même code
         # et la même phrase que la route elle-même, plutôt qu'un « hors portée » qui
         # enverrait chercher dans le jeton. Rien n'est résolu sous ce nom.
-        #
-        # Tampon de compatibilité allumé sur l'instance (`deprecations`) : le nom est
-        # traduit pour le porteur, et la portée juge le NUMÉRO qu'il désigne — la même
-        # traduction que la route elle-même (`capabilities/_rest_adapter`).
-        adresse = token_scopes.tableau_du_chemin(request.method, request.url.path)
         chemin = request.url.path
+        adresse = token_scopes.tableau_du_chemin(request.method, chemin)
         if scopes and est_un_nom_de_tableau(adresse):
-            if not deprecations.compat_tableau_par_nom_allume():
-                token_scopes.set_current(None)
-                return None, _json_error(request, 400, CODE_TABLEAU_PAR_NOM,
-                                         refus_tableau_par_nom(adresse))
-            ns_id = await run_in_threadpool(deprecations.traduire_tableau, adresse,
-                                            row["sub"])
-            if ns_id is None:
-                token_scopes.set_current(None)
-                return None, _json_error(request, 404, "datastore_not_found",
-                                         f"datastore `{adresse}` unknown")
-            chemin = _PREFIXE_TABLEAU.sub(rf"\g<1>{ns_id}", chemin, count=1)
+            token_scopes.set_current(None)
+            return None, _json_error(request, 400, CODE_TABLEAU_PAR_NOM,
+                                     refus_tableau_par_nom(adresse))
         if not token_scopes.authorize(scopes, request.method, chemin):
             granted = []
             if token_scopes.namespaces(scopes):
@@ -552,12 +549,17 @@ async def _authenticate(
     porteur = garde_admin.Porteur(garde_admin.SESSION, sub,
                                   sub_logto=access_token.claims.get("sub"))
     garde_admin.poser(porteur)
-    _memoriser_porteur(request, cle, sub, email_verified=email_verifie, porteur=porteur)
+    # L'application CLIENTE de la session, lue sur les claims VÉRIFIÉES seulement (jamais
+    # un attribut posé par le vérificateur) : `azp`, à défaut `client_id`.
+    client_id = (access_token.claims.get("azp") or access_token.claims.get("client_id")
+                 or None)
+    _memoriser_porteur(request, cle, sub, email_verified=email_verifie, porteur=porteur,
+                       client_id=client_id)
     servi = _maybe_view_as(sub, apply_view_as)
     # Session interactive : pas de jeton nommé, le porteur suffit. Publié quand
     # même — sinon le journal continuerait de le RE-DÉDUIRE de l'en-tête, et une
     # seule des deux formes de bearer serait attribuée.
-    _publier_principal(request, sub)
+    _publier_principal(request, sub, client_id=client_id)
     return servi, None
 
 

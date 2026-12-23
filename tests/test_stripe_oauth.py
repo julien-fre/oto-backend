@@ -89,8 +89,11 @@ def env(monkeypatch):
     monkeypatch.setenv("OTO_MCP_OAUTH_STATE_SECRET", "secret-de-signature-de-test")
     appels: list[tuple[dict, str]] = []
     reponses: list = []
+    titulaires: list[tuple] = []
+    vrai_post = st._post
 
-    def faux_post(data, secret_key):
+    def faux_post(data, secret_key, *, titulaire):
+        titulaires.append(titulaire)
         appels.append((dict(data), secret_key))
         assert reponses, "no fake answer left"
         return reponses.pop(0)
@@ -107,7 +110,7 @@ def env(monkeypatch):
     monkeypatch.setattr(st, "_verrou_ligne", faux_verrou)
     st._TOKENS.clear()
     yield types.SimpleNamespace(st=st, coffre=coffre, appels=appels, reponses=reponses,
-                                conn=conn)
+                                conn=conn, titulaires=titulaires, vrai_post=vrai_post)
     st._TOKENS.clear()
 
 
@@ -344,7 +347,7 @@ def test_un_grant_refuse_apres_une_reconnexion_n_est_pas_marque(env, monkeypatch
     _connecter(env)
     reponses = [_Reponse(400, {"error": "invalid_grant"}), _grant(at="at-9", rt="rt-10")]
 
-    def post(data, secret_key):
+    def post(data, secret_key, *, titulaire):
         env.appels.append((dict(data), secret_key))
         if data["refresh_token"] == "rt-1":
             _connecter(env, "rt-9")
@@ -362,6 +365,44 @@ def test_une_cle_collee_pendant_le_renouvellement_refuse_l_appel(env):
     with pytest.raises(env.st.StripeOAuthError, match="changed during the call"):
         env.st.access_token_for(_rc())
     assert not env.appels
+
+
+def test_l_echange_et_le_renouvellement_sortent_au_nom_de_la_ligne(env):
+    from oto_mcp import egress
+
+    env.reponses.append(_grant())
+    env.st._finish_return({"sub": SUB, "org": ORG, "scope": "member", "mode": "live"}, "ac_1")
+    env.st._TOKENS.clear()
+    env.reponses.append(_grant(at="at-2", rt="rt-2"))
+    assert env.st.access_token_for(_rc()) == "at-2"
+    assert env.titulaires == [egress.titulaire_de("member", MEMBRE)] * 2
+
+
+def test_la_requete_de_jeton_passe_par_la_garde_d_egress(env, monkeypatch):
+    from oto_mcp import egress_transport
+
+    vus = {}
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, url, **kw):
+            vus.update(kw, url=url)
+            return _grant()
+
+    def session(**kw):
+        vus["garde"] = kw
+        return _Session()
+
+    monkeypatch.setattr(egress_transport, "session", session)
+    env.vrai_post({"code": "ac_1"}, "sk_live_x", titulaire=("member", MEMBRE))
+    assert vus["garde"] == {"connector": "stripe", "field": "token_url",
+                            "titulaire": ("member", MEMBRE)}
+    assert vus["url"] == env.st.TOKEN_URL and vus["auth"] == ("sk_live_x", "")
 
 
 # ── The tools ───────────────────────────────────────────────────────────────

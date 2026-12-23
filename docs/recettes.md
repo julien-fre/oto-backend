@@ -132,8 +132,16 @@ en Python. Une recette-code se range comme les autres (mêmes tables, même cycl
   429 `sandbox_busy` avec `Retry-After`, rien n'est lancé ni appelé.
 - **Pas de reprise** (`resume_not_supported`) : une relance repart du début, et ses
   écritures par clé ne doublent rien.
-- **Le reçu** est ce que rend le code, borné à `code.MAX_RECU` caractères : des
-  comptes, pas des données (`receipt_too_large`). L'épreuve rend en plus le `journal`.
+- **Le reçu** est ce que rend le code, borné à `code.MAX_RECU` caractères (« é » en
+  compte un) : des comptes, pas des données. Trop long :
+  - en **épreuve** (`test`, `publish`), il est refusé (`receipt_too_large`) : l'auteur
+    l'apprend avant de publier ;
+  - en **exécution**, les écritures sont faites : `ok` reste vrai, `result` revient
+    raccourci (listes et longues chaînes coupées, comptes intacts ; à défaut les seules
+    valeurs simples du premier niveau, ou rien) et `receipt_truncated` dit ce qui manque,
+    par chemin (`omitted_items`, `omitted_characters`). Rien à relancer (`code.raccourcir`).
+
+  L'épreuve rend en plus le `journal`.
 - **Écrire chez un tiers** : par TOUT outil de connecteur (règle générale, 28/10/2026 ;
   le lot 3 tenait une liste fermée de CRM). Chaque appel d'un outil qui n'est pas
   déclaré `LECTURE` est classé par le verbe de son op — ou de son nom, sans op
@@ -364,6 +372,11 @@ Déclarée **lourde** (`api/routes_lourdes.py`) : un `run` appelle un outil page
 et **tient la requête HTTP jusqu'à son reçu**, plusieurs secondes à plusieurs minutes ;
 quatre en cours à la fois par processus laissent le pool aux autres routes. Provisoire
 comme la capacité (`x-oto-provisoire`).
+
+**Sous un jeton de délégation** (un agent-recette joué par le worker `recette`), la
+route sert UNIQUEMENT `op=run` de la recette épinglée du travail — slug, version, params
+et tableau de sa charge ; tout autre corps est refusé (`delegation_recipe_mismatch`). Le
+run se lie par l'en-tête `X-Oto-Run` (`docs/runner-et-automatisations.md` §Agent-recette).
 
 ## Les recettes de la plateforme — `scope="platform"`
 
