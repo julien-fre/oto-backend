@@ -772,7 +772,7 @@ def _avertir(manifest: Optional[dict], html: Optional[str],
     manifeste laissé n'est pas au standard de sécurité.
     Appelé AVANT l'écriture : un défaut du lecteur de HTML refuse sans rien écrire,
     plutôt qu'un 500 après une création commitée qu'un agent rejouerait en doublon."""
-    from . import apps_garde_fous, apps_sections
+    from . import apps_garde_fous, apps_js, apps_sections
     m = manifest or {}
     expose = expose if expose is not None else exposition(row)
     vs = exiger_le_standard(m, expose, geste, portees(row))
@@ -789,7 +789,7 @@ def _avertir(manifest: Optional[dict], html: Optional[str],
                               "data-oto-section=\"*\" when every role may read it (or set "
                               "`strict_sections: false`). " + " ".join(nc))
     # Le standard et les garde-fous EN TÊTE : la borne ne coupe que ceux du HTML.
-    w = (apps_garde_fous.apercu(vs, expose, standard_exige())
+    w = (apps_garde_fous.apercu(vs, expose, standard_exige()) + apps_js.avertissements(html)
          + apps_garde_fous.a_surveiller(m)
          + avertissements(m, html) + apps_sections.avertissements(m, html)
          + apps_sections.noms_dans_le_commun(m, html))[:MAX_WARNINGS]
@@ -1963,7 +1963,8 @@ def description_app(liens: bool, standard: bool) -> str:
             "oto.rows / oto.aggregate calls that sort, filter, group or measure on a "
             "field the manifest doesn't declare (`_created_at` / `_updated_at` are "
             "always sortable and filterable) — the open app would refuse them, so fix "
-            "them first.\n"
+            "them first. They also name each inline <script> with a JavaScript syntax "
+            "error, by line: the browser would run none of it.\n"
             + _standard_decrit(standard) + " Every declared "
             "table and agent must be within YOUR reach and in the app's organization: "
             "otherwise 400 invalid_manifest, each problem listed. An editor who can't "
