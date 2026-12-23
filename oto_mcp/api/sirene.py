@@ -85,7 +85,7 @@ def make_routes(
         if err:
             return err
         siren = _qp(request, "siren")
-        if not siren or not siren.isdigit() or len(siren) != 9:
+        if not siren or not (siren.isascii() and siren.isdigit()) or len(siren) != 9:
             return json_error(request, 400, "invalid_siren")
         try:
             siege = await _fod(sirene_duckdb.lookup_siege, siren, timeout=_FOD_TIMEOUT_FICHE_S)
@@ -98,7 +98,7 @@ def make_routes(
         if err:
             return err
         siren = _qp(request, "siren")
-        if not siren or not siren.isdigit() or len(siren) != 9:
+        if not siren or not (siren.isascii() and siren.isdigit()) or len(siren) != 9:
             return json_error(request, 400, "invalid_siren")
         active_only = _qp_bool(request, "active_only", True)
         try:
@@ -113,7 +113,7 @@ def make_routes(
         if err:
             return err
         s = _qp(request, "siret")
-        if not s or not s.isdigit() or len(s) != 14:
+        if not s or not (s.isascii() and s.isdigit()) or len(s) != 14:
             return json_error(request, 400, "invalid_siret")
         try:
             etab = await _fod(sirene_duckdb.lookup_siret, s, timeout=_FOD_TIMEOUT_FICHE_S)
