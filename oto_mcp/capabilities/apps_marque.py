@@ -3,12 +3,12 @@
 La marque d'une org pour ses apps vit dans son guide `brand` (portée org, à la demande) :
 des lignes `accent: #rrggbb`, `hero:`, `font:`, et un logo en bloc ```svg. L'écran qui
 ouvre l'app l'en habille ; une page qui ne porte ni la couleur de la marque ni ses
-variables, il ne peut pas l'habiller, et il le signale — à l'ouverture, quand l'agent qui
-a écrit l'app est parti. Le même jugement se rend donc à l'écriture (`apps._avertir`).
+variables, il ne peut pas l'habiller. L'écran n'en dit rien à personne : seul l'agent qui
+écrit l'app l'apprend, ici, à l'écriture (`apps._avertir`).
 
-**Le MÊME test que l'écran, pas un autre** (`_marque`, `hors_marque`) : un écart ferait
-avertir d'une app que l'écran trouve bonne, ou taire celle qu'il signale. Sur le HTML
-ENTIER, styles compris (`apps_html` ne lit, lui, que les scripts).
+**Les règles de lecture du guide sont celles de l'écran** (`_marque`) : un écart ferait
+avertir d'une page qu'il sait habiller. Sur le HTML ENTIER, styles compris (`apps_html` ne
+lit, lui, que les scripts).
 
 **Un avertissement, jamais un refus** : une app d'avant s'écrit toujours. Un guide
 illisible ne dit rien et n'empêche aucune écriture.
@@ -38,8 +38,9 @@ _FORMES = frozenset({"path", "rect", "circle", "ellipse", "polygon", "polyline",
 
 _MESSAGE = (
     "This page is off brand: the app's organization has a brand, and the HTML carries neither "
-    "its main colour nor its variables, so whoever can edit the app sees it flagged when it "
-    "opens. Read that organization's guide `brand` (oto_guide op=read slug=brand scope=org), "
+    "its main colour nor its variables, so it won't look like the organization's other apps. "
+    "Unless a different look was asked for, read that organization's guide `brand` "
+    "(oto_guide op=read slug=brand scope=org), "
     "paste its style block after the page's own styles and draw from its variables "
     "(var(--brand-color), var(--brand-2), var(--brand-deep), var(--brand-font), "
     "var(--brand-mono)), with the logo, if the guide has one, inside "

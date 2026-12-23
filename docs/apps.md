@@ -397,8 +397,8 @@ qui contient le champ du périmètre, ou aucune.
   — sur les mêmes gestes, `publish` compris. Quand l'org de l'APP a un guide `brand`
   (portée org) qui pose une marque (`accent`, `hero`, `font` ou un logo), un HTML sans la
   couleur `accent` ni `var(--brand-` rend un avertissement, avant ceux que la borne
-  `MAX_WARNINGS` peut couper. C'est le test que l'écran refait à l'ouverture : les deux
-  changent ensemble. Jamais un refus ; un guide illisible ne dit rien.
+  `MAX_WARNINGS` peut couper. Il ne va qu'à qui écrit : l'écran qui ouvre l'app n'en dit
+  rien. Jamais un refus ; un guide illisible ne dit rien.
 - **Le standard de sécurité REFUSE l'app exposée qui ne le respecte pas, sur une
   instance qui l'exige** (sinon il avertit) — § App security standard, juste en dessous.
 - **`op=patch` édite le HTML sans le réémettre** (`capabilities/remplacements.py`,
