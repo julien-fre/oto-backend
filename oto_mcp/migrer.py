@@ -8,7 +8,10 @@ change, c'est d'où vient la configuration — du paquet, jamais du répertoire 
 - le registre des révisions là où le démarrage le lit (`db._version_alembic._REGISTRE`) :
   la version qu'estampille le démarrage et celle qu'applique `migrer` sortent du même
   dossier ;
-- la connexion par `DATABASE_URL`, lue par `db/migrations/env.py` comme le pool.
+- la connexion par `DATABASE_URL`, lue par `db/migrations/env.py` comme le pool — sauf
+  rôle applicatif déclaré (`OTO_MCP_APP_ROLE`) : l'URL du propriétaire,
+  `OTO_MCP_MIGRATION_DATABASE_URL`, la remplace pour ce processus
+  (`role_applicatif.prendre_l_url_des_migrations`, docs/role-applicatif.md).
 
 Une base plus ancienne que la référence du registre (squash, docs/migrations-versionnees.md
 §5.4) est refusée par `env.py` avant toute commande : `migrer` sort en la nommant, avec le
@@ -30,6 +33,11 @@ ALEMBIC_INI = _REGISTRE.parents[2] / "alembic.ini"
 
 
 def main(argv: list[str]) -> int:
+    from . import role_applicatif
+    try:
+        role_applicatif.prendre_l_url_des_migrations()
+    except role_applicatif.RegimeIncoherent as refus:
+        raise SystemExit(f"oto-mcp migrer : {refus}") from refus
     if not ALEMBIC_INI.is_file():
         raise SystemExit(f"oto-mcp migrer : {ALEMBIC_INI} introuvable — `migrer` exige "
                          "l'arbre du dépôt installé en éditable (pip install -e .)")
@@ -45,4 +53,22 @@ def main(argv: list[str]) -> int:
         ligne.run_cmd(config, options)
     except BaseAnterieureALaReference as refus:
         raise SystemExit(f"oto-mcp migrer : {refus}") from refus
+    if _ecrit_la_base(options):
+        # Rôle applicatif déclaré : une migration lancée à la main est suivie du rejeu de
+        # la table des droits, comme la livraison (docs/role-applicatif.md). Échec ⇒ la
+        # migration reste faite, les droits non rejoués : sortie non nulle, et la sonde
+        # (`maintenance role-applicatif`) le voit.
+        try:
+            role_applicatif.rejouer_les_droits()
+        except role_applicatif.RegimeIncoherent as refus:
+            raise SystemExit(f"oto-mcp migrer : migration faite, droits NON rejoués — "
+                             f"{refus}") from refus
     return 0
+
+
+def _ecrit_la_base(options) -> bool:
+    """`upgrade`, `downgrade`, `stamp` en ligne : ce qui change la base. `--sql` (à blanc)
+    et les lectures (`current`, `history`, `heads`…) n'écrivent rien."""
+    fn = options.cmd[0]
+    return (getattr(fn, "__name__", "") in ("upgrade", "downgrade", "stamp")
+            and not getattr(options, "sql", False))

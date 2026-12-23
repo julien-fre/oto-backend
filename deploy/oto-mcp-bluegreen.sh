@@ -69,9 +69,10 @@
 # Garde FACULTATIVE, une fonction et non une variable : `bg_garde_avant_demarrage <arbre>`.
 # Si le wrapper la définit, `bg_run` l'appelle après l'installation du tag dans la couleur
 # inactive et AVANT son démarrage ; un code non nul arrête tout — la couleur n'a pas
-# démarré, rien n'a basculé. Nos wrappers n'en définissent pas (leurs gestes sont figés par
-# tests/deploy/gestes_bleu_vert/) ; deploy/cible/deployer.sh y amène la base du rôle à la
-# tête des migrations du tag, ou refuse (oto-backend#1163, #1195).
+# démarré, rien n'a basculé. deploy/oto-backend.sh y joue le schéma du tag sous le
+# propriétaire quand le rôle applicatif est déclaré, et ne fait rien sinon (gestes figés par
+# tests/deploy/gestes_bleu_vert/, docs/role-applicatif.md) ; deploy/cible/deployer.sh y
+# amène la base du rôle à la tête des migrations du tag, ou refuse (oto-backend#1163, #1195).
 # Son pendant pour `--rollback` : `bg_garde_avant_retour <arbre>`, appelée AVANT de
 # redémarrer la couleur précédente ; même contrat (deploy/cible/deployer.sh y vérifie que
 # la base est à la tête que connaît ce code, #1195).
@@ -515,8 +516,7 @@ bg_commit_active() {
 bg_abort() {
   local color=$1 msg=$2 a_servi=${3:-}
   bg_log "ÉCHEC: ${msg}"
-  bg_log "--- journal de la couleur ${color} ---"
-  journalctl -u "${BG_UNIT}@${color}" -n 50 --no-pager
+  bg_log "journal de la couleur ${color}, en root sur la machine : journalctl -u ${BG_UNIT}@${color} -n 50 --no-pager"
   if [ -n "$a_servi" ]; then
     bg_schedule_drain "$color"
     bg_log "couleur ${color} en vidange (elle a servi) — ${BG_ENV} reste servie par $(bg_active), rien n'a basculé"
@@ -629,5 +629,5 @@ bg_run() {
   bg_schedule_drain "$old"
 
   bg_log "=== ${BG_ENV} OK : ${old} -> ${new} en $((SECONDS - t_start))s (démarrage ${BG_BOOT_SECONDS:-?}s) — déploiement TERMINÉ, la vidange continue en fond ==="
-  journalctl -u "${BG_UNIT}@${new}" -n 10 --no-pager
+  bg_log "journal de la couleur ${new} : journalctl -u ${BG_UNIT}@${new}"
 }

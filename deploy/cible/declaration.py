@@ -135,7 +135,8 @@ def _role(ecarts: list[str], nom: str, r) -> None:
     if not isinstance(optionnels, list) or not all(isinstance(n, str) for n in optionnels):
         ecarts.append(f"{ou}.secrets_optionnels : liste de noms attendue")
     else:
-        requis = set(env_secrets.secrets_requis())
+        env_du_role = r.get("env") if isinstance(r.get("env"), dict) else {}
+        requis = set(env_secrets.secrets_requis(env_du_role))
         for n in optionnels:
             if (not env_secrets.est_secret(n) or n in env_secrets.HORS_SERVEUR
                     or n in requis or n in env_secrets.REQUIS_SI):
@@ -143,12 +144,19 @@ def _role(ecarts: list[str], nom: str, r) -> None:
                               "facultatif de l'inventaire")
         if len(set(optionnels)) != len(optionnels):
             ecarts.append(f"{ou}.secrets_optionnels : doublon")
+        mode = env_secrets.refus_du_mode_coffre(env_du_role, optionnels)
+        if mode:
+            ecarts.append(f"{ou} : {mode}")
     env = r.get("env", {})
     if not isinstance(env, dict):
         ecarts.append(f"{ou}.env : un objet est attendu")
         return
     for n, v in sorted(env.items()):
-        if env_secrets.est_secret(n):
+        if n in env_secrets.DU_FICHIER_DES_MIGRATIONS:
+            ecarts.append(f"{ou}.env.{n} : l'URL du propriétaire va dans migration.env, lu "
+                          "par la seule étape des migrations — jamais dans le .env du service "
+                          "(docs/role-applicatif.md)")
+        elif env_secrets.est_secret(n):
             ecarts.append(f"{ou}.env.{n} : c'est un secret — il va dans le Secret Manager "
                           "de la cible, jamais dans le .env")
         elif n in PORTEES_PAR_L_UNITE:
@@ -243,6 +251,15 @@ def variables(doc: dict, role: str) -> dict[str, str]:
         "BG_DRAIN": f"/usr/local/lib/{i}/oto-mcp-drain.sh",
         "BG_DRAIN_UNIT": f"{unite}-vidange",
         "BG_LANCEUR": "versionne",
+        # Le runner du rôle (#2269) : son arbre, son unité, le fichier d'environnement
+        # qui porte son secret de machine (écrit par `oto-mcp runner secret`, jamais par
+        # la déclaration), et l'adresse PUBLIQUE du rôle qu'il sert — jamais le défaut
+        # du runner, qui viserait une autre instance.
+        "RUNNER_ARBRE": f"/opt/{i}/{role}-runner",
+        "RUNNER_UNITE": f"{unite}-runner",
+        "RUNNER_SECRET": f"{etc}/runner.env",
+        "RUNNER_EMPREINTE": f"{etc}/runner.empreinte",
+        "RUNNER_BASE": f"https://{r['hote_public']}",
     }
 
 

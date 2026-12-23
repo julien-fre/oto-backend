@@ -173,10 +173,12 @@ def test_group_scope_is_the_ACTIVE_team_and_only_one_of_his(monkeypatch):
 
 # Les connecteurs à `platform_key_open` — fait de PRODUIT, inchangé par la vague 2 :
 # basculer un connecteur sur la chaîne n'éteint pas son free-tier (celle décision-là
-# se prend connecteur par connecteur, mesure de rayon en main — fullenrich seul l'a eue).
-FREE_TIER_OTHERS = ("serper", "hunter", "reddit", "sirene", "kaspr",
-                    "unipile", "apollo", "serpapi", "searchapi",
+# se prend connecteur par connecteur — fullenrich le 12/08, hunter et serpapi le
+# 21/12/2026 : chaque client apporte sa clé).
+FREE_TIER_OTHERS = ("serper", "reddit", "sirene", "kaspr",
+                    "unipile", "apollo", "searchapi",
                     "tavily")  # 26/08 : socle recherche web, ouvert sans quota (GO du partenaire)
+CLOSED_FREE_TIER = ("fullenrich", "hunter", "serpapi")
 
 # Vague 2 (23/08) : chaînés SANS toucher leur flag — arêtes semées au boot, révocation
 # vraie, metering d'arête ; un appelant sans arête retombe sur le chemin ouvert.
@@ -242,12 +244,13 @@ def test_wave2_revocation_cuts_access_even_on_open_key(monkeypatch):
         assert access._platform_grant_meta("s", provider, None) is None, provider
 
 
-def test_only_fullenrich_lost_its_free_tier_flag():
-    """`platform_key_open` s'éteint pour fullenrich seulement — vague 2 comprise :
-    chaîner un connecteur n'éteint PAS son free-tier. Le flag survivant des neuf
-    autres est un fait de produit — l'éteindre en passant serait couper un free-tier
-    sans le décider (le rayon de fullenrich était mesuré nul, pas les leurs)."""
-    assert providers.REGISTRY["fullenrich"].platform_key_open is False
+def test_only_decided_connectors_lost_their_free_tier_flag():
+    """`platform_key_open` s'éteint pour les connecteurs où la décision a été prise
+    (fullenrich, puis hunter et serpapi le 21/12/2026) — vague 2 comprise : chaîner un
+    connecteur n'éteint PAS son free-tier. Le flag survivant des autres est un fait de
+    produit — l'éteindre en passant serait couper un free-tier sans le décider."""
+    for nom in CLOSED_FREE_TIER:
+        assert providers.REGISTRY[nom].platform_key_open is False, nom
     still_open = {n for n, c in providers.REGISTRY.items() if c.platform_key_open}
     assert still_open == set(FREE_TIER_OTHERS), sorted(still_open)
 
@@ -345,7 +348,10 @@ def test_revoking_without_edge_never_opens_a_live_edge(monkeypatch):
         (e["grantee_kind"], e["grantee_id"]) == (kind, ident) for e in edges))
     monkeypatch.setattr(db_grants, "insert_grant", insert_grant)
     monkeypatch.setattr(db_grants, "revoke_edges", revoke_edges)
-    grants_chain.revoke("fullenrich", "user:x")
+    monkeypatch.setattr(db_grants, "live_edges_for_grantee", lambda *a, **k: [
+        e for e in edges if e["revoked_at"] is None])
+    assert grants_chain.revoke("fullenrich", "user:x") == credentials_store.Revocation(
+        denied=1)
     assert [v.granted for v in seen] == [False]
     assert grants_chain.platform_rung("x", "fullenrich", None).granted is False
 

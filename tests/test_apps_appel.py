@@ -166,6 +166,74 @@ def test_filtre_sur_les_dates_permis(seams):
     assert seams["list"]
 
 
+def test_le_filtre_de_l_app_devient_des_clauses_du_store(seams):
+    """La forme d'avant (un objet) donne les mêmes clauses qu'avant, en `filters` ;
+    plusieurs opérateurs sur un champ s'y ajoutent en ET."""
+    import json
+    call(action="read_rows", table="leads", options={"filter": {"status": "ok"}})
+    inp = seams["list"][-1][1]
+    assert inp.filter is None and json.loads(inp.filters) == [
+        {"field": "status", "op": "eq", "value": "ok"}]
+    call(action="read_rows", table="leads",
+         options={"filter": {"name": {"gte": "a", "lt": "m"}, "_created_at": {"gte": "2026-01"}}})
+    assert json.loads(seams["list"][-1][1].filters) == [
+        {"field": "name", "op": "gte", "value": "a"}, {"field": "name", "op": "lt", "value": "m"},
+        {"field": "_created_at", "op": "gte", "value": "2026-01"}]
+    call(action="read_rows", table="leads")
+    assert seams["list"][-1][1].filters is None
+
+
+def test_un_groupe_ou(seams):
+    import json
+    call(action="read_rows", table="leads", options={"filter": [
+        {"status": "ok"}, {"any": [{"name": "A"}, [{"name": "B"}, {"status": {"ne": "no"}}]]}]})
+    assert json.loads(seams["list"][-1][1].filters) == [
+        {"field": "status", "op": "eq", "value": "ok"},
+        {"any": [[{"field": "name", "op": "eq", "value": "A"}],
+                 [{"field": "name", "op": "eq", "value": "B"},
+                  {"field": "status", "op": "ne", "value": "no"}]]}]
+    call(action="read_aggregate", table="leads", options={"filter": [{"any": [{"name": "A"}]}]})
+    assert json.loads(seams["agg"][-1].filters) == [
+        {"any": [[{"field": "name", "op": "eq", "value": "A"}]]}]
+
+
+@pytest.mark.parametrize("filtre,code", [
+    ([{"any": [{"email": "x"}]}], "undeclared_field"),          # un champ caché, en profondeur
+    ([{"any": [[{"any": [{"email": "x"}]}]]}], "undeclared_field"),
+    ([{"any": []}], "invalid_filter"),
+    ([{"any": [{}]}], "invalid_filter"),                          # une branche vide vaudrait tout
+    ([{"any": [[]]}], "invalid_filter"),
+    ({"name": {}}, "invalid_filter"),
+    (["name"], "invalid_filter"),
+    ("name=A", "invalid_filter"),
+    ([{"any": [[{"any": [[{"any": [[{"any": [{"name": "A"}]}]]}]]}]]}], "invalid_filter"),
+])
+def test_un_filtre_mal_forme_ou_cache_est_refuse(seams, filtre, code):
+    assert refus(action="read_rows", table="leads", options={"filter": filtre}).code == code
+    assert seams["list"] == []
+
+
+def test_le_tri_a_plusieurs_cles(seams):
+    call(action="read_rows", table="leads", options={"order_by": ["-status", {"field": "name"}]})
+    inp = seams["list"][-1][1]
+    assert (inp.order_by, inp.order_dir, inp.then_by) == ("status", "desc", ["name"])
+    call(action="read_rows", table="leads",
+         options={"order_by": [{"field": "name", "dir": "desc"}, "-_created_at"]})
+    inp = seams["list"][-1][1]
+    assert (inp.order_by, inp.order_dir, inp.then_by) == ("name", "desc", ["-_created_at"])
+    # Un seul champ : l'appel d'avant, inchangé.
+    call(action="read_rows", table="leads", options={"order_by": "name", "order_dir": "asc"})
+    inp = seams["list"][-1][1]
+    assert (inp.order_by, inp.order_dir, inp.then_by) == ("name", "asc", None)
+
+
+@pytest.mark.parametrize("ordre,code", [
+    (["name", "email"], "undeclared_field"), ([], "invalid_options"), ([3], "invalid_options"),
+    (["name"] * 7, "invalid_options"), ({"field": "name"}, "invalid_options"), (["-"], "undeclared_field")])
+def test_un_tri_a_plusieurs_cles_borne(seams, ordre, code):
+    assert refus(action="read_rows", table="leads", options={"order_by": ordre}).code == code
+
+
 def test_recherche_permise_sans_liste_de_champs(seams):
     call(action="read_rows", table="all", options={"q": "acme"})
     assert seams["list"][0][1].q == "acme"
@@ -291,3 +359,15 @@ def test_un_jeton_de_l_apercu_ne_vaut_pas_pour_l_app_publiee():
     avant = hashlib.sha256(json.dumps(corps, sort_keys=True, separators=(",", ":"),
                                       ensure_ascii=False).encode()).hexdigest()
     assert C._empreinte(C.AppCallInput(**base)) == avant
+
+
+# ── Une app d'avant le standard de sécurité continue de servir ──────────────
+
+def test_une_app_exposee_hors_standard_sert_toujours(seams):
+    """Le standard (`apps_garde_fous`) refuse l'ÉCRITURE d'une app exposée qui ne le
+    respecte pas, jamais son appel : l'app partagée en Utiliser, qui écrit sans rôles,
+    sert ses lecteurs comme avant."""
+    from oto_mcp.capabilities import apps_garde_fous as G
+    assert G.violations(MANIFEST)  # sans rôles, il écrit : hors standard
+    out = call(action="read_rows", table="leads")
+    assert out["rows"] and seams["list"]

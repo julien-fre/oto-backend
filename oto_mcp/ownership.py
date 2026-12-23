@@ -566,6 +566,35 @@ def org_ou_vit(resource_type: str, resource_id: str) -> "org_origin.Origine":
         context_org_id=k.context_org(resource_id) if k.context_org else None)
 
 
+def orgs_ou_vivent_les_tableaux(lignes: dict[str, dict]) -> dict[str, "org_origin.Origine"]:
+    """`org_ou_vit(TYPE_RESSOURCE_DATASTORE, …)` pour des tableaux DÉJÀ lus : `lignes` =
+    `{ns_id: ligne}` portant `owner_type`, `owner_id` et `context_org_id`. Même règle
+    (`proprietaire_de_ligne`, `_datastore_context_org`, `org_origin.org_of`), mêmes
+    faits, lus une fois : les orgs des équipes propriétaires en une requête, la maison
+    d'un propriétaire perso sans org de rangement une fois par personne."""
+    owners = {rid: proprietaire_de_ligne(l) for rid, l in lignes.items()}
+    groups = org_origin.group_orgs([o for o in owners.values() if o is not None])
+    maisons: dict[str, Optional[int]] = {}
+    out: dict[str, org_origin.Origine] = {}
+    for rid, l in lignes.items():
+        owner = owners[rid]
+        if owner is None:
+            out[str(rid)] = (None, False)
+            continue
+        if l.get("context_org_id"):
+            contexte: Optional[int] = int(l["context_org_id"])
+        elif l.get("owner_type") == "user" and l.get("owner_id"):
+            qui = str(l["owner_id"])
+            if qui not in maisons:
+                maisons[qui] = org_store.home_org(qui)
+            contexte = maisons[qui]
+        else:
+            contexte = None
+        out[str(rid)] = org_origin.org_of(owner[0], owner[1], groups=groups,
+                                          context_org_id=contexte)
+    return out
+
+
 # --- Plan CONTENU : can_access (owner ∪ grants) ------------------------------
 
 def _owner_match_content(sub: str, owner_type: str, owner_id: str) -> bool:
@@ -907,16 +936,18 @@ def grant(
     resource_type: str, resource_id: str, principal_type: str, principal_id: str,
     permission: Optional[str] = None, *, role: Optional[str] = None,
     granted_by: Optional[str] = None, ttl_days: Optional[int] = None,
+    clear_expiry: bool = False,
 ):
     """Accorde un RÔLE (ADR 0048) à un principal. `role` ∈ {viewer, editor, manager}
     prime ; à défaut `permission` read/write est mappé (rétro-compat). `ttl_days` pose
-    l'échéance (otomata-tech/oto#39, règle d'omission : `db.grant_resource`). Rend
-    l'échéance écrite, None = sans échéance. Un partage à une PERSONNE lui garantit
-    d'abord sa maison (`maison_du_partage`)."""
+    l'échéance (otomata-tech/oto#39, règle d'omission : `db.grant_resource`),
+    `clear_expiry` retire celle du partage en place. Rend l'échéance écrite, None = sans
+    échéance. Un partage à une PERSONNE lui garantit d'abord sa maison
+    (`maison_du_partage`)."""
     maison_du_partage(resource_type, principal_type, principal_id)
     return db.grant_resource(resource_type, resource_id, principal_type, principal_id,
                              permission=permission, granted_by=granted_by, role=role,
-                             ttl_days=ttl_days)
+                             ttl_days=ttl_days, clear_expiry=clear_expiry)
 
 
 def revoke(resource_type: str, resource_id: str, principal_type: str, principal_id: str) -> bool:

@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import logging
 import secrets
+import threading
+import time
 from typing import Optional
 
 from .db import _connect, _hash_token
@@ -105,18 +107,116 @@ def retirer(kind: str, resource_id: str, email: str) -> bool:
         return (cur.rowcount or 0) > 0
 
 
+def _hors_standard(inv: dict, sub: str, reprise: Optional[dict]) -> bool:
+    """Donner ce partage d'app à `sub` serait-il refusé par le standard de sécurité, quand
+    l'instance l'EXIGE ? Le jugement d'`oto_resource op=share` (`apps_reprise.juger`), sur
+    l'app en ligne et sur le périmètre que l'acceptation reprend. Il reste alors EN ATTENTE
+    (ni consommé, ni accordé) et s'honore à la prochaine acceptation, une fois l'app
+    corrigée."""
+    from .capabilities import apps, apps_garde_fous, apps_reprise
+    from .capabilities._types import AuthzDenied
+    if not apps.standard_exige():
+        return False
+    try:
+        apps_reprise.juger(inv.get("resource_kind") or "", inv.get("resource_id"),
+                           inv.get("resource_role"), ("user", sub), reprise)
+    except AuthzDenied as e:
+        if e.code != apps_garde_fous.CODE:
+            raise
+        return True
+    return False
+
+
+def _reprise(inv: dict, sub: str) -> Optional[dict]:
+    """Ce que l'acceptation par `sub` ranime (`apps_reprise.ranime`)."""
+    from .capabilities import apps_reprise
+    return apps_reprise.ranime(inv.get("resource_kind") or "", inv.get("resource_id"),
+                               ("user", sub))
+
+
+def retenu(inv: dict, sub: str) -> bool:
+    """Ce partage en attente, accepté par `sub`, est-il RETENU (`_hors_standard`) ? Alors
+    on le dit à l'émetteur — au journal, et par courriel (`prevenir_l_emetteur`)."""
+    return _retenir(inv, sub, _reprise(inv, sub))
+
+
+def _retenir(inv: dict, sub: str, reprise: Optional[dict]) -> bool:
+    if not _hors_standard(inv, sub, reprise):
+        return False
+    # Le partage neuf passerait : c'est le périmètre repris qui le retient.
+    par_la_reprise = reprise is not None and not _hors_standard(inv, sub, None)
+    logger.warning("partage en attente #%s retenu : l'app %s est hors du standard de "
+                   "sécurité exigé%s ; son émetteur doit la corriger", inv.get("id"),
+                   inv.get("resource_id"),
+                   " avec le périmètre du partage échu repris" if par_la_reprise else "")
+    prevenir_l_emetteur(inv, reprise=par_la_reprise)
+    return True
+
+
+# Un courriel par partage retenu et par jour, dans un processus : l'invité peut rouvrir
+# le lien plusieurs fois, l'émetteur n'a pas à l'apprendre à chaque fois.
+PREVENU_TOUS_LES_S = 24 * 3600
+_prevenus: dict = {}
+_prevenus_garde = threading.Lock()
+
+
+def prevenir_l_emetteur(inv: dict, *, reprise: bool = False) -> bool:
+    """Prévient par courriel l'émetteur d'un partage retenu
+    (`email.send_app_share_on_hold_email`), au plus une fois par jour pour ce partage,
+    s'il gouverne toujours l'app : qui a perdu ses droits n'apprend plus rien d'elle.
+    `reprise` = le périmètre d'un partage échu, que l'acceptation reprendrait, le retient.
+    Best-effort : un échec ne change rien au partage."""
+    emetteur, rid, cle = inv.get("invited_by"), str(inv.get("resource_id")), inv.get("id")
+    if not emetteur:
+        return False
+    try:
+        from . import db, email, ownership
+        from .capabilities.resources import _lien_d_app
+        if not ownership.can_govern(emetteur, inv.get("resource_kind") or "app", rid):
+            return False
+        maintenant = time.monotonic()
+        with _prevenus_garde:
+            if cle in _prevenus and maintenant - _prevenus[cle] < PREVENU_TOUS_LES_S:
+                return False
+            _prevenus[cle] = maintenant
+            for k in [k for k, t in _prevenus.items()
+                      if maintenant - t >= PREVENU_TOUS_LES_S]:
+                del _prevenus[k]
+        to = db.emails_by_subs([emetteur]).get(emetteur)
+        if not to:
+            return False
+        row = db.apps.get(int(rid)) or {}
+        locale = (db.get_user(emetteur) or {}).get("locale")
+        base, marque = config.front_for(emetteur)
+        lien = _lien_d_app(emetteur, rid) or base or config.dashboard_url()
+        return email.send_app_share_on_hold_email(
+            to, name=row.get("title") or inv.get("resource_name"),
+            invitee=inv.get("email"), app_url=lien, reopens=reprise, brand=marque,
+            locale=locale)
+    except Exception as e:  # best-effort
+        logger.warning("prévenir l'émetteur du partage en attente #%s a échoué : %s",
+                       cle, type(e).__name__, exc_info=True)
+        return False
+
+
 def honorer(inv: dict, sub: str) -> Optional[dict]:
     """Marque ce partage en attente consommé par `sub` et lui donne l'accès qu'il porte.
 
     None — et RIEN n'est accordé — quand l'émetteur ne gouverne plus l'objet (droits
     retirés, objet supprimé) : le partage est caduc, on ne le rend pas vivant ; None
-    aussi quand un autre appel l'a consommé entre-temps. Import
+    aussi quand un autre appel l'a consommé entre-temps. Accepté par un compte dont le
+    partage de l'app a échu, il le REPREND : la réponse le dit (`reopened`,
+    `apps_reprise.dite_au_beneficiaire`). Import
     paresseux d'`ownership` : il dépend d'`org_store`, qui nous appelle."""
     from . import ownership
+    from .capabilities import apps_reprise
     kind, rid = inv["resource_kind"], str(inv["resource_id"])
     if not ownership.can_govern(inv.get("invited_by") or "", kind, rid):
         logger.warning("partage en attente #%s caduc : l'émetteur ne gouverne plus "
                        "%s %s — rien n'est accordé", inv.get("id"), kind, rid)
+        return None
+    reprise = _reprise(inv, sub)
+    if _retenir(inv, sub, reprise):     # rien n'est accordé ni consommé
         return None
     # La consommation D'ABORD, dans une transaction tenue ouverte pendant l'accès : de
     # deux porteurs simultanés du même jeton, un seul obtient la ligne (l'autre attend
@@ -132,7 +232,8 @@ def honorer(inv: dict, sub: str) -> Optional[dict]:
                             ttl_days=inv.get("resource_ttl_days"))
     return {"resource_type": inv.get("resource_type"), "resource_id": rid,
             "resource_role": inv.get("resource_role"),
-            "resource_name": inv.get("resource_name")}
+            "resource_name": inv.get("resource_name"),
+            **apps_reprise.dite_au_beneficiaire(rid, sub, reprise)}
 
 
 def honorer_au_signup(sub: str, email: str) -> list[dict]:

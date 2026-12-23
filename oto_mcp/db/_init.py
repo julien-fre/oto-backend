@@ -10,11 +10,12 @@ import logging
 import re
 import os
 import time
+from typing import Callable
 
 import psycopg
 
 from . import (_prerequis, org_d_inscription, slack_reglage, regions_de_modeles, modeles_eteints, access_shadow, alertes_agents, copilot as copilot_store, doc_archivage, index_concurrent, index_releve, journal_calls, journal_jour, _tenant_primaire, _version_alembic, connector_instances, datastore_ns, journal_revisions, attribution_cellules, regles_de_comptes,
-               credits, embed_file, projects, recipes, revision, runner_fleets, runner_hooks, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
+               cle_metier, credits, embed_file, projects, recipes, revision, runner_fleets, runner_hooks, runner_jobs, runner_triggers, rowlock, transcription, user_subscriptions, valeurs_servies)
 from ._conn import _connect
 from ._ddl_garde import GardeDdl, ddl_a_faire
 from ._schema import _SCHEMA
@@ -27,8 +28,13 @@ logger = logging.getLogger(__name__)
 # qui bootent en parallèle sur la MÊME base (partagée canari/prod). Cf. init_db().
 _INIT_DB_LOCK_ID = 0x0704_0D0B  # « oto init_db », 117_449_483
 
-def init_db() -> None:
+def init_db(apres: "Callable[[psycopg.Connection], None] | None" = None) -> None:
     """Applique le schéma, en RÉESSAYANT sur contention de lock.
+
+    `apres(conn)`, s'il est donné, est joué DANS la même transaction, après le schéma :
+    l'étape des migrations y rejoue la table des droits du rôle applicatif
+    (`oto-mcp base preparer`, docs/role-applicatif.md) — un échec annule tout, schéma
+    compris, et la tentative suivante rejoue les deux.
 
     L'advisory lock ci-dessous sérialise deux MIGRATEURS entre eux, mais rien ne
     protège du **trafic applicatif** : la migration tient des AccessExclusiveLock sur
@@ -58,7 +64,7 @@ def init_db() -> None:
     for attempt in range(1, attempts + 1):
         debut = time.monotonic()
         try:
-            _init_db_once()
+            _init_db_once(apres)
             logger.info("boot: init_db %.0f ms", (time.monotonic() - debut) * 1000)
             return
         except (psycopg.errors.DeadlockDetected, psycopg.errors.LockNotAvailable) as e:
@@ -72,9 +78,11 @@ def init_db() -> None:
             time.sleep(delay)
 
 
-def _init_db_once() -> None:
+def _init_db_once(apres: "Callable[[psycopg.Connection], None] | None" = None) -> None:
     with _connect() as conn:
         apply_boot_schema(conn)
+        if apres is not None:
+            apres(conn)
 
 
 def replay_boot_schema_dry(conn: psycopg.Connection) -> None:
@@ -661,6 +669,10 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # pose la révision `0059` : ordre indifférent entre elles.
     if _colonne_absente(conn, "transcription_jobs", transcription.COLONNE_KEY_MODE):
         conn.execute(transcription.DDL_COLONNE_KEY_MODE)
+    # La clé d'un travail, vidée à sa fin : la colonne accepte NULL — le même relâchement
+    # que pose la révision `20261221_2330_transcr_cle_videe` : ordre indifférent entre
+    # elles (le garde des DDL ne le rejoue pas sur une base à jour).
+    conn.execute(transcription.DDL_CLE_NULLABLE)
     # Le dossier d'affichage d'un projet — le même que pose la révision `0063` : ordre
     # indifférent entre elles.
     if _colonne_absente(conn, "projects", projects.COLONNE_FOLDER):
@@ -1038,6 +1050,12 @@ def apply_boot_schema(conn: psycopg.Connection) -> None:
     # après LIT `d.schema` : sur une base qui existe déjà, la colonne n'arrive
     # que par cet ALTER, et l'`UPDATE` mourait avant lui.
     conn.execute("ALTER TABLE user_datastores ADD COLUMN IF NOT EXISTS schema JSONB")
+    # La clé métier MATÉRIALISÉE (19/12/2026) : colonne `bkey`, la fonction de la règle,
+    # les deux déclencheurs qui la tiennent (ancien code compris) et UN index unique,
+    # sous le même verdict CONCURRENTLY. Chacun posé seulement s'il manque — cf.
+    # `db/cle_metier.py`. Plus aucun index de clé ne naît d'une requête.
+    # APRÈS l'`ALTER` qui pose `schema` : le déclencheur de tableau le lit (`OLD.schema`).
+    cle_metier.poser(conn)
     # L'org de contexte d'un tableau personnel (oto#160) — la même que pose la révision
     # `0017` : ordre indifférent entre elles. Gardée par le catalogue : la clé
     # étrangère prend un verrou sur `orgs`, qu'on ne demande pas pour rien.
@@ -2193,50 +2211,3 @@ def _seed_platform_grants_as_edges(conn: psycopg.Connection) -> None:
                     source="manual", created_by="migration:l5", conn=conn)
                 logger.info("L5 grants: arête posée %s → %s:%s (quota=%s)",
                             ref, kind, ident, quota)
-
-
-def migrate_business_key_indexes() -> int:
-    """Refait les index d'unicité de clé métier sur l'expression POLYMORPHE (#318).
-
-    ⚠️ **N'a jamais tourné en production** (oto-backend#421) : son appel vivait à la
-    dernière ligne d'`init_db`, APRÈS une boucle dont chaque branche `return` ou
-    `raise` — aucun chemin ne l'atteignait. Le lot 0 de l'ADR 0065 a retiré l'appel
-    mort ; la fonction s'appelle maintenant par `oto-mcp maintenance
-    key-index-rebuild`, **délibérément hors de `all` et sans timer** : la faire
-    tourner pour la première fois change l'état de la production, c'est une décision,
-    pas un effet de bord de sortie de maintenance.
-
-    Un index d'expression posé sur `data->>clé` compare l'objet entier dès que la
-    colonne porte des sous-champs : deux lignes du même SIREN, l'une nue l'autre
-    enveloppée, ne collisionneraient pas — doublon silencieux. La nouvelle expression
-    lit la valeur dans les deux formes, donc l'unicité redevient vraie.
-
-    D'UN COUP sur tous les namespaces à clé, et c'est délibéré : migrer au fil de
-    l'eau créerait une période où certains tableaux acceptent les sous-champs sur
-    leur clé et d'autres non — un état à expliquer, à tester et à garder en tête.
-    Là, il n'existe jamais.
-
-    Idempotent (l'index est reconstruit à l'identique s'il l'est déjà) et sans trou
-    d'unicité : `datastore_ensure_key_index` crée en CONCURRENTLY avant de déposer.
-    Mesuré à 40 ms par index sur 50 000 lignes — le coût de boot est le nombre de
-    namespaces à clé, pas leur volume.
-    """
-    from .datastore import datastore_ensure_key_index
-    n = 0
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT id, schema->>'key' AS k FROM user_datastores "
-            "WHERE schema->>'key' IS NOT NULL AND schema->>'key' <> ''").fetchall()
-    for r in rows:
-        try:
-            # Travail de FOND (CLI, hors chemin de requête) : pas de borne — cf.
-            # `datastore_ensure_key_index`.
-            datastore_ensure_key_index(int(r["id"]), r["k"], bornee=False)
-            n += 1
-        except Exception:  # noqa: BLE001
-            # Un namespace dont les données portent DÉJÀ un doublon sur la clé refuse
-            # l'index — c'est un fait à voir, pas un boot à casser. Les autres passent.
-            logger.exception("clé métier: index non migré pour le namespace %s", r["id"])
-    logger.info("clé métier: %s index migrés en expression polymorphe", n)
-    return n
-

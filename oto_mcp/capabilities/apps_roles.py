@@ -7,9 +7,9 @@ colonnes ajoutables, agents, fichiers). Il peut en plus déclarer des **rôles**
 manifeste pour qui le tient, jamais plus :
 
 - `tables` : absent = tous les tableaux du manifeste ; présent = ceux-là SEULS, chacun
-  `true` (tel que déclaré) ou `{fields?, set?, add?}`, dont chaque clé ABSENTE hérite du
-  manifeste et chaque clé PRÉSENTE en est un sous-ensemble (`set: {}` et `add: []` :
-  aucune écriture) ;
+  `true` (tel que déclaré) ou `{fields?, set?, add?, remove?}`, dont chaque clé ABSENTE
+  hérite du manifeste et chaque clé PRÉSENTE en est un sous-ensemble (`set: {}`,
+  `add: []`, `remove: false` : aucune écriture) ;
 - `agents` : absent = ceux du manifeste ; présent = une liste de noms, ou
   `{nom: true | {run?, input?}}` (`run: false` : lire ses runs sans le lancer) ;
 - `recipes` : absent = celles du manifeste ; présent = une liste de noms, celles-là
@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .apps_manifeste import TEXTE_LIBRE
+from .apps_manifeste import GENRES_LIBRES, TEXTE_LIBRE
 
 MAX_ROLES = 20
 MAX_SECTIONS = 50
@@ -69,12 +69,19 @@ def _noms(v: Any) -> Optional[list[str]]:
     return v
 
 
+def _genre(permis: Any) -> str:
+    """Ce qu'un champ de `set` déclare, dit dans un refus."""
+    if permis == TEXTE_LIBRE:
+        return "free text"
+    return f"“{permis}”" if isinstance(permis, str) else "a list"
+
+
 def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optional[dict]:
     """La spécification d'un tableau dans un rôle, normalisée (clés présentes seules)."""
     if spec is True:
         return {}
     if not isinstance(spec, dict):
-        problems.append(f"{where} must be true or an object with fields / set / add.")
+        problems.append(f"{where} must be true or an object with fields / set / add / remove.")
         return None
     out: dict = {}
     if "fields" in spec:
@@ -95,17 +102,20 @@ def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optio
             for champ, vals in spec["set"].items():
                 ok = _noms(vals)
                 permis = (t.get("set") or {}).get(champ)
-                if permis == TEXTE_LIBRE or vals == TEXTE_LIBRE:
-                    # Un texte libre se garde tel quel ou se retire (champ absent) :
-                    # jamais une liste sur un texte libre, ni l'inverse.
+                libre = (isinstance(permis, str) and permis in GENRES_LIBRES) or (
+                    isinstance(vals, str) and vals in GENRES_LIBRES)
+                if libre:
+                    # Un texte libre ou un type (`number`, `boolean`, `date`) se garde tel
+                    # quel ou se retire (champ absent) : jamais une liste à sa place, ni
+                    # l'inverse, ni un autre type.
                     if permis is None:
                         problems.append(f"{where}.set.{champ}: the app can't set this field.")
                     elif vals != permis:
                         problems.append(f"{where}.set.{champ}: the app declares this field as "
-                                        f"{'free text' if permis == TEXTE_LIBRE else 'a list'}"
-                                        "; the role keeps it as declared or leaves it out.")
+                                        f"{_genre(permis)}; the role keeps it as declared or "
+                                        "leaves it out.")
                     else:
-                        sets[champ] = TEXTE_LIBRE
+                        sets[champ] = permis
                 elif ok is None:
                     problems.append(f"{where}.set.{champ} must be a list of values.")
                 elif permis is None:
@@ -125,7 +135,15 @@ def _table_du_role(where: str, spec: Any, t: dict, problems: list[str]) -> Optio
             if trop:
                 problems.append(f"{where}.add: columns the app can't fill: {', '.join(trop)}.")
             out["add"] = a
-    inconnues = sorted(set(spec) - {"fields", "set", "add"})
+    if "remove" in spec:
+        if not isinstance(spec["remove"], bool):
+            problems.append(f"{where}.remove must be true or false.")
+        elif spec["remove"] and not t.get("remove"):
+            # `resserrer` fusionne la spec sur le tableau : un `true` ici ÉLARGIRAIT.
+            problems.append(f"{where}.remove: the app can't remove rows from this table.")
+        else:
+            out["remove"] = spec["remove"]
+    inconnues = sorted(set(spec) - {"fields", "set", "add", "remove"})
     if inconnues:
         problems.append(f"{where}: unknown keys: {', '.join(inconnues)}.")
     return out
@@ -434,25 +452,29 @@ RIEN = None
 
 def lignes_du_lecteur(manifest: dict, role: Optional[str], portees: list[dict],
                       email) -> dict:
-    """Le périmètre de LIGNES de chaque tableau du manifeste RESSERRÉ (`resserrer`) :
-    `{numéro: {champ: {"in": [valeurs admises], "pose": valeur}} | RIEN}` ; un tableau
-    absent n'a aucun périmètre. `manifest` est le manifeste ENTIER (ses rôles), `email`
-    une fonction sans argument qui rend l'adresse vérifiée du lecteur, ou None — appelée
-    seulement si un rôle la demande.
+    """Le périmètre de LIGNES de chaque tableau du manifeste RESSERRÉ (`resserrer`), par
+    NUMÉRO : `{numéro: {champ: {"in": [valeurs admises], "pose": valeur}} | RIEN}` ; un
+    tableau absent n'a aucun périmètre.
+    `manifest` est le manifeste ENTIER (ses rôles), `email` une fonction sans argument qui
+    rend l'adresse vérifiée du lecteur, ou None — appelée seulement si un rôle la demande.
 
-    Chaque contrainte RESTREINT (ET) : la valeur que le rôle demande (`$email`,
-    `$share`) et chaque valeur posée sur un partage retenu. Deux valeurs différentes pour
-    un même champ = aucune ligne, jamais l'une ou l'autre."""
+    UN SEUL périmètre par tableau, quel que soit l'alias qui le déclare : les `rows` du
+    rôle sous TOUS les alias d'un même numéro et les valeurs posées sur chaque partage
+    retenu se combinent en ET, dans un même jeu de contraintes. Le résultat ne dépend
+    donc ni de l'alias par lequel on lit ni de l'ordre des clés du manifeste. Deux
+    valeurs différentes pour un même champ = aucune ligne, jamais l'une ou l'autre."""
     r = (manifest.get("roles") or {}).get(role) if role else None
     rows = (r or {}).get("rows") or {}
-    declares = manifest.get("tables") or {}
+    numeros: dict[str, list[str]] = {}
+    for alias, t in (manifest.get("tables") or {}).items():
+        if isinstance(t, dict) and str(t.get("table") or "").isdigit():
+            numeros.setdefault(str(t["table"]), []).append(alias)
+    # Les tableaux du manifeste RESSERRÉ (`resserrer`) : ceux que le rôle ouvre.
+    ouverts = set(numeros)
     if r is not None and "tables" in r:
-        declares = {a: declares[a] for a in r["tables"] if a in declares}
+        ouverts = {ns for ns, alias in numeros.items() if set(alias) & set(r["tables"])}
     out: dict = {}
-    for alias, t in declares.items():
-        if not isinstance(t, dict) or not str(t.get("table") or "").isdigit():
-            continue
-        ns = str(t["table"])
+    for ns in sorted(ouverts):
         champs: dict[str, dict] = {}
         rien = False
 
@@ -464,27 +486,33 @@ def lignes_du_lecteur(manifest: dict, role: Optional[str], portees: list[dict],
                     rien = True
                     return
                 champs[champ]["in"] = garde
+                # La valeur posée à l'ajout doit rester dans ce que le lecteur lit :
+                # sinon sa ligne naîtrait hors de son propre périmètre (l'adresse telle
+                # que l'annuaire la tient, face à une portée en minuscules).
+                if champs[champ]["pose"] not in garde:
+                    champs[champ]["pose"] = garde[0]
             else:
                 champs[champ] = {"in": list(admises), "pose": pose}
 
-        for champ, v in (rows.get(alias) or {}).items():
-            if v == EMAIL:
-                e = email()
-                if not e:
-                    rien = True
-                    continue
-                # L'égalité est exacte : l'adresse telle que l'annuaire la tient, et en
-                # minuscules (la forme qu'un tableau écrit le plus souvent).
-                restreindre(champ, list(dict.fromkeys([e, e.lower()])), e)
-            else:  # PARTAGE
-                vals = [p.get(ns, {}).get(champ) for p in portees]
-                if not vals or any(not _valeur_de_perimetre(x) for x in vals):
-                    rien = True
-                    continue
-                for x in vals:
-                    restreindre(champ, [x], x)
+        for alias in sorted(numeros[ns]):
+            for champ, v in sorted((rows.get(alias) or {}).items()):
+                if v == EMAIL:
+                    e = email()
+                    if not e:
+                        rien = True
+                        continue
+                    # L'égalité est exacte : l'adresse telle que l'annuaire la tient, et
+                    # en minuscules (la forme qu'un tableau écrit le plus souvent).
+                    restreindre(champ, list(dict.fromkeys([e, e.lower()])), e)
+                else:  # PARTAGE
+                    vals = [p.get(ns, {}).get(champ) for p in portees]
+                    if not vals or any(not _valeur_de_perimetre(x) for x in vals):
+                        rien = True
+                        continue
+                    for x in vals:
+                        restreindre(champ, [x], x)
         for p in portees:
-            for champ, x in (p.get(ns) or {}).items():
+            for champ, x in sorted((p.get(ns) or {}).items()):
                 if not _valeur_de_perimetre(x):
                     rien = True
                     continue
