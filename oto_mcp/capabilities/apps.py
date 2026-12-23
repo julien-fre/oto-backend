@@ -50,6 +50,7 @@ agent en MCP, pas par un script porteur de clé.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 from typing import Any, Literal, Optional
 
@@ -61,12 +62,15 @@ from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .apps_html import MAX_WARNINGS, avertissements
 from . import apps_arbre
 from . import apps_auteur_prevenu
+from . import apps_marque
 from . import apps_source
 from . import apps_versions as V
 from .apps_manifeste import auteur, forme, org_de_l_app
 from .orgs import partage_par_defaut
 from .remplacements import RemplacementRefuse, appliquer
 from .registry import CAPABILITIES
+
+logger = logging.getLogger(__name__)
 
 
 PROJECT_RTYPE = "project"
@@ -303,6 +307,8 @@ class AppOut(BaseModel):
     # roles : chaque nom de tableau du manifeste → son numéro.
     tables: Optional[dict] = None
     grants: Optional[list[dict]] = None
+    # roles : les partages ÉCHUS, de même forme, hors de `grants` : ils ne donnent rien.
+    expired_grants: Optional[list[dict]] = None
     # grant_through_app : les tableaux de l'app qu'on n'a pas pu ouvrir (pas gérant).
     skipped: Optional[list[dict]] = None
     # reads : le journal des lectures (`app_reads`), une ligne par app, tableau,
@@ -675,6 +681,15 @@ def exposition(row: Optional[dict]) -> list[str]:
     return out
 
 
+def perimetre_servi(manifest: Optional[dict], scope: Optional[dict]) -> Optional[dict]:
+    """Un périmètre de lignes (`app_scope`, rangé par NUMÉRO de tableau) tel qu'on le sert :
+    par nom de tableau du manifeste, le numéro si le manifeste ne le déclare plus. None =
+    aucun périmètre."""
+    alias_de = {str(t.get("table")): a
+                for a, t in ((manifest or {}).get("tables") or {}).items()}
+    return {alias_de.get(ns, ns): v for ns, v in (scope or {}).items()} or None
+
+
 def portees(row: Optional[dict], sauf: Optional[tuple] = None) -> list[dict]:
     """Les périmètres de lignes posés par `set_scope` sur les partages vivants de l'app
     (`{numéro: {champ: valeur}}` chacun) : leurs colonnes bornent des lignes, le standard
@@ -731,7 +746,7 @@ def exiger_le_standard_de_l_app(row: dict, geste: str, en_plus: Optional[str] = 
     exposition (partage Utiliser, prêt, rôle ou périmètre d'un partage) : `en_plus` =
     ce que le geste ajoute à l'exposition, `scopes` = les périmètres des partages que le
     geste laisse (par défaut ceux en place). `avant` : les violations tolérées, seules
-    celles qui n'y sont pas refusent (`_poser_perimetre`)."""
+    celles qui n'y sont pas refusent (`juger_un_perimetre`)."""
     expose = exposition(row) + ([en_plus] if en_plus else [])
     exiger_le_standard(row.get("manifest"), expose, geste,
                        portees(row) if scopes is None else scopes, avant)
@@ -745,6 +760,26 @@ def _restreint(ancien: dict, neuf: dict) -> bool:
         return type(x) is type(v) and x == v
     return all(garde((neuf.get(ns) or {}).get(c, _ABSENT), v)
                for ns, champs in (ancien or {}).items() for c, v in (champs or {}).items())
+
+
+def juger_un_perimetre(row: dict, geste: str, qui: tuple[str, str], ancien: dict,
+                       neuf: dict) -> None:
+    """Poser, changer ou lever le périmètre du partage `qui` change les colonnes qui
+    bornent des lignes : le standard se juge sur les périmètres que le geste LAISSE
+    (`op=set_scope`, et un partage échu repris avec le sien, `apps_reprise.juger`). Un
+    geste qui élargit (lever, changer une valeur, retirer un champ) se juge entier. Un
+    geste qui ne fait que RESTREINDRE ne refuse que ce qu'il ajoute : aux violations des
+    périmètres en place, et à celles de l'app sans périmètre pour SON périmètre (une
+    colonne déjà bornée par un autre partage ne l'excuse pas)."""
+    from . import apps_garde_fous as G
+    laisse = portees(row, sauf=qui) + ([neuf] if neuf else [])
+    avant = None
+    if _restreint(ancien, neuf):
+        m = row.get("manifest") or {}
+        nu = G.violations(m, [])
+        propres = [v for v in G.violations(m, [neuf]) if v not in nu] if neuf else []
+        avant = [v for v in G.violations(m, portees(row)) if v not in propres]
+    exiger_le_standard_de_l_app(row, geste, scopes=laisse, avant=avant)
 
 
 _ABSENT = object()
@@ -762,10 +797,28 @@ def _violations_servies(manifest: Optional[dict], scopes: Optional[list[dict]] =
     return {"security_violations": vs, **({"roles_example": roles} if roles else {})}
 
 
+def _ponts(org: Optional[int], html: Optional[str]) -> list[str]:
+    """Le nom sous lequel le produit de l'org sert la plateforme, en plus d'`oto` : le
+    préfixe d'outils que son tenant DÉCLARE (`tool_alias`), que son écran donne aussi au
+    pont (`window.<nom>`). Aucun déclaré : `oto` seul. Illisible : de même, une lecture
+    qui ne sert qu'à avertir n'empêche pas d'écrire."""
+    if org is None or not html:
+        return []
+    from .. import tool_alias
+    try:
+        nom = tool_alias.declared_prefix_of_tenant(db.org_tenant_slug(int(org)))
+    except Exception:
+        logger.warning("nom du pont illisible : seul `oto` est lu dans le HTML",
+                       exc_info=True)
+        return []
+    return [nom] if nom else []
+
+
 def _avertir(manifest: Optional[dict], html: Optional[str],
              row: Optional[dict] = None, expose: Optional[list[str]] = None,
-             geste: str = "this write") -> dict:
-    """`{"warnings": […]}` quand le HTML demande hors du manifeste, ou quand le
+             geste: str = "this write", org: Optional[int] = None) -> dict:
+    """`{"warnings": […]}` quand le HTML demande hors du manifeste ou sort de la marque
+    de l'org de l'app (celle de `row`, ou `org` pour une app à naître), ou quand le
     manifeste ouvre l'identité ou les droits à qui ne modifie pas l'app, sinon `{}`.
     REFUSE (`exiger_le_standard`) l'écriture d'une app exposée (`row` = l'app écrite,
     pour ses partages et son prêt ; `expose` = l'exposition d'une app à naître) dont le
@@ -788,10 +841,15 @@ def _avertir(manifest: Optional[dict], html: Optional[str],
                               "handler must be marked with a section, or with "
                               "data-oto-section=\"*\" when every role may read it (or set "
                               "`strict_sections: false`). " + " ".join(nc))
-    # Le standard et les garde-fous EN TÊTE : la borne ne coupe que ceux du HTML.
-    w = (apps_garde_fous.apercu(vs, expose, standard_exige()) + apps_js.avertissements(html)
+    org = org_de_l_app(row) if row is not None else org
+    # Le standard (une ligne) et la marque (une ligne) EN TÊTE, jamais coupés par la
+    # borne ; puis les scripts qui ne se compilent pas, les garde-fous ; ceux du HTML en dernier.
+    w = (apps_garde_fous.apercu(vs, expose, standard_exige())
+         + apps_marque.avertissements(org, html)
+         + apps_js.avertissements(html)
          + apps_garde_fous.a_surveiller(m)
-         + avertissements(m, html) + apps_sections.avertissements(m, html)
+         + avertissements(m, html, _ponts(org, html))
+         + apps_sections.avertissements(m, html)
          + apps_sections.noms_dans_le_commun(m, html))[:MAX_WARNINGS]
     return {"warnings": w} if w else {}
 
@@ -958,7 +1016,7 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
                           if role in ROLES_QUI_ECRIVENT_PAR_L_APP else [])
             try:
                 out.update(_avertir(manifeste, html, row=app, expose=expose,
-                                    geste="this manifest"))
+                                    geste="this manifest", org=org))
                 out.update(_violations_servies(manifeste, portees(app)))
             except AuthzDenied as e:
                 if e.code not in ("sections_not_classified", "app_security_standard"):
@@ -984,7 +1042,8 @@ def _app(ctx: ResolvedCtx, inp: AppInput) -> dict:
         role = partage_par_defaut.role_a_la_naissance(int(ctx.org_id), "app")
         expose = (["will be shared as Use with its organization at creation (default "
                    "sharing)"] if role in ROLES_QUI_ECRIVENT_PAR_L_APP else [])
-        extra = _avertir(manifest, inp.html, expose=expose, geste="op=create")
+        extra = _avertir(manifest, inp.html, expose=expose, geste="op=create",
+                         org=int(ctx.org_id))
         row = db.apps.create(("user", sub), int(ctx.org_id), title=inp.title.strip(),
                              manifest=manifest, html=inp.html or "",
                              thumbnail=_thumbnail(inp.thumbnail), by=sub,
@@ -1518,6 +1577,13 @@ def _roles(sub: str, row: dict, inp: AppInput) -> dict:
         par_l_app.setdefault((a["principal_type"], a["principal_id"]), []).append(
             {"table": alias_de.get(str(a["ns_id"]), str(a["ns_id"])),
              "permission": a["permission"]})
+
+    def _partage(g: dict) -> dict:
+        qui = (g["principal_type"], g["principal_id"])
+        return {"principal_type": qui[0], "principal_id": qui[1],
+                "share_role": g["role"], "app_role": g["app_role"],
+                "scope": perimetre_servi(manifest, g.get("app_scope")),
+                "expires_at": g["expires_at"], "through_app": par_l_app.get(qui, [])}
     return {**({"skipped": skipped} if skipped is not None else {}),
             # Pour l'écran de partage : ce que chaque rôle borne par lignes (`rows`, par
             # nom de tableau : `$share` = la valeur à poser sur le partage, `$email` =
@@ -1527,13 +1593,9 @@ def _roles(sub: str, row: dict, inp: AppInput) -> dict:
                        "sections": roles[k].get("sections")} for k in ordre(manifest)],
             "tables": {a: str(t.get("table")) for a, t in (manifest.get("tables") or {}).items()},
             "default_role": manifest.get("default_role"),
-            "grants": [{"principal_type": g["principal_type"], "principal_id": g["principal_id"],
-                        "share_role": g["role"], "app_role": g["app_role"],
-                        "scope": {alias_de.get(ns, ns): v
-                                  for ns, v in (g.get("app_scope") or {}).items()} or None,
-                        "expires_at": g["expires_at"],
-                        "through_app": par_l_app.get((g["principal_type"], g["principal_id"]), [])}
-                       for g in db.apps.app_role_grants(str(row["id"]))]}
+            "grants": [_partage(g) for g in db.apps.app_role_grants(str(row["id"]))],
+            "expired_grants": [_partage(g)
+                               for g in db.apps.expired_app_grants(str(row["id"]))]}
 
 
 def _poser_perimetre(sub: str, row: dict, inp: AppInput) -> None:
@@ -1589,22 +1651,8 @@ def _poser_perimetre(sub: str, row: dict, inp: AppInput) -> None:
     _require(all(ownership.can_govern(sub, ownership.TYPE_RESSOURCE_DATASTORE, ns)
                  for ns in touches), "forbidden",
              "Only who can share these tables chooses which of their rows someone sees.", 403)
-    # Poser, changer ou lever un périmètre change les colonnes qui bornent des lignes :
-    # le standard se juge sur les périmètres que le geste LAISSE. Un geste qui élargit
-    # (lever, changer une valeur, retirer un champ) se juge entier. Un geste qui ne fait
-    # que RESTREINDRE ne refuse que ce qu'il ajoute : aux violations des périmètres en
-    # place, et à celles de l'app sans périmètre pour SON périmètre (une colonne déjà
-    # bornée par un autre partage ne l'excuse pas).
-    from . import apps_garde_fous as G
-    qui = (inp.principal_type, str(inp.principal_id))
-    laisse = portees(row, sauf=qui) + ([neuf] if neuf else [])
-    avant = None
-    if _restreint(ancien, neuf):
-        m = row.get("manifest") or {}
-        nu = G.violations(m, [])
-        propres = [v for v in G.violations(m, [neuf]) if v not in nu] if neuf else []
-        avant = [v for v in G.violations(m, portees(row)) if v not in propres]
-    exiger_le_standard_de_l_app(row, "op=set_scope", scopes=laisse, avant=avant)
+    juger_un_perimetre(row, "op=set_scope", (inp.principal_type, str(inp.principal_id)),
+                       ancien, neuf)
     _require(db.apps.set_app_scope(str(row["id"]), inp.principal_type, str(inp.principal_id),
                                    neuf or None),
              "not_shared", "This app isn't shared with them: share it first.", 404)
@@ -1900,7 +1948,8 @@ def description_app(liens: bool, standard: bool) -> str:
             "required `default_role`; each role only NARROWS the manifest (a key it omits "
             "keeps the manifest's). A viewer who can't edit the app gets the role set on "
             "their share (op=set_role `app_id`, `principal_type`, `principal_id`, `role`; "
-            "op=roles lists roles and shares; managers only), else `default_role` — enforced "
+            "op=roles lists roles and active shares (`grants`), and apart, in `expired_grants`, "
+            "the expired ones, which give nothing; managers only), else `default_role` — enforced "
             "on every app call; op=get returns the role's narrowed manifest and `access` {role, "
             "sections}. Sections: mark markup with `data-oto-section=\"name\"` (several "
             "names, space-separated: shown if the role opens any); op=get REMOVES every "
@@ -1962,9 +2011,12 @@ def description_app(liens: bool, standard: bool) -> str:
             "create, update, patch, restore, publish and validate also return `warnings`: "
             "oto.rows / oto.aggregate calls that sort, filter, group or measure on a "
             "field the manifest doesn't declare (`_created_at` / `_updated_at` are "
-            "always sortable and filterable) — the open app would refuse them, so fix "
-            "them first. They also name each inline <script> with a JavaScript syntax "
-            "error, by line: the browser would run none of it.\n"
+            "always sortable and filterable), oto.set / update / add / upsert calls that "
+            "write a field its `set` / `add` doesn't declare or a value `set` doesn't "
+            "allow — the open app would refuse them, so fix them first — and a page off "
+            "its organization's brand (org guide `brand`). They also name each inline "
+            "<script> with a JavaScript syntax error, by line: the browser would run none "
+            "of it.\n"
             + _standard_decrit(standard) + " Every declared "
             "table and agent must be within YOUR reach and in the app's organization: "
             "otherwise 400 invalid_manifest, each problem listed. An editor who can't "
