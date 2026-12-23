@@ -1098,7 +1098,7 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   parties du multipart) et `delete_file` (`table`, `row_id`, `file_id` — un geste, son
   jeton ne vaut que pour CE fichier). Use + consentement, comme `write_cell` ; le tableau
   en écriture pour le lecteur (ou l'accès par l'app, qui ouvre l'écriture dès que le
-  tableau déclare `set`, `add`, `remove` ou `files`, ou le prêt). Qui peut écrire la ligne retire
+  tableau déclare `set`, `add` ou `files`, ou le prêt). Qui peut écrire la ligne retire
   n'importe lequel de ses fichiers, pas seulement les siens.
 - **Mêmes types et même taille** que les fichiers d'app (20 Mo, jugés sur les octets).
   **Plafonds à l'org, pas au lecteur** : 200 fichiers par ligne (413 `row_files_full`),
