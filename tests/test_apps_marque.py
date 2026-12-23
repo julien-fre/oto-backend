@@ -1,6 +1,6 @@
 """`apps_marque` — une page hors de la marque de l'org de l'app.
 
-Une page que l'écran ne peut pas habiller : la couleur `accent` (casse ignorée) ou
+Est dans la marque une page qui porte la couleur `accent` (casse ignorée) ou
 `var(--brand-` dans le HTML entier.
 """
 import pytest
