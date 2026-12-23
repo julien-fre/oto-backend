@@ -851,6 +851,7 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     d'écriture écrivable par l'un ET l'autre, un worker `recette` vivant, et un seul
     lancement de cette recette en vol par lecteur dans cette app."""
     from .. import org_store
+    from ..datastore import par_l_app
     from ..recipes import code as code_recette
     from . import _declencheur_recette as DR
 
@@ -881,15 +882,18 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         ns = str(t.get("table") or "")
         if not ns.isdigit() or not tableau_de_l_org(ns, org):
             raise _refus(404, "unknown_table", f"Table “{r['table']}” isn't in this app's organization.")
-        try:
-            DR._tableau_ecrivable(ns, app["updated_by"], org)
-        except AuthzDenied:
-            raise _refus(403, "app_author_lost_access",
-                         f"This app's author can no longer write table “{r['table']}”: the "
-                         "app can't run this recipe.") from None
-        # Le run écrit au nom du lecteur, par les outils de tableau : l'accès que l'app
-        # prête ou ouvre (`_par_l_app`) ne le suit pas.
-        DR._tableau_ecrivable(ns, ctx.sub, org)
+        # Le run écrit au nom du lecteur, par les outils de tableau, HORS de cet appel :
+        # l'accès que l'app ouvre (`_par_l_app`, la portée en cours) ne le suit pas. Jugé
+        # dans une portée VIDE, sinon un lecteur qui tient le tableau par l'app seule
+        # passerait ici, brûlerait son jeton, et son run échouerait.
+        with par_l_app.portee(par_l_app.Portee(ctx.sub, lambda _ns: None)):
+            try:
+                DR._tableau_ecrivable(ns, app["updated_by"], org)
+            except AuthzDenied:
+                raise _refus(403, "app_author_lost_access",
+                             f"This app's author can no longer write table “{r['table']}”: the "
+                             "app can't run this recipe.") from None
+            DR._tableau_ecrivable(ns, ctx.sub, org)
         datastore = int(ns)
     elif not code_recette.est_code(corps):
         raise _refus(409, "recipe_unavailable",
@@ -941,7 +945,9 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
 def _recu_servi(result: Any) -> dict:
     """Le reçu d'une recette tel qu'une app le lit : ce qu'elle a rendu (`result`, déjà
     borné à 4 000 caractères par le bac à sable), son erreur, ses comptes — jamais le
-    journal ni la liste de ses écritures (leur NOMBRE seulement)."""
+    journal ni le détail de ses écritures (leur NOMBRE seulement). `result_truncated` :
+    il manque une part du rendu, raccourci à l'exécution (`recipes/code.raccourcir`) ou
+    retiré ici."""
     r = result if isinstance(result, dict) else {}
     recu = r.get("recipe_receipt") if isinstance(r.get("recipe_receipt"), dict) else {}
     out: dict = {"outcome": r.get("outcome")}
@@ -951,12 +957,16 @@ def _recu_servi(result: Any) -> dict:
         v = recu[k]
         if k == "error" and v is not None:
             v = str(v)[:MAX_RECIPE_ERROR]
-        elif k == "writes" and isinstance(v, list):
-            v = len(v)
+        elif k == "writes" and isinstance(v, dict):
+            # Le reçu d'une recette-code : `{écriture déclarée: nombre}`.
+            v = sum(n for n in v.values() if isinstance(n, int))
         elif k != "result" and not isinstance(v, (int, float, bool, str, type(None))):
             continue
         out[k] = v
-    if len(json.dumps(out.get("result"), default=str)) > MAX_NOTE:
+    if recu.get("receipt_truncated"):
+        out["result_truncated"] = True
+    # Mesuré comme le bac à sable le borne (`code._taille`) : « é » compte pour un.
+    if len(json.dumps(out.get("result"), default=str, ensure_ascii=False)) > MAX_NOTE:
         out["result"], out["result_truncated"] = None, True
     return out
 

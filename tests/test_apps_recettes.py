@@ -240,7 +240,8 @@ def _job(**kw):
             "app_recipe": "brouillons", "last_error": None,
             "result": {"outcome": "done", "recipe_receipt": {
                 "ok": True, "done": True, "result": {"drafts": 4}, "calls": 3, "units": 1.5,
-                "writes": [{"tool": "data_write"}] * 4, "journal": "secret log"}}, **kw}
+                "writes": {"slack_act:send": 3, "folk_record:create": 1},
+                "journal": "secret log"}}, **kw}
 
 
 def test_run_result_sert_le_recu_au_lanceur(s):
@@ -271,6 +272,25 @@ def test_un_rendu_trop_long_n_est_pas_servi():
                                                                "error": "e" * 3000}})
     assert out["result"] is None and out["result_truncated"] is True
     assert len(out["error"]) == C.MAX_RECIPE_ERROR
+
+
+def test_un_rendu_raccourci_a_l_execution_le_dit():
+    """Le reçu réel d'une recette trop bavarde (`recipes/code.raccourcir`) : servi, et
+    marqué — l'app ne prend pas une liste coupée pour la liste entière."""
+    from oto_mcp.recipes import code
+    out = C._recu_servi({"outcome": "done", "recipe_receipt": {
+        "ok": True, **code.raccourcir({"n": 900, "lignes": ["é" * 40] * 900})}})
+    assert out["result"]["n"] == 900 and 0 < len(out["result"]["lignes"]) < 900
+    assert out["result_truncated"] is True and "receipt_truncated" not in out
+
+
+def test_un_rendu_accentue_a_la_borne_reste_servi():
+    """Mesuré comme l'exécution le borne : « é » compte pour un caractère, pas six."""
+    from oto_mcp.recipes import code
+    rendu = {"texte": "é" * 3000}
+    assert code._tient(rendu)
+    out = C._recu_servi({"outcome": "done", "recipe_receipt": {"ok": True, "result": rendu}})
+    assert out["result"] == rendu and "result_truncated" not in out
 
 
 # ── Le manifeste ───────────────────────────────────────────────────────────
@@ -328,6 +348,27 @@ def test_un_role_resserre_les_recettes():
     assert list(apps_roles.resserrer(clean, "tous")["recipes"]) == ["a", "b"]
     _, problems = M.forme({**raw, "roles": {"x": {"recipes": ["z"]}}, "default_role": "x"})
     assert any("declares no recipe z" in p for p in problems)
+
+
+def test_un_role_sans_le_tableau_n_a_pas_la_recette():
+    """Le lecteur de manifeste du front refuse l'app ENTIÈRE quand une recette nomme un
+    tableau absent du manifeste servi : resserrer les tableaux emporte ces recettes."""
+    raw = {"tables": {"factures": {"table": "12"}, "clients": {"table": "13"}},
+           "recipes": {"ecrit": {"slug": "a", "table": "factures"}, "libre": "b"},
+           "roles": {"partiel": {"tables": {"clients": True}}, "tout": {}},
+           "default_role": "tout"}
+    clean, problems = M.forme(raw)
+    assert problems == []
+    for role, attendues in (("partiel", {"libre"}), ("tout", {"ecrit", "libre"}),
+                            (None, {"ecrit", "libre"})):
+        servi = apps_roles.resserrer(clean, role)
+        assert set(servi["recipes"]) == attendues
+        assert all(r["table"] is None or r["table"] in servi["tables"]
+                   for r in servi["recipes"].values())
+    # La nommer pour ce rôle est une erreur dite à l'écriture.
+    _, problems = M.forme({**raw, "roles": {"x": {"tables": {"clients": True},
+                                                  "recipes": ["ecrit"]}}, "default_role": "x"})
+    assert any("roles.x.recipes" in p and "factures" in p for p in problems)
 
 
 def test_une_recette_retiree_du_role_ne_se_lance_pas(s, monkeypatch):

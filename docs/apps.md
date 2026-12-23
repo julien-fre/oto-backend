@@ -1199,7 +1199,7 @@ stockage média ; l'image y est une COPIE.
 - `run_result` : un run que le lecteur a lancé, d'un agent ou d'une recette déclarés ;
   sinon 404 `unknown_run`. Pour un run de recette, une fois fini, `result` : le reçu
   BORNÉ (`_recu_servi`) — `outcome`, `ok`, `done`, `stopped`, `error` (1 000 caractères),
-  ce que la recette a rendu (`result`, ≤ 4 000 caractères, sinon `result_truncated`) et
+  ce que la recette a rendu (`result`, ≤ 4 000 caractères ; `result_truncated` s'il en manque une part) et
   ses comptes (`calls`, `units`, `pages`, `rows_built`, `writes` en NOMBRE…) ; jamais
   son journal.
 
@@ -1222,7 +1222,11 @@ manifeste la déclare :
   `table` : le nom d'un tableau DU MANIFESTE, celui où le run écrit — exigé d'une recette
   déclarative, écrivable par l'auteur. L'auteur est membre de l'org.
 - **Les rôles** la resserrent : `roles.<r>.recipes: [noms]` (absent = toutes, `[]` =
-  aucune) ; `recipes` compte dans ce qui OUVRE (`apps._CE_QUI_OUVRE`).
+  aucune) ; `recipes` compte dans ce qui OUVRE (`apps._CE_QUI_OUVRE`). Une recette dont
+  le `table` n'est pas ouvert au rôle ne lui est jamais servie ; la nommer dans
+  `roles.<r>.recipes` est refusé à l'écriture. ⚠️ Un rôle qui ouvre ce tableau en lecture
+  seule garde la recette tant que `roles.<r>.recipes` ne la retire pas : c'est le partage
+  du tableau, pas le rôle, qui juge l'écriture du run.
 - **Le run est le LECTEUR** — le modèle d'identité de `start_agent` : un travail hébergé
   de la famille `recette` (la charge EXACTE de `_declencheur_recette.charge`, que la
   garde REST du jeton délégué compare), sans `trigger_id`, marqué `app_id` /
@@ -1231,7 +1235,8 @@ manifeste la déclare :
   des lectures par l'app d'un run d'agent (`_droit_du_run` ne vaut que pour
   `start_agent`). D'où : lecteur et auteur **membres de l'org** (403
   `recipe_members_only` / `app_author_lost_access`) — un invité extérieur ne lance pas de
-  recette —, le tableau écrivable par l'un ET l'autre, un worker `recette` vivant (409
+  recette —, le tableau écrivable par l'un ET l'autre **hors de l'app** (qui ne le tient
+  que par elle, `grant_through_app`, est refusé avant de brûler son jeton), un worker `recette` vivant (409
   `recipe_worker_unavailable`, jugé AVANT de brûler le jeton), un seul lancement de
   cette recette en vol par lecteur dans l'app (409 `run_already_queued`).
 - **Ce que la recette touche** : ce que son exécutant peut toucher — ses lectures ne

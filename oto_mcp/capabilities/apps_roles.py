@@ -271,6 +271,11 @@ def forme(raw: dict, clean: dict, alias_ok) -> list[str]:
                 if inconnues:
                     problems.append(f"{where}.recipes: the app declares no recipe "
                                     f"{', '.join(inconnues)}.")
+                for n in noms:
+                    t = ((clean.get("recipes") or {}).get(n) or {}).get("table")
+                    if t and "tables" in role and t not in role["tables"]:
+                        problems.append(f"{where}.recipes: “{n}” writes into table “{t}”, "
+                                        "which this role doesn't open.")
                 role["recipes"] = [n for n in noms if n not in inconnues]
         if "rows" in r:
             lignes = _lignes_du_role(where, r["rows"], r.get("tables"), clean, role, problems)
@@ -365,14 +370,16 @@ def resserrer(manifest: dict, role: Optional[str]) -> dict:
                       "input": run and bool(agents[a].get("input")) and spec.get("input", True)}
         agents = out
     m["agents"] = agents
-    if "recipes" in r:
-        # Une liste de noms : celles-là SEULES (`[]` : aucune recette pour ce rôle).
-        recettes = {a: v for a, v in (manifest.get("recipes") or {}).items()
-                    if a in r["recipes"]}
-        if recettes:
-            m["recipes"] = recettes
-        else:
-            m.pop("recipes", None)
+    # Une liste de noms : celles-là SEULES (`[]` : aucune recette pour ce rôle). Et jamais
+    # une recette dont le tableau d'écriture n'est pas ouvert à ce rôle : le lecteur de
+    # manifeste du front refuse l'app ENTIÈRE quand une recette nomme un tableau absent.
+    recettes = {a: v for a, v in (manifest.get("recipes") or {}).items()
+                if ("recipes" not in r or a in r["recipes"])
+                and (not v.get("table") or v["table"] in tables)}
+    if recettes:
+        m["recipes"] = recettes
+    else:
+        m.pop("recipes", None)
     m["files"] = bool(manifest.get("files")) and r.get("files", True)
     return m
 
