@@ -46,6 +46,9 @@ def test_l_exemple_est_conforme(doc):
     (lambda d: d["roles"]["prod"]["env"].update(OTO_MCP_MASTER_KEY="x"),
      "OTO_MCP_MASTER_KEY : c'est un secret"),
     (lambda d: d["roles"]["prod"]["env"].update(PORT="1"), "PORT : posée par l'unité"),
+    # L'URL du propriétaire ne va que dans migration.env (docs/role-applicatif.md).
+    (lambda d: d["roles"]["prod"]["env"].update(OTO_MCP_MIGRATION_DATABASE_URL="x"),
+     "OTO_MCP_MIGRATION_DATABASE_URL : l'URL du propriétaire va dans migration.env"),
     (lambda d: d["roles"]["prod"]["env"].update(VARIABLE_INVENTEE="1"),
      "VARIABLE_INVENTEE : variable absente de l'inventaire"),
     (lambda d: d["roles"]["prod"]["env"].update(OTO_ENV="a\nb"), "chaîne sur une ligne"),
@@ -68,10 +71,27 @@ def test_l_exemple_est_conforme(doc):
     # Secret conditionnel : tiré dès que `OTO_FERME_URL` est posée, il ne se déclare pas.
     (lambda d: d["roles"]["prod"].update(secrets_optionnels=["OTO_FERME_TOKEN"]),
      "OTO_FERME_TOKEN n'est pas un secret facultatif"),
+    # Le mode du coffre : Key Manager seul exige le trousseau et refuse la clé plate.
+    (lambda d: d["roles"]["prod"]["env"].update(OTO_MCP_COFFRE_MODE="key_manager"),
+     "OTO_MCP_COFFRE_MODE=key_manager sans OTO_MCP_TROUSSEAU"),
+    (lambda d: (d["roles"]["prod"]["env"].update(OTO_MCP_COFFRE_MODE="key_manager"),
+                d["roles"]["prod"].update(secrets_optionnels=["OTO_MCP_TROUSSEAU",
+                                                              "OTO_MCP_MASTER_KEY"])),
+     "OTO_MCP_MASTER_KEY déclarée alors que OTO_MCP_COFFRE_MODE=key_manager"),
+    (lambda d: d["roles"]["prod"]["env"].update(OTO_MCP_COFFRE_MODE="kms"),
+     "seule valeur admise « key_manager »"),
+    (lambda d: d["roles"]["prod"].update(secrets_optionnels=["OTO_MCP_MASTER_KEY"]),
+     "OTO_MCP_MASTER_KEY n'est pas un secret facultatif"),
 ])
 def test_chaque_ecart_est_nomme(doc, modifier, attendu):
     modifier(doc)
     assert any(attendu in e for e in _refus(doc)), _refus(doc)
+
+
+def test_key_manager_seul_declare_avec_son_trousseau_est_conforme(doc):
+    doc["roles"]["prod"]["env"]["OTO_MCP_COFFRE_MODE"] = "key_manager"
+    doc["roles"]["prod"]["secrets_optionnels"] = ["OTO_MCP_TROUSSEAU"]
+    assert decl.valider(copy.deepcopy(doc)) == doc
 
 
 def test_tous_les_ecarts_sont_nommes_d_un_coup(doc):

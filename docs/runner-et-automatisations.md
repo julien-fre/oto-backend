@@ -1220,7 +1220,18 @@ OpenRouter AUTORISÉS (`Modele.providers`, slugs d'endpoint : `deepinfra/fp8`). 
 les emporte (`charge` → `payload.providers`) et le worker les envoie en `provider.order` +
 `provider.only`, avec `data_collection: deny` : un même id est servi par des dizaines
 d'hôtes, à des prix qui vont du simple au décuple et en quantifications différentes —
-l'épingle rend le tour prévisible et borne son prix. Les modèles
+l'épingle rend le tour prévisible et borne son prix. Un hôte peut cesser de servir un
+modèle : `python -m scripts.hotes_openrouter` (réseau, sans clé, hors CI) compare la liste
+épinglée à ce qu'OpenRouter sert, donne les prix, et sort en erreur si un hôte a disparu.
+Plus aucun hôte épinglé disponible : le tour échoue et le run est clos en `failed` avec la
+réponse d'OpenRouter, sans passer à un hôte hors de la liste.
+
+La liste servie vient toujours du catalogue À LA RÉSERVATION
+(`capabilities/runner_jobs._charge_servie`) : un travail resté en file ou la suite d'un run
+(`continue`) partent avec les hôtes du jour, ceux sur lesquels la région du modèle est
+jugée. Un modèle OpenRouter sorti du catalogue est arrêté à la réservation, raison écrite.
+
+Les modèles
 ouverts sont placés APRÈS les familles d'avant : le défaut proposé ne bouge pas tant qu'une
 famille antérieure est servie.
 
@@ -3320,8 +3331,8 @@ escalade.* La lentille `agents_en_echec` rendait la panne lisible ; rien ne l'an
   montrer, rien ne lui part.
 - **Couper ces courriels** : une personne peut ne plus recevoir les alertes de ses agents
   par courriel — l'agent bloqué ET la clé en panne (`alertes-credential`). Préférence de
-  la PERSONNE, toutes ses orgs : table `agent_alert_email_optouts`, posée et levée dans
-  ses réglages (`GET|PUT /api/me/agent-alert-emails`, capacité `me.agent_alert_emails`),
+  la PERSONNE, toutes ses orgs : table `agent_alert_email_optouts`, posée et levée sur
+  la page « préférences » de son compte (`GET|PUT /api/me/agent-alert-emails`, capacité `me.agent_alert_emails`),
   ou posée sans session par le lien signé du pied de chaque alerte (`/o/a/<token>`,
   `typ` à lui). Écartée par `alerte_agents_bloques.sans_refus`, ouvert sur erreur (une
   lecture ratée écrit à tout le monde). ⚠️ Si TOUS les destinataires d'une org ont
@@ -4112,7 +4123,8 @@ Module : `capabilities/_declencheur_recette.py`.
   `input`, `tools`, `max_*`, `payload_mode`/`payload_fields`), `recipe_immutable` (un agent
   ne devient pas, ni ne cesse d'être, un agent-recette), `unknown_recipe`,
   `recipe_not_published`, `recipe_version_unknown`, `recipe_missing_params`, refus du
-  tableau (`datastore_*`), `recipe_worker_unavailable` (aucun worker `recette` vivant).
+  tableau (`datastore_*`), `recipe_worker_unavailable` (aucun worker `recette` vivant — jugé seulement quand le geste
+  promet une exécution : création allumée, rallumage, `run_now` ; un agent né éteint se pose).
 - **À l'enfilage** (tick, webhook, `run_now`), la recette épinglée est revérifiée ;
   indisponible, l'occurrence est consommée et tracée `refused_recipe_unavailable`, son
   motif (`code: message`) dans `runner_hook_deliveries.reason`, que le propriétaire lit

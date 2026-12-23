@@ -88,9 +88,12 @@ logger = logging.getLogger(__name__)
 # `hunter` y est revenu le 30/11/2026, après en être sorti le 29/11 : « plus de clé
 # Hunter commune » valait pour UNE instance, pas pour le produit. L'interrupteur, propre
 # à chaque instance, est la présence d'une clé plateforme Hunter dans SON coffre.
+# Le 21/12/2026, `hunter` et `serpapi` perdent à leur tour `platform_key_open` : chaque
+# client apporte sa clé ; une clé plateforme ne sert plus que les accordés.
 CHAIN_CONNECTORS = frozenset({
     "fullenrich",                                     # pilote (12/08), flag éteint
-    "serper", "hunter", "apollo", "serpapi", "kaspr", # vague 2 — flag intact
+    "serper", "hunter", "apollo", "serpapi", "kaspr", # vague 2 — flag éteint pour hunter
+                                                      # et serpapi le 21/12/2026
     "reddit",                                         # vague 2 — 0 arête, no-op prouvé
 })
 
@@ -445,9 +448,11 @@ def grant(provider: str, scope: str, daily_quota: Optional[int] = None,
         source="manual", created_by=created_by)
 
 
-def revoke(provider: str, scope: str, label: Optional[str] = None) -> int:
+def revoke(provider: str, scope: str,
+           label: Optional[str] = None) -> "credentials_store.Revocation":
     """Archive les arêtes vivantes de `scope` sur l'instance. L'accès est coupé à la
-    lecture SUIVANTE — rien à invalider, aucun cache à purger.
+    lecture SUIVANTE — rien à invalider, aucun cache à purger. Rend ce qui a été écrit :
+    arêtes archivées, refus posé.
 
     F-046 : sans AUCUNE arête pour ce scope, il n'y avait rien à archiver, donc la chaîne
     restait MUETTE (`platform_rung` → None) et l'appelant retombait sur l'ancien chemin —
@@ -463,26 +468,52 @@ def revoke(provider: str, scope: str, label: Optional[str] = None) -> int:
     servir l'appelant révoqué par l'arête vivante d'une autre clé. L'arête née archivée
     se pose sur la plus récente ; une clé posée ensuite, sans arête, ne rouvre rien
     (`platform_rung` rend le refus vu sur l'autre clé). Une seule transaction : une
-    révocation n'est jamais à moitié faite."""
+    révocation n'est jamais à moitié faite.
+
+    « Toutes ses clés », ce sont aussi celles dont la ligne a quitté le coffre : une
+    arête survit à la suppression de sa clé. Partir des seules lignes laissait ces
+    arêtes vivantes, et la révocation répondait sans rien archiver. On archive donc
+    aussi les arêtes vivantes du scope qui désignent une clé de ce connecteur absente
+    du coffre."""
     grantee = _parse_scope(scope)
     if grantee is None:
-        return 0
-    labels = ([label] if label
-              else [i["label"] for i in credentials_store.list_platform_instances(provider)])
-    if not labels:
-        return 0
-    refs = [instance_ref(lb, provider) for lb in labels]
+        return credentials_store.Revocation()
+    # Les clés au coffre : seules elles reçoivent une arête née archivée. Avec un
+    # `label` absent du coffre, ses arêtes vivantes s'archivent quand même, mais on ne
+    # pose pas de refus sur une clé qui n'existe pas : rien d'écrit, à l'appelant de
+    # le dire.
+    presentes = [instance_ref(i["label"], provider)
+                 for i in credentials_store.list_platform_instances(provider)
+                 if not label or i["label"] == label]
+    refs = [instance_ref(label, provider)] if label else list(presentes)
     with _connect() as conn:
+        if not label:
+            refs += [r for r in _live_refs_of(provider, grantee, conn) if r not in refs]
+        if not refs:
+            return credentials_store.Revocation()
         n = sum(db_grants.revoke_edges(ref, *grantee, conn=conn) for ref in refs)
-        if n == 0 and not any(db_grants.edge_exists(ref, *grantee, conn=conn)
-                              for ref in refs):
+        if n == 0 and presentes and not any(db_grants.edge_exists(ref, *grantee, conn=conn)
+                                            for ref in refs):
             db_grants.insert_grant(
-                resource_id=refs[0], grantor_kind=PLATFORM_SCOPE[0],
+                resource_id=presentes[0], grantor_kind=PLATFORM_SCOPE[0],
                 grantor_id=PLATFORM_SCOPE[1], grantee_kind=grantee[0],
                 grantee_id=grantee[1], constraints={}, source="manual",
                 created_by=None, revoked=True, conn=conn)
-            n = 1
-    return n
+            return credentials_store.Revocation(denied=1)
+    return credentials_store.Revocation(archived=n)
+
+
+def _live_refs_of(provider: str, grantee: tuple[str, str], conn) -> list[str]:
+    """Les refs d'instance plateforme de `provider` où `grantee` a une arête vivante,
+    que la clé soit encore au coffre ou non. Le préfixe `LIKE` dégrossit (un `_` du nom
+    y est un joker) ; le parseur tranche."""
+    prefix = instance_ref("", provider)
+    out: list[str] = []
+    for e in db_grants.live_edges_for_grantee(*grantee, prefix, conn=conn):
+        parsed = parse_instance_ref(e["resource_id"])
+        if parsed is not None and parsed[1] == provider and e["resource_id"] not in out:
+            out.append(e["resource_id"])
+    return out
 
 
 def granted_instances(scope_kind: str, scope_id: str) -> list[dict]:

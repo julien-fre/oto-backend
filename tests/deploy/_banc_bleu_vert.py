@@ -157,6 +157,24 @@ SCENARIOS: dict[str, tuple[str, list[str], str, str, dict[str, str]]] = {
     # Le retour arrière ne lit pas BG_PYTHON : la couleur précédente repart sur son venv.
     "prod-python-retour-arriere": ("oto-backend.sh", ["--rollback"], "prod", "green",
                                    {"BANC_BG_PYTHON": "1"}),
+    # --- Le rôle applicatif (docs/role-applicatif.md) ---
+    # Régime posé (.env du service ET migration.env) : le schéma du tag est joué sous le
+    # propriétaire, dans l'arbre installé, AVANT le démarrage de la couleur.
+    "prod-role-applicatif": ("oto-backend.sh", [TAG], "prod", "blue",
+                             {"BANC_REGIME": "applicatif"}),
+    # Le rôle est déclaré au service mais migration.env manque : refus, rien ne démarre.
+    "prod-role-sans-migration-env": ("oto-backend.sh", [TAG], "prod", "blue",
+                                     {"BANC_REGIME": "sans-migration-env"}),
+    # L'étape des migrations échoue : la couleur ne démarre pas, rien ne bascule.
+    "prod-role-preparer-ko": ("oto-backend.sh", [TAG], "prod", "blue",
+                              {"BANC_REGIME": "applicatif", "BANC_PREPARER_KO": "1"}),
+    # migration.env n'est pas root:root 600 : refus, rien ne démarre.
+    "prod-role-migration-env-ouvert": ("oto-backend.sh", [TAG], "prod", "blue",
+                                       {"BANC_REGIME": "applicatif",
+                                        "BANC_MIGRATION_ENV_DROITS": "root:root 644"}),
+    # Le rôle déclaré au service n'est pas celui de migration.env : refus.
+    "prod-role-differents": ("oto-backend.sh", [TAG], "prod", "blue",
+                             {"BANC_REGIME": "roles-differents"}),
     "vidange": ("oto-mcp-drain.sh", ["oto-mcp", "blue", "9103", "120"], "prod", "green", {}),
 }
 
@@ -242,8 +260,15 @@ fi
 [ -n "${BANC_UV_SYNC_KO:-}" ] && exit 1
 exit 0''',
     "ss": "exit 0",
-    "systemd-run": "exit 0",
+    "systemd-run": r'''
+case "$*" in *"base preparer"*) [ -n "${BANC_PREPARER_KO:-}" ] && exit 1 ;; esac
+exit 0''',
     "journalctl": "exit 0",
+    # Les droits de migration.env (root:root 600 attendu) : dictés par le banc, qui
+    # n'écrit pas en root ; tout autre fichier, le vrai `stat`.
+    "stat": r'''
+case "$*" in *migration.env*) echo "${BANC_MIGRATION_ENV_DROITS:-root:root 600}"; exit 0 ;; esac
+exec /usr/bin/stat "$@"''',
     "flock": "exit 0",
     "sleep": "exit 0",
     "date": r'''
@@ -334,6 +359,14 @@ def _preparer(racine: pathlib.Path, deploy: pathlib.Path, env: str, active: str,
             for u in ("oto-mcp-maintenance.service", "oto-mcp-maintenance.timer",
                       "oto-journal-archive.service", "oto-journal-archive.timer"):
                 (arbre / "deploy" / u).write_text(f"# {u} de la couleur {couleur}\n")
+    regime = variantes.get("BANC_REGIME")
+    if regime:
+        (racine / "opt/oto-mcp").mkdir(parents=True)
+        (racine / "opt/oto-mcp/.env").write_text("OTO_MCP_APP_ROLE=oto_app\n")
+        if regime in ("applicatif", "roles-differents"):
+            (racine / "etc/oto-mcp/migration.env").write_text(
+                f"OTO_MCP_APP_ROLE={'oto_app' if regime == 'applicatif' else 'autre_role'}\n"
+                "OTO_MCP_MIGRATION_DATABASE_URL=postgresql://proprietaire@base/oto\n")
     if variantes.get("BANC_BG_PYTHON"):
         bg_python = pathlib.Path(r + BG_PYTHON)
         bg_python.parent.mkdir(parents=True)

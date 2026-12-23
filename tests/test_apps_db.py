@@ -106,7 +106,8 @@ def test_migration_aller_retour(live, pg_module_dsn):
     command.stamp(_alembic(), _SOUS_LA_DERNIERE_IRREVERSIBLE)
     # Les tables nées AU-DESSUS de ce point qui pointent `apps` (`app_table_access`,
     # `app_reads`, `20261209_0852_app_roles`) ne descendent pas avec lui : on les retire à la main,
-    # comme leur propre révision le ferait (`app_row_files` aussi, `20261217_1600`).
+    # comme leur propre révision le ferait (`app_row_files` aussi,
+    # `20261223_1513_app_row_files`).
     with psycopg.connect(pg_module_dsn, autocommit=True) as c:
         c.execute("DROP TABLE IF EXISTS app_reads")
         c.execute("DROP TABLE IF EXISTS app_row_files")

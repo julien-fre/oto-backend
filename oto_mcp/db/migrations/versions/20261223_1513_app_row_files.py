@@ -7,8 +7,9 @@ stockage média sous `app-files/<app_id>/` (l'app par laquelle le fichier est ar
 **Verrous.** `AccessExclusiveLock` sur la table neuve (vide) ; les clés étrangères vers
 `user_datastores` et `apps` prennent un `ShareRowExclusiveLock` bref. `lock_timeout` 5 s.
 
-**Ordre avec le code : indifférent.** Le démarrage pose la même table ; l'ancien code
-l'ignore.
+**Ordre avec le code : indifférent.** Le schéma du démarrage (`init_db`, joué sous le rôle
+applicatif par `oto-mcp base preparer` avant la montée) pose la même table ; l'ancien code
+l'ignore. Ses droits sont dans `db/droits_du_role.py`, rejoués après la révision.
 
 **Ni le tableau ni l'app supprimés ne laissent d'objet orphelin** : `ns_id` et `app_id`
 sont `ON DELETE SET NULL` — la ligne de fichier reste, et la purge de maintenance
@@ -18,8 +19,8 @@ grâce, comme pour une ligne de tableau supprimée.
 Retour arrière : retire la table (les objets restent sur le stockage — les purger
 d'abord).
 
-Révision : 20261217_1600_app_row_files
-Précédente : 20261216_1105_triggers_recette
+Révision : 20261223_1513_app_row_files
+Précédente : 20261222_1200_lect_purge_definer
 """
 from __future__ import annotations
 
@@ -27,8 +28,8 @@ from alembic import op
 
 from oto_mcp.db.schema.apps import FICHIERS_DE_LIGNE
 
-revision = "20261217_1600_app_row_files"
-down_revision = "20261216_1105_triggers_recette"
+revision = "20261223_1513_app_row_files"
+down_revision = "20261222_1200_lect_purge_definer"
 branch_labels = None
 depends_on = None
 

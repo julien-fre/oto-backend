@@ -14,7 +14,9 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           de OTO_JOURNAL_REVISIONS_RETENTION_DAYS (90 j),
                                           sauf l'import d'une ligne vivante (oto#273)
     oto-mcp maintenance blocks        re-projection du corps des nœuds en blocs
-    oto-mcp maintenance key-indexes   index d'unicité de clé métier par namespace
+    oto-mcp maintenance key-indexes   vérification EN LECTURE SEULE de la clé métier
+                                          matérialisée (index unique valide, aucun
+                                          `ds_bkey_*` survivant, aucune `bkey` fausse)
     oto-mcp maintenance instagram-tokens  renouvellement des autorisations
                                           Instagram avant leur terme
     oto-mcp maintenance unipile-fin-de-droit  préavis puis suppression chez unipile
@@ -123,7 +125,19 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             Logto, sans jamais fermer de session —
                                             À BLANC par défaut — PAS un travail : voir
                                             plus bas
-    oto-mcp maintenance key-index-rebuild   (#421 — voir plus bas, PAS dans `all`)
+    oto-mcp maintenance rechiffrer-coffre [--apply | --verifier] [--lot N]
+                                            passe sous la clé d'écriture du coffre
+                                            (`OTO_MCP_CLE_ECRITURE`) toute valeur de
+                                            `COLONNES_CHIFFREES` qui n'y est pas encore,
+                                            par lots validés un à un, sous condition —
+                                            À BLANC par défaut ; relancée sous
+                                            l'écriture `01`, c'est le retour arrière
+                                            (docs/connector-vault.md) — PAS un travail :
+                                            voir plus bas
+    oto-mcp maintenance cles-en-doublon     fusionne les lignes d'un même tableau qui
+                                            portent la même clé métier (la révision de
+                                            `bkey` les refuse) — À BLANC par défaut,
+                                            `--apply` pour écrire, PAS dans `all`
     oto-mcp maintenance journal-tokens      purge rétroactive des jetons écrits en
                                             clair dans le journal (#558) — À BLANC
                                             par défaut, `--apply` pour écrire
@@ -133,15 +147,23 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             multi-champs — À BLANC par défaut,
                                             `--apply` pour écrire, `--strict` pour
                                             qu'une clé illisible sorte en erreur
+    oto-mcp maintenance cles-transcription-finies
+                                            vide la clé d'API chiffrée des travaux de
+                                            transcription finis qui la portent encore,
+                                            par lots — À BLANC par défaut (des comptes
+                                            par statut), `--apply` pour écrire ; jamais
+                                            un travail en file ou en cours ; s'il reste
+                                            des clés après `--apply`, sortie 1 même
+                                            sans `--strict`
 
 Trois propriétés qu'aucun de ces travaux ne perd en changeant de porte :
 **idempotents** (les rejouer ne change rien), **fail-open par travail** (un échec
 est journalisé, les autres continuent, le code de sortie reste 0 sauf `--strict`),
 **journalisés** (une ligne par travail, avec sa durée et son compte).
 
-⚠️ **La base est PARTAGÉE prod/preprod.** Le timer n'est posé que côté PROD
-(`deploy/oto-backend.sh`) : deux exécutants sur la même base ne feraient que se
-disputer les mêmes lignes.
+⚠️ **Un seul exécutant par base.** Le timer est posé par la livraison
+(`deploy/oto-backend.sh`), une fois par instance : deux exécutants sur la même base ne
+feraient que se disputer les mêmes lignes.
 """
 from __future__ import annotations
 
@@ -259,63 +281,59 @@ def blocks(*, dry_run: bool = False) -> dict:
 
 
 def key_indexes(*, dry_run: bool = False) -> dict:
-    """Pose l'index UNIQUE de clé métier des namespaces qui en déclarent une (#109 ch.3).
+    """VÉRIFIE la clé métier matérialisée, en lecture seule (`db/cle_metier.py`).
 
-    Sorti du boot parce que son coût est le NOMBRE DE NAMESPACES, pas leur contenu, et
-    que ce nombre ne fait que croître : 204 namespaces à clé le 2026-08-28, un
-    aller-retour chacun pour vérifier que l'index est là — 644 ms mesurées, payées
-    trois fois par boot (`init_db` était appelé trois fois), pour zéro index manquant.
+    Ce travail posait l'index `ds_bkey_<ns>` des tableaux à clé qui en manquaient, et
+    fusionnait leurs doublons au passage : du DDL et des suppressions, chaque jour, sous
+    le compte du service. La clé vit désormais dans `datastore_rows.bkey`, sous UN index
+    unique posé par révision : plus rien à poser. Il reste à VOIR, chaque jour :
 
-    Fail-open PAR namespace : un tableau récalcitrant est journalisé et n'empêche ni
-    les autres, ni le reste de la maintenance. Son chemin d'écriture reste
-    l'applicatif historique tant que son index n'est pas posé.
-    """
+    - l'index `uq_datastore_rows_bkey` posé et valide ;
+    - aucun `ds_bkey_*` survivant (l'ancien code, servi pendant une bascule, en reposait
+      un à chaque pose de clé ; il impose son unicité à une clé qui peut changer) — le
+      retrait est `DROP INDEX CONCURRENTLY <nom>`, sous le propriétaire ;
+    - aucune ligne dont la `bkey` n'est pas celle que la règle rend.
+
+    Un écart se JOURNALISE en erreur, nommé ; rien n'est corrigé ici. `dry_run` ne change
+    rien : ce travail n'écrit jamais."""
+    from .db import cle_metier
+    from .db._conn import _connect
+    with _connect() as conn:
+        out = cle_metier.verifier(conn)
+    if not out["ok"]:
+        logger.error("clé métier : écart — index %s, anciens index %s, lignes fausses %s",
+                     out["index"], out["anciens_index"], out["ecarts"])
+    return out
+
+
+def cles_en_doublon(*, dry_run: bool = True) -> dict:
+    """Fusionne les lignes d'un même tableau qui portent la même clé métier DÉCLARÉE.
+
+    Le remède que nomme la révision de `bkey` quand elle refuse (`DoublonsDeCle`) : un
+    tableau dont la clé n'avait pas son `ds_bkey_<ns>` a pu recevoir des doublons, et
+    l'index unique ne se construit pas par-dessus. La fusion est celle que faisait la
+    maintenance quotidienne avant elle (`datastore_merge_key_duplicates`) : les données
+    se fusionnent dans la ligne la plus ancienne, les autres sont SUPPRIMÉES. C'est un
+    acte : à blanc par défaut (la liste des tableaux et des clés en doublon), `--apply`
+    pour écrire. Une fois l'index posé, aucun doublon ne naît plus."""
     from . import geste
     from .db import datastore as ds
-    targets = ds.datastores_with_key()
-    manquants = [ns for ns in targets if not ds.datastore_has_key_index(ns["id"])]
+    tableaux = []
+    for ns in ds.datastores_with_key():
+        groupes = ds.datastore_key_dup_groups(ns["id"], ns["key"])
+        if groupes:
+            tableaux.append({"ns_id": int(ns["id"]), "cle": ns["key"], "groupes": groupes})
     if dry_run:
-        return {"namespaces": len(targets), "missing": len(manquants)}
-    poses, resorbes, echecs = 0, 0, 0
-    for ns in manquants:
-        try:
-            # Travail de fond : `system` / `service:maintenance` au journal (oto#273).
-            with geste.interne("maintenance"):
-                removed = ds.datastore_merge_key_duplicates(ns["id"], ns["key"])
-            # `bornee=False` : travail de FOND. Les bornes du DDL à chaud existent
-            # pour qu'un appel de requête n'attende pas ; ici, attendre son tour ne
-            # dessert personne — et borner garantirait qu'un index sur une table très
-            # occupée ne se pose jamais.
-            ds.datastore_ensure_key_index(ns["id"], ns["key"], bornee=False)
-            poses += 1
-            resorbes += removed
-            if removed:
-                logger.info("key-index ns=%s key=%s : %d doublon(s) résorbé(s)",
-                            ns["id"], ns["key"], removed)
-        except Exception:
-            echecs += 1
-            logger.warning("key-index ns=%s : échec (fail-open)", ns.get("id"),
-                           exc_info=True)
-    return {"namespaces": len(targets), "posed": poses,
-            "duplicates_merged": resorbes, "failed": echecs}
-
-
-def key_index_rebuild(*, dry_run: bool = False) -> dict:
-    """Reconstruit TOUS les index de clé métier sur l'expression polymorphe (#318).
-
-    ⚠️ **Ce travail n'a jamais tourné en production** (oto-backend#421) : son appel
-    était placé après une boucle dont chaque branche `return` ou `raise`, donc aucun
-    chemin ne l'atteignait. Le lot 0 retire l'appel mort et met la fonction ici, où
-    elle est appelable — **délibérément hors de `all` et sans timer** : la faire
-    tourner pour la première fois est une décision qui change l'état de la production,
-    pas un effet de bord de sortie de maintenance.
-    """
-    from .db import _init
-    if dry_run:
-        from .db import datastore as ds
-        return {"namespaces": len(ds.datastores_with_key()),
-                "note": "aucun index reconstruit (dry-run) — cf. oto-backend#421"}
-    return {"rebuilt": _init.migrate_business_key_indexes()}
+        return {"tableaux": tableaux}
+    fusionnees = 0
+    for t in tableaux:
+        # Travail de fond : `system` / `service:maintenance` au journal (oto#273).
+        with geste.interne("maintenance"):
+            n = ds.datastore_merge_key_duplicates(t["ns_id"], t["cle"])
+        logger.info("cles-en-doublon ns=%s key=%s : %d ligne(s) fusionnée(s)",
+                    t["ns_id"], t["cle"], n)
+        fusionnees += n
+    return {"tableaux": tableaux, "lignes_supprimees": fusionnees}
 
 
 def journal_tokens(*, dry_run: bool = True) -> dict:
@@ -328,9 +346,9 @@ def journal_tokens(*, dry_run: bool = True) -> dict:
     quel code, quelle durée) reste, elle cesse seulement de nommer le secret.
 
     ⚠️ **À BLANC PAR DÉFAUT, et hors de `all`.** Elle réécrit des lignes servies
-    aux lentilles de supervision sur une base PARTAGÉE prod/preprod : la lancer est
-    une décision, pas un effet de bord de sortie de maintenance. Même règle que
-    `key-index-rebuild` (#421). `--apply` pour écrire.
+    aux lentilles de supervision de l'instance : la lancer est une décision, pas un
+    effet de bord de sortie de maintenance. `--apply` pour
+    écrire.
 
     Ce qu'elle purge est DÉRIVÉ de la table de routes servie et du registre de
     capacités, jamais d'une liste tenue à la main — c'est la même déclaration que
@@ -356,6 +374,49 @@ def journal_tokens(*, dry_run: bool = True) -> dict:
     return out
 
 
+class ActeInacheve(RuntimeError):
+    """Un acte appliqué n'est pas allé au bout : `run` sort en erreur même sans
+    `--strict` (le fail-open vaut pour les routines du timer, pas pour un acte lancé à
+    la main, dont l'opérateur doit savoir qu'il faut le relancer)."""
+
+
+def cles_transcription_finies(*, dry_run: bool = True) -> dict:
+    """Vide la clé d'API chiffrée des travaux de transcription FINIS (`done`, `failed`)
+    qui la portent encore : ceux finis avant que la fin ne la vide d'elle-même
+    (`db/transcription.py`). Une clé de client dont on n'a plus l'usage ne se garde pas.
+
+    ⚠️ **C'est une SUPPRESSION, et un acte** : à blanc par défaut et hors de `all`. Sur
+    une base servie, elle se lance à part, sur accord, `--apply` pour écrire. À blanc,
+    elle compte par statut ; appliquée, elle vide par lots courts
+    (`LOT_PURGE_CLES`) jusqu'à ce qu'il n'y ait plus rien. Un travail `pending` ou
+    `running` n'est jamais touché : le worker en a besoin. Le rapport ne porte que des
+    comptes, jamais une valeur. Rejouée, elle ne trouve plus rien.
+
+    Usage : `oto-mcp maintenance cles-transcription-finies` (à blanc), puis
+    `oto-mcp maintenance cles-transcription-finies --apply`. Si des clés restent après
+    `--apply` (lignes tenues par une autre écriture, sautées), elle lève `ActeInacheve`
+    et la commande sort en code 1, même sans `--strict` : la relancer."""
+    from .db import transcription as tr
+    out: dict = {"applied": not dry_run, "a_vider": tr.compter_cles_des_travaux_finis()}
+    if dry_run:
+        return out
+    videes = {s: 0 for s in tr.STATUTS_FINIS}
+    lots = 0
+    while True:
+        lot = tr.vider_cles_des_travaux_finis()
+        if not any(lot.values()):
+            break
+        lots += 1
+        for s, n in lot.items():
+            videes[s] += n
+    out.update(videes=videes, lots=lots, reste=tr.compter_cles_des_travaux_finis())
+    if any(out["reste"].values()):
+        # Des lignes sautées (`SKIP LOCKED` : une autre écriture les tenait) : l'acte n'est
+        # pas allé au bout, la sortie le dit, `--strict` ou non.
+        raise ActeInacheve(f"cles-transcription-finies : il reste des clés à vider {out}")
+    return out
+
+
 def check_boot(*, dry_run: bool = True) -> dict:
     """Rejoue l'ORDRE DU BOOT (DDL assemblé PUIS les ALTER) en transaction ANNULÉE.
 
@@ -376,9 +437,7 @@ def check_boot(*, dry_run: bool = True) -> dict:
 
 # Ce que `all` enchaîne — l'ordre compte : les purges d'abord (elles réduisent ce que les
 # deux suivants ont à regarder), la re-projection ensuite, les index en dernier
-# (seuls à poser du DDL). `key-index-rebuild` et `check-boot` n'y sont PAS : le
-# premier change l'état de la prod pour la première fois (#421), le second est un
-# diagnostic.
+# Aucun ne pose de DDL. `check-boot` n'y est PAS : c'est un diagnostic.
 def residu_projete(*, dry_run: bool = True) -> dict:
     """Retire de `nodes` l'image que la recopie y déposait à chaque boot.
 
@@ -872,8 +931,8 @@ def cles_plateforme_au_format(*, dry_run: bool = True) -> dict:
     passe par `preparer_pose` (`cles_plateforme_format`). Le rapport ne porte que
     connecteur, libellé, compte et verdict — jamais une valeur.
 
-    ⚠️ **À BLANC PAR DÉFAUT, et hors de `all`** : elle réécrit le coffre d'une base
-    PARTAGÉE prod/preprod, une fois. Une clé illisible lève AVANT toute écriture : rien
+    ⚠️ **À BLANC PAR DÉFAUT, et hors de `all`** : elle réécrit le coffre de l'instance,
+    une fois. Une clé illisible lève AVANT toute écriture : rien
     n'est réécrit, et `--strict` en fait un code de sortie 1."""
     from . import cles_plateforme_format
     return cles_plateforme_format.remettre_au_format(dry_run=dry_run)
@@ -917,8 +976,7 @@ def slack_agent_posts(*, dry_run: bool = False) -> dict:
 def lectures_sensibles(*, dry_run: bool = False) -> dict:
     """Purge le journal des lectures sensibles (#2029, `docs/lectures-sensibles.md`) au-delà
     de la durée posée pour CHAQUE org, ou d'un an sans durée posée — la seule suppression
-    de ce journal en ajout seul. Timer quotidien, prod seulement : la préprod partage la
-    base."""
+    de ce journal en ajout seul. Timer quotidien."""
     from .db import lectures_sensibles as journal
     if dry_run:
         return {"purgeables": journal.compter_purgeables()}
@@ -1050,15 +1108,108 @@ def effacements(*, dry_run: bool = False) -> dict:
     return travail.passer(dry_run=dry_run)
 
 
+def role_applicatif(*, dry_run: bool = False) -> dict:
+    """La sonde du rôle applicatif (docs/role-applicatif.md) : relit, sous la connexion du
+    service, que le rôle déclaré n'est qu'un rôle applicatif et que ses droits sont
+    EXACTEMENT ceux de la table (`db/droits_du_role.py`). Lève sur tout écart — un geste de
+    l'hébergeur sur les droits d'un rôle REMPLACE ses GRANT ; seule l'étape des migrations
+    les rejoue. Lecture seule : `--dry-run` n'y change rien. Régime d'avant la bascule :
+    rien à comparer.
+
+    **Un écart alerte l'équipe** (hors `--dry-run`), sur une instance qui déclare le régime
+    (`_instance_basculee`) : le courriel d'équipe aux admins de plateforme de l'instance
+    (`alertes_equipe`), et le suivi d'erreurs. Ailleurs, un avertissement au journal. Une
+    base injoignable n'est pas un écart : son propre message, sans courriel. Puis l'erreur
+    remonte, journalisée par `run`, dont la sortie reste 0 hors `--strict`."""
+    from . import role_applicatif as regime
+    try:
+        return regime.sonde()
+    except Exception as e:
+        if not dry_run:
+            _signaler_role_applicatif(e)
+        raise
+
+
+def _instance_basculee() -> bool:
+    """L'instance déclare le régime du rôle applicatif : `OTO_MCP_APP_ROLE` posée, ou
+    `OTO_MCP_ROLE_APPLICATIF_EXIGE` à oui — ou illisible, une déclaration tout de même."""
+    from . import interrupteurs, role_applicatif as regime
+    if regime.role_declare() is not None:
+        return True
+    try:
+        return regime.regime_exige()
+    except interrupteurs.InterrupteurIllisible:
+        return True
+
+
+#: Les SQLSTATE d'une base qui ne répond pas : connexion (classe 08), arrêt ou démarrage
+#: du serveur (57P01 à 57P03). Sans SQLSTATE : l'échec est côté client (pool, réseau).
+_INJOIGNABLE_ETATS = ("57P01", "57P02", "57P03")
+
+
+def _base_injoignable(e: BaseException) -> bool:
+    import psycopg
+    if not isinstance(e, psycopg.OperationalError):
+        return False
+    etat = getattr(e, "sqlstate", None)
+    return etat is None or etat.startswith("08") or etat in _INJOIGNABLE_ETATS
+
+
+def _signaler_role_applicatif(e: BaseException) -> None:
+    """Ce que la sonde du rôle applicatif dit d'un échec : rien de plus que l'erreur au
+    journal sur une instance qui ne déclare pas le régime ; une base injoignable, au
+    journal et au suivi d'erreurs ; un écart, l'alerte de l'équipe."""
+    if not _instance_basculee():
+        logger.warning("maintenance role-applicatif : instance qui ne déclare pas le régime "
+                       "du rôle applicatif — aucune alerte (%s)", type(e).__name__)
+        return
+    if _base_injoignable(e):
+        logger.error("maintenance role-applicatif : base injoignable, la sonde n'a rien "
+                     "relu (%s)", type(e).__name__)
+        _suivi_role_applicatif(f"role-applicatif : base injoignable ({type(e).__name__})")
+        return
+    _alerter_role_applicatif(f"{type(e).__name__} : {e}")
+
+
+def _suivi_role_applicatif(message: str) -> None:
+    try:
+        import sentry_sdk
+        sentry_sdk.capture_message(message, level="error")
+    except Exception:  # noqa: SILENT — le suivi indisponible n'empêche pas le reste
+        pass
+
+
+def _alerter_role_applicatif(ecart: str) -> None:
+    """Le courriel d'équipe et le suivi d'erreurs d'un écart de la sonde du rôle
+    applicatif. Personne à qui écrire, ou un envoi refusé : une ligne ERROR. Ne lève pas :
+    l'écart lui-même remonte par l'appelant."""
+    _suivi_role_applicatif(f"role-applicatif : {ecart}")
+    try:
+        from . import alertes_equipe, email_templates
+        equipe = alertes_equipe.destinataires()
+        if not equipe:
+            logger.error("maintenance role-applicatif : aucun admin de plateforme actif sur "
+                         "l'instance — alerte NON envoyée")
+            return
+        for adresse in equipe:
+            if not email_templates.send_role_applicatif_email(adresse, ecart=ecart):
+                logger.error("maintenance role-applicatif : alerte refusée pour une adresse "
+                             "de l'équipe")
+    except Exception as e:  # noqa: SILENT — dit au journal, l'écart remonte par l'appelant
+        logger.error("maintenance role-applicatif : alerte NON envoyée (%s)",
+                     type(e).__name__)
+
+
 _TRAVAUX: dict[str, Callable[..., dict]] = {
     "journal-jour": journal_jour,
     "retention": retention,
     "revisions": revisions,
     "blocks": blocks,
     "key-indexes": key_indexes,
-    "key-index-rebuild": key_index_rebuild,
+    "cles-en-doublon": cles_en_doublon,
     "journal-tokens": journal_tokens,
     "cles-plateforme-au-format": cles_plateforme_au_format,
+    "cles-transcription-finies": cles_transcription_finies,
     "check-boot": check_boot,
     "residu-projete": residu_projete,
     "portee-observation": portee_observation,
@@ -1077,10 +1228,12 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "higgsfield-jobs": higgsfield_jobs,
     "effacements": effacements,
     "lectures-sensibles": lectures_sensibles,
+    "role-applicatif": role_applicatif,
 }
 # Travaux dont l'écriture est un ACTE, pas une routine : à blanc par défaut, et
 # c'est `--apply` qui écrit. Ils ne sont dans aucun timer et jamais dans `all`.
-_ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format")
+_ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format",
+          "cles-en-doublon", "cles-transcription-finies")
 # ⚠️ `alertes-credential` est dans `_ALL` — donc dans le timer quotidien — ET son
 # envoi est fermé par `OTO_ALERTE_CREDENTIAL`. Les deux ensemble sont le dispositif :
 # le mécanisme tourne dès le tag (on voit ce qui partirait), l'effet attend une
@@ -1097,16 +1250,16 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format")
 # (`OTO_ACTIVATION` vide) il ne lit rien.
 # Elle lit `org_entitlements`, qu'oto-commerce tient seul (#1097) : aucun travail d'ici
 # ne le réaligne avant elle.
-# ⚠️ `effacements` aussi, et c'est le timer quotidien (prod seulement) qui le tire : la
-# préprod partage la base, elle ne doit jamais purger. Une purge attend l'échéance des
-# jetons des comptes supprimés (une heure) : elle se termine au tir du lendemain.
+# ⚠️ `effacements` aussi, et c'est le timer quotidien qui le tire. Une purge attend
+# l'échéance des jetons des comptes supprimés (une heure) : elle se termine au tir du
+# lendemain.
 # ⚠️ `journal-jour` est EN TÊTE de `_ALL` : la veille doit être consolidée tôt, avant
 # qu'un travail plus long (re-projection, index) ne consomme la fenêtre du timer.
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
         "instagram-tokens", "unipile-fin-de-droit", "unipile-orphelins", "apollo-phones",
         "activation", "digest-lecteurs", "copilot",
-        "app-files", "app-row-files", "app-reads", "slack-agent-posts", "higgsfield-jobs", "effacements",
-        "lectures-sensibles")
+        "app-files", "app-row-files", "app-reads", "slack-agent-posts", "higgsfield-jobs",
+        "effacements", "lectures-sensibles", "role-applicatif")
 
 
 def run(noms: list[str], *, dry_run: bool = False, strict: bool = False) -> int:
@@ -1115,8 +1268,9 @@ def run(noms: list[str], *, dry_run: bool = False, strict: bool = False) -> int:
     **Fail-open par défaut** : un travail qui casse est journalisé et n'empêche pas les
     suivants, et le code reste 0 — un timer de maintenance qui rougit pour une purge
     ratée réveille quelqu'un pour rien. `--strict` inverse ce choix, pour la CI.
+    Exception : un acte appliqué inachevé (`ActeInacheve`) sort en 1 quoi qu'il arrive.
     """
-    echecs = 0
+    echecs = inacheves = 0
     for nom in noms:
         fn = _TRAVAUX[nom]
         debut = time.monotonic()
@@ -1125,11 +1279,12 @@ def run(noms: list[str], *, dry_run: bool = False, strict: bool = False) -> int:
             logger.info("maintenance %s%s : %.0f ms — %s", nom,
                         " (à blanc)" if dry_run else "",
                         (time.monotonic() - debut) * 1000, out)
-        except Exception:
+        except Exception as e:
             echecs += 1
+            inacheves += isinstance(e, ActeInacheve)
             logger.error("maintenance %s : ÉCHEC après %.0f ms", nom,
                          (time.monotonic() - debut) * 1000, exc_info=True)
-    return 1 if (echecs and strict) else 0
+    return 1 if (inacheves or (echecs and strict)) else 0
 
 
 # Codes de sortie d'`index-concurrents`. Ce n'est PAS un travail : un travail est
@@ -1366,6 +1521,63 @@ def jetons_de_lien(argv: list[str]) -> int:
     return LIENS_RESTE if rangement.reste(rapport) else LIENS_FAIT
 
 
+# Codes de sortie de `rechiffrer-coffre` — ceux de `jetons-de-lien`. Un geste
+# d'exploitant joué sous le lanceur de l'instance (il lui faut le trousseau entier).
+RECHIFFRER_FAIT = 0
+RECHIFFRER_REFUS = 1     # des valeurs illisibles : appliqué, arrêt nommé sur la première
+                         # (les lots déjà validés le restent, le lot en cours n'a rien
+                         # écrit) ; à blanc et `--verifier`, la liste entière
+RECHIFFRER_ERREUR = 2    # aucune clé, déclaration incohérente, base injoignable
+RECHIFFRER_RESTE = 3     # à blanc : il y a à rechiffrer ; appliqué : relancer
+
+
+def rechiffrer_coffre(argv: list[str]) -> int:
+    """`oto-mcp maintenance rechiffrer-coffre` : le rechiffrement de fond du coffre sous
+    la clé d'écriture (`rechiffrement_coffre.py`). À blanc par défaut."""
+    from . import crypto
+    from . import rechiffrement_coffre as rc
+    p = argparse.ArgumentParser(
+        prog="oto-mcp maintenance rechiffrer-coffre",
+        description=("Passe sous la clé d'écriture du coffre (OTO_MCP_CLE_ECRITURE) toute "
+                     "valeur chiffrée qui n'y est pas encore : déchiffrée par le trousseau, "
+                     "rechiffrée, vérifiée, puis écrite sous condition, par lots validés un "
+                     "à un. À blanc par défaut ; n'imprime que des comptes, et les valeurs "
+                     "illisibles par leur table et leur clé primaire."))
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true",
+                      help="écrit ; sans lui, tout est vérifié et rien n'est écrit")
+    mode.add_argument("--verifier", action="store_true",
+                      help=("ouvre TOUTES les valeurs, celles déjà sous la clé d'écriture "
+                            "comprises, et n'écrit rien"))
+    p.add_argument("--lot", type=int, default=rc.LOT_PAR_DEFAUT,
+                   help=f"lignes par transaction ({rc.LOT_PAR_DEFAUT} par défaut)")
+    args = p.parse_args(argv)
+    if args.lot < 1:
+        p.error("--lot : un entier positif")
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        rapport = rc.rechiffrer(appliquer=args.apply, verifier=args.verifier, lot=args.lot)
+    except crypto.TrousseauRefuse as e:
+        print(f"REFUS : {e}", file=sys.stderr)
+        return RECHIFFRER_ERREUR
+    except rc.ValeurIllisible as e:
+        print(f"REFUS : {e} — arrêt ; le lot en cours n'a rien écrit, les lots déjà "
+              "validés le restent (relancer à blanc pour les lister toutes)", file=sys.stderr)
+        return RECHIFFRER_REFUS
+    except Exception as e:
+        # Le type seul, sans trace : un message de pilote pourrait citer une valeur de la
+        # requête (une enveloppe), et le rapport n'en porte jamais.
+        logger.error("rechiffrer-coffre : ERREUR %s — les lots déjà validés le restent ; "
+                     "relancer à blanc pour voir ce qui reste", type(e).__name__)
+        return RECHIFFRER_ERREUR
+    print("\n".join(rc.lignes_du_rapport(rapport)))
+    if rapport["illisibles"]:
+        return RECHIFFRER_REFUS
+    return RECHIFFRER_RESTE if rc.reste(rapport) else RECHIFFRER_FAIT
+
+
 # ── Les copies du coffre des connecteurs renommés ─────────────────────────────────────
 # Un connecteur renommé garde son coffre par une COPIE re-chiffrée (l'AAD porte le nom du
 # connecteur : la clé maîtresse est requise, une révision Alembic ne peut pas la faire).
@@ -1459,6 +1671,40 @@ def apps_lecteurs_actifs(argv: list[str]) -> int:
         return LECTEURS_ERREUR
     print("\n".join(lecteurs.lignes_du_rapport(rapport)))
     return LECTEURS_RESTE if lecteurs.reste(rapport) else LECTEURS_FAIT
+
+
+# Codes de sortie d'`apps-standard`. Une lecture d'exploitant, avant d'allumer
+# `OTO_APPS_STANDARD_SECURITE_EXIGE` ; l'issue se lit au code.
+STANDARD_FAIT = 0
+STANDARD_ERREUR = 2   # base injoignable ou lecture en échec
+STANDARD_RESTE = 3    # une app exposée est hors standard en ligne : allumer refuserait
+
+
+def apps_standard(argv: list[str]) -> int:
+    """`oto-mcp maintenance apps-standard` : le compte à blanc du standard de sécurité
+    des apps (`apps_standard_compte.py`). Lecture seule ; imprime des identifiants
+    d'app et des comptes."""
+    argparse.ArgumentParser(
+        prog="oto-mcp maintenance apps-standard",
+        description=("Compte à blanc, en lecture seule, ce que le standard de sécurité "
+                     "des apps refuserait une fois OTO_APPS_STANDARD_SECURITE_EXIGE "
+                     "allumé : pour chaque app (archivées comprises), son exposition "
+                     "(partages Utiliser vivants et en attente, prêt act_as), les "
+                     "violations de sa version en ligne avec les périmètres de ses "
+                     "partages, puis celles de son brouillon, et les tableaux bornés "
+                     "sous plusieurs alias. N'imprime que des identifiants d'app et des "
+                     "comptes.")).parse_args(argv)
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from . import apps_standard_compte as compte
+    try:
+        lignes = compte.compter()
+    except Exception:
+        logger.error("apps-standard : ERREUR — lecture en échec", exc_info=True)
+        return STANDARD_ERREUR
+    print("\n".join(compte.lignes_du_rapport(lignes)))
+    return STANDARD_RESTE if compte.reste(lignes) else STANDARD_FAIT
 
 
 # Codes de sortie d'`images-connues-reprise`. Un geste d'exploitant, joué une fois le lot
@@ -1568,8 +1814,29 @@ def empreintes_2fa(argv: list[str]) -> int:
     return EMPREINTES_RESTE if pose.reste(rapport) else EMPREINTES_FAIT
 
 
+#: Les commandes qui posent ou rejouent du DDL : sous le propriétaire, lancées par un
+#: opérateur avec le fichier des migrations, jamais par le service ni par `all` (que le
+#: timer joue sous le rôle applicatif). Régime déclaré sans l'URL du propriétaire :
+#: refus nommé, avant toute connexion (docs/role-applicatif.md).
+SOUS_LE_PROPRIETAIRE = ("check-boot", "index-concurrents")
+
+
+def _exiger_le_proprietaire(nom: str) -> int | None:
+    from . import role_applicatif
+    try:
+        role_applicatif.prendre_l_url_des_migrations(f"oto-mcp maintenance {nom}")
+    except role_applicatif.RegimeIncoherent as refus:
+        print(f"refus : {refus}", file=sys.stderr)
+        return 2
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in SOUS_LE_PROPRIETAIRE:
+        refus = _exiger_le_proprietaire(argv[0])
+        if refus is not None:
+            return refus
     if argv and argv[0] == "index-concurrents":
         return index_concurrents(argv[1:])
     if argv and argv[0] == "orphelins":
@@ -1580,10 +1847,14 @@ def main(argv: list[str] | None = None) -> int:
         return secrets_d_application(argv[1:])
     if argv and argv[0] == "jetons-de-lien":
         return jetons_de_lien(argv[1:])
+    if argv and argv[0] == "rechiffrer-coffre":
+        return rechiffrer_coffre(argv[1:])
     if argv and argv[0] == "copies-du-coffre":
         return copies_du_coffre(argv[1:])
     if argv and argv[0] == "apps-lecteurs-actifs":
         return apps_lecteurs_actifs(argv[1:])
+    if argv and argv[0] == "apps-standard":
+        return apps_standard(argv[1:])
     if argv and argv[0] == "images-connues-reprise":
         return images_connues_reprise(argv[1:])
     if argv and argv[0] == "agents-sans-office":

@@ -272,6 +272,57 @@ def send_app_edited_email(to: str, *, name: str | None, editor: str | None,
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
 
 
+def send_app_share_on_hold_email(to: str, *, name: str | None, invitee: str | None,
+                                 app_url: str, reopens: bool = False,
+                                 brand: str | None = None,
+                                 locale: str | None = None) -> bool:
+    """Email à l'ÉMETTEUR d'un partage d'une app que l'instance garde en attente
+    (`partage_en_attente.retenu` : standard de sécurité exigé, app hors standard) :
+    l'invité a ouvert le lien, rien ne lui est encore donné. `reopens` = ce qui le retient
+    est le périmètre de lignes d'un partage échu que l'acceptation reprendrait. Best-effort.
+    Voix funnel dans les deux langues : vouvoiement/« you » + minuscules."""
+    m = _charte.marque(brand)
+    locale = locale or m.langue or None
+    if locale == "en":
+        titre = f"the app “{name}”" if name else "an app"
+        qui = _email._esc(invitee) if invitee else "the person you invited"
+        subject = (f"{name} — share on hold on {m.nom}" if name
+                   else f"an app share on hold on {m.nom}")
+        apercu = "a share of your app is on hold"
+        motif = (f'they already held a share of this app, now expired. It would be '
+                 f'reopened with its row scope, and with that scope the app does not yet '
+                 f'meet the app security rules of {_email._esc(m.nom)}.' if reopens else
+                 f'the app does not yet meet the app security rules of '
+                 f'{_email._esc(m.nom)}.')
+        contenu = (f'<p style="{_charte.PARA}">{qui} opened the link to '
+                   f'<strong>{_email._esc(titre)}</strong> you shared on '
+                   f'{_email._esc(m.nom)}. The share stays on hold: {motif}</p>'
+                   f'<p style="{_charte.PARA}">Once the app is fixed, access is given '
+                   f'the next time the link is opened.</p>'
+                   + _email._bouton(app_url, f"open the app in {m.nom}", brand))
+    else:
+        titre = f"l’app « {name} »" if name else "une app"
+        qui = _email._esc(invitee) if invitee else "la personne invitée"
+        subject = (f"{name} — partage en attente sur {m.nom}" if name
+                   else f"un partage d’app en attente sur {m.nom}")
+        apercu = "un partage de votre app est en attente"
+        motif = (f'cette personne tenait déjà un partage de cette app, arrivé à échéance. '
+                 f'Il serait repris avec son périmètre de lignes, et avec ce périmètre '
+                 f'l’app ne respecte pas encore les règles de sécurité des apps de '
+                 f'{_email._esc(m.nom)}.' if reopens else
+                 f'l’app ne respecte pas encore les règles de sécurité des apps de '
+                 f'{_email._esc(m.nom)}.')
+        contenu = (f'<p style="{_charte.PARA}">{qui} a ouvert le lien vers '
+                   f'<strong>{_email._esc(titre)}</strong> que vous avez partagée sur '
+                   f'{_email._esc(m.nom)}. Ce partage reste en attente : {motif}</p>'
+                   f'<p style="{_charte.PARA}">Une fois l’app corrigée, l’accès est donné '
+                   f'à la prochaine ouverture du lien.</p>'
+                   + _email._bouton(app_url, f"ouvrir l’app dans {m.nom}", brand))
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader=apercu,
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+
+
 # Ce qu'un état d'arbitrage DIT à celui qui a signalé — pas le mot interne, dans
 # les deux langues. « declined » se traduit « non retenu »/« not pursued » et
 # jamais « refusé »/« rejected » : le rapporteur a rendu service en signalant,
@@ -789,6 +840,40 @@ def send_org_erasure_done_email(to: str, *, org_name: str | None, brand: str | N
         mention=_charte.mention_transactionnelle(m, locale), locale=locale))
 
 
+def send_desktop_signin_email(to: str, *, quand: str, ip: str | None,
+                              user_agent: str | None, locale: str | None = None) -> bool:
+    """L'avis d'une connexion du client de bureau par le navigateur
+    (`api/desktop.py`, à l'échange réussi du code) : quand, d'où, quelle app,
+    et le geste à faire si ce n'est pas la personne. `ip` / `user_agent` : ceux de la
+    requête d'ÉCHANGE, donc du poste et de l'app qui se sont connectés (pas du navigateur
+    qui a approuvé). Ni code, ni jeton."""
+    m = _charte.marque(None)
+    locale = locale or m.langue or None
+    ou = _email._esc(ip or "?")
+    avec = _email._esc(" ".join((user_agent or "?").split())[:200])
+    q = _email._esc(quand)
+    if locale == "en":
+        subject = f"{m.nom} desktop signed in on a new computer"
+        contenu = (f'<p style="{_charte.PARA}">the {_email._esc(m.nom)} desktop app was just '
+                   "signed in to your account through your web browser.</p>"
+                   f'<p style="{_charte.PARA}">when: {q}<br>from the address: {ou}<br>'
+                   f"app: {avec}</p>"
+                   f'<p style="{_charte.PARA}">if this was not you, change your password '
+                   "now and sign out of all your sessions from your account settings.</p>")
+    else:
+        subject = f"{m.nom} desktop connecté sur un nouvel ordinateur"
+        contenu = (f'<p style="{_charte.PARA}">l\'app de bureau {_email._esc(m.nom)} vient '
+                   "d'être connectée à votre compte depuis votre navigateur.</p>"
+                   f'<p style="{_charte.PARA}">quand : {q}<br>depuis l\'adresse : {ou}<br>'
+                   f"app : {avec}</p>"
+                   f'<p style="{_charte.PARA}">si ce n\'est pas vous, changez votre mot de '
+                   "passe tout de suite et fermez toutes vos sessions depuis les réglages "
+                   "de votre compte.</p>")
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader=subject,
+        mention=_charte.mention_transactionnelle(m, locale), locale=locale))
+
+
 def _milliers(n: int) -> str:
     return f"{int(n):,}".replace(",", "\u202f")
 
@@ -811,6 +896,24 @@ def send_embed_plafond_email(to: str, *, consommes: int, plafond: int) -> bool:
     ).replace(",", " ")
     return _envoyer(m, to, subject, _charte.page(
         m, contenu, preheader="indexation sémantique arrêtée pour la journée",
+        mention=_charte.mention_transactionnelle(m, None), locale="fr"))
+
+
+def send_role_applicatif_email(to: str, *, ecart: str) -> bool:
+    """L'alerte d'équipe du minuteur de maintenance : la sonde du rôle applicatif
+    (`maintenance role-applicatif`, docs/role-applicatif.md) a relevé un écart. Un
+    message par admin de plateforme, à chaque passage du minuteur tant que l'écart dure."""
+    m = _charte.marque(None)
+    subject = "[équipe] Rôle applicatif : la sonde a relevé un écart"
+    contenu = (
+        f'<p style="{_charte.PARA}">La sonde du rôle applicatif '
+        f'(<code>oto-mcp maintenance role-applicatif</code>) a relevé un écart :</p>'
+        f'<p style="{_charte.PARA}"><code>{_email._esc(ecart)}</code></p>'
+        f'<p style="{_charte.PARA}">Relancer la sonde avec <code>--strict</code> après '
+        f'correction ; un écart de droits se rattrape en rejouant l\'étape des migrations '
+        f'(<code>oto-mcp base preparer</code>).</p>')
+    return _envoyer(m, to, subject, _charte.page(
+        m, contenu, preheader="écart relevé par la sonde du rôle applicatif",
         mention=_charte.mention_transactionnelle(m, None), locale="fr"))
 
 
