@@ -1230,8 +1230,38 @@ qu'aucun agent en place ait changé.
   (`orgs.disabled_models`) a aussi la 5.6 éteinte. La 5.5 reste dans la liste. Elle pose aussi
   `modele_avant` sur `runner_triggers` et `runner_fleets`, que le code neuf écrit.
 
-**Les agents en place ne changent pas de modèle ici** : ils gardent la 5 ou la 5.5, servies.
-Les faire passer à la 5.6 se décide à part, dans sa propre PR et sa propre révision.
+**Les agents en place passent à la 5.6 par une révision à part**,
+`20261222_1220_modeles_claude_56`, jouée **après le tag** qui porte le catalogue : jouée avant,
+le code servi lirait des ids inconnus. La 5 ET la 5.5 passent à la 5.6, `claude-haiku-4-5` à
+`claude-haiku-5-5`, sur `runner_triggers.model`, `forfait_prete_model` et
+`runner_fleets.model`. `runner_jobs` n'est pas réécrit.
+
+- ⚠️ **claude-sandbox-manager #26 est déployée sur la ferme AVANT elle** : c'est la version du
+  CLI posée sur la box qui connaît la 5.6, et qui décide de ce que servent les alias `sonnet`,
+  `opus` et `haiku` des agents `sub:*`, que la révision ne touche pas.
+- **Aucun agent ne repart, aucun ne s'arrête** : une ligne n'est réécrite que si l'org a allumé
+  l'ancien ET le nouveau modèle, ou éteint les deux. Sinon elle garde son modèle.
+- **Retour arrière** : chaque ligne réécrite garde ce qu'elle nommait dans `modele_avant`, et le
+  retrouve (la 5 revient en 5, la 5.5 en 5.5), sous la même condition. Un modèle choisi à la
+  main, avant ou après, ne redescend pas : le choisir efface `modele_avant`. Il se joue avant
+  de ramener un code qui ne connaîtrait pas la 5.6.
+
+Comptage après la révision. Attendu : aucune ligne où `laisse_expres` est faux (vrai : l'org a
+allumé l'un des deux modèles et éteint l'autre, l'agent garde le sien) :
+
+```sql
+SELECT t.source, t.model, r.vers,
+       (t.model = ANY(o.disabled_models)) IS DISTINCT FROM (r.vers = ANY(o.disabled_models))
+         AS laisse_expres, count(*)
+FROM (SELECT 'agent' AS source, org_id, model FROM runner_triggers
+      UNION ALL SELECT 'pret', org_id, forfait_prete_model FROM runner_triggers
+      UNION ALL SELECT 'campagne', org_id, model FROM runner_fleets) t
+JOIN orgs o ON o.id = t.org_id
+JOIN (VALUES ('claude-sonnet-5', 'claude-sonnet-5-6'), ('claude-sonnet-5-5', 'claude-sonnet-5-6'),
+             ('claude-opus-5', 'claude-opus-5-6'), ('claude-opus-5-5', 'claude-opus-5-6'),
+             ('claude-haiku-4-5', 'claude-haiku-5-5')) r(de, vers) ON r.de = t.model
+GROUP BY 1, 2, 3, 4;
+```
 
 **Repérer une org en « zero data retention »** (documentation d'Anthropic lue le 22/12/2026 :
 [conservation](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention),
@@ -1267,7 +1297,9 @@ Une API existe, mais pas pour nous : `GET /v1/compliance/organizations/{id}/sett
 (`read:compliance_org_data`) que seul un client Claude Enterprise peut créer, et ne reflète
 pas le réglage d'un workspace. Ni la clé de modèle ni la clé Admin de la Console n'y ont accès.
 
-Une org concernée active les 30 jours sur le workspace de sa clé, ou garde Opus 5.5.
+Une org concernée active les 30 jours sur le workspace de sa clé, ou garde Opus 5.5. ⚠️ La
+révision des agents en place n'exclut aucune org : pour qu'elle garde la 5.5, remettre ses
+agents dessus à la main, aussitôt la révision jouée.
 
 ⚠️ **Le backend se déploie avant le runner.** Un worker d'avant ce lot ignore
 `max_output_tokens` et applique sa variable d'hôte ; un worker d'après lève sur un

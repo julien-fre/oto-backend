@@ -58,8 +58,8 @@ DDL_COLONNE_HOOK_AUTH_CONFIG = (f"ALTER TABLE runner_triggers ADD COLUMN IF NOT 
 COLONNE_EFFORT = "effort"
 DDL_COLONNE_EFFORT = f"ALTER TABLE runner_triggers ADD COLUMN IF NOT EXISTS {COLONNE_EFFORT} TEXT"
 # Ce que l'agent nommait AVANT qu'une révision réécrive son modèle, `{"model": …,
-# "forfait_prete_model": …}` : écrite par la révision qui réécrit les agents en place (PR à
-# part), relue par son seul retour arrière. Un modèle CHOISI l'efface (`update_trigger`) : le retour ne défait
+# "forfait_prete_model": …}` : écrite par `20261222_1220_modeles_claude_56`, relue par son
+# seul retour arrière. Un modèle CHOISI l'efface (`update_trigger`) : le retour ne défait
 # jamais un choix. NULL = modèle jamais réécrit, ou choisi depuis. Posée par la révision
 # `20261222_1215_eteints_claude_56` ET par le démarrage, sous garde de catalogue — même DDL.
 COLONNE_MODELE_AVANT = "modele_avant"

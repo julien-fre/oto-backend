@@ -6,7 +6,8 @@ naît allumé partout, y compris là où un admin avait éteint `claude-opus-5-5
 révision AJOUTE le successeur à côté de l'id éteint (une fois), pour Opus et Sonnet.
 L'id 5.5 reste dans la liste : il est encore au catalogue, le retirer le rallumerait.
 Éteindre les seuls ids d'avant (`claude-opus-5`…) ne dit rien de la 5.6 : ces lignes ne
-bougent pas. Les agents en place non plus : leur modèle change dans une PR à part.
+bougent pas. Les agents en place non plus : leur modèle change avec
+`20261222_1220_modeles_claude_56`.
 
 Pas une règle de lecture (« la 5.6 suit la 5.5 ») : la liste ne dit que ce qui est éteint,
 une org ne pourrait plus allumer la 5.6 en gardant la 5.5 éteinte.
