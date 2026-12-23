@@ -1,29 +1,28 @@
 """Une org qui a éteint un modèle Claude 5.5 a aussi son successeur 5.6 éteint ; et la
-colonne où la révision suivante garde le modèle d'avant de chaque agent.
+colonne où une révision à venir gardera le modèle d'avant de chaque agent.
 
 `orgs.disabled_models` (`db/modeles_eteints.py`) ne nomme que des ids : `claude-opus-5-6`
 naît allumé partout, y compris là où un admin avait éteint `claude-opus-5-5`. Cette
 révision AJOUTE le successeur à côté de l'id éteint (une fois), pour Opus et Sonnet.
 L'id 5.5 reste dans la liste : il est encore au catalogue, le retirer le rallumerait.
 Éteindre les seuls ids d'avant (`claude-opus-5`…) ne dit rien de la 5.6 : ces lignes ne
-bougent pas (leurs agents : `20261222_1220_modeles_claude_56`).
+bougent pas. Les agents en place non plus : leur modèle change dans une PR à part.
 
 Pas une règle de lecture (« la 5.6 suit la 5.5 ») : la liste ne dit que ce qui est éteint,
 une org ne pourrait plus allumer la 5.6 en gardant la 5.5 éteinte.
 
 **Le modèle d'avant** : `runner_triggers.modele_avant` et `runner_fleets.modele_avant`
-(JSONB, nullables, sans défaut), même DDL que le démarrage. `20261222_1220_modeles_claude_56`
-les remplit et son retour arrière les relit. Posées ICI, avant la fusion : le code neuf
+(JSONB, nullables, sans défaut), même DDL que le démarrage. La révision qui réécrira les
+agents en place les remplira, et son retour arrière les relira. Posées ICI : le code neuf
 efface la valeur dès qu'une personne choisit un modèle (`runner_triggers.update_trigger`),
 et sans la colonne cette retouche échouerait. L'ancien code les ignore.
 
-⚠️ **Ordre avec le code : AVANT LA FUSION**, seule (`oto-mcp migrer upgrade
-20261222_1215_eteints_claude_56`, depuis l'arbre de cette branche). Prod et préprod
-partagent la base : dès que l'une sert le catalogue 5.6, un modèle éteint serait proposé,
-et servirait d'arrivée au repli d'un abonnement. Le code d'avant ne connaît pas ces ids :
-sans effet sur lui. Une org qui éteint une 5.5 entre ce geste et le tag n'est pas couverte :
-rejouer l'ordre d'`upgrade()`, idempotent, juste avant le tag. Une instance cible joue les
-deux révisions à sa montée, avant de démarrer le code neuf.
+⚠️ **Ordre avec le code : AVANT LE TAG** qui porte ce catalogue (`oto-mcp migrer upgrade
+20261222_1215_eteints_claude_56`). Seul un tag déploie la prod : dès qu'elle sert la 5.6, un
+modèle éteint serait proposé, et servirait d'arrivée au repli d'un abonnement. Le code
+d'avant ne connaît pas ces ids : sans effet sur lui. Une org qui éteint une 5.5 entre ce
+geste et le tag n'est pas couverte : rejouer l'ordre d'`upgrade()`, idempotent, juste avant
+le tag. Une instance cible joue la révision à sa montée, avant de démarrer le code neuf.
 
 **Verrous.** `AccessExclusiveLock` bref sur `runner_triggers` puis `runner_fleets` (colonne
 nullable sans défaut : catalogue seul, aucune réécriture) ; `RowExclusiveLock` et le verrou

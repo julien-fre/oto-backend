@@ -1215,47 +1215,23 @@ agent ne les nomme. Sonnet 5.6 est le défaut proposé, et `sub:sonnet|opus` se 
   d'une org en « zero data retention » qui n'y est pas admise, chaque tour répond 400.
   Sonnet 5.6 n'exige rien. À vérifier AVANT de changer ses agents (« Repérer une org en
   zero data retention », ci-dessous) ;
-- ⚠️ **une réflexion rejouée après une édition de l'historique est un 400** : le worker doit
-  porter sa propre garde AVANT la révision.
+- ⚠️ **une réflexion rejouée après une édition de l'historique est un 400** : le worker porte
+  sa propre garde AVANT le tag (préalables, ci-dessous).
 
-**Deux préalables**, en plus de cette garde :
+**Trois préalables, tous AVANT LE TAG** (seul un tag déploie la prod) : dès lui, la 5.6 est le
+modèle par défaut et l'arrivée du repli d'un abonnement, donc un run peut tourner dessus sans
+qu'aucun agent en place ait changé.
 
-- ⚠️ **les lignes de barème de Sonnet 5.6 et d'Opus 5.6 se posent AVANT la fusion**, comme
-  celles de la 5.5 (ci-dessus, `docs/credits-au-moment-de-l-appel.md`) : sans elles, un tour
-  sur clé refacturée est `credits_unpriced`. Celles des ids d'avant restent ;
-- ⚠️ **claude-sandbox-manager #26 est déployée sur la ferme AVANT la seconde révision** :
-  c'est la version du CLI posée sur la box qui connaît la 5.6, et qui décide de ce que
-  servent les alias `sonnet`, `opus` et `haiku` des agents `sub:*`, que la révision ne touche
-  pas.
+- ⚠️ **oto-runner #66 est déployée** : la garde du worker sur la réflexion rejouée ;
+- ⚠️ **les lignes de barème de Sonnet 5.6 et d'Opus 5.6 sont posées**, comme celles de la 5.5
+  (ci-dessus, `docs/credits-au-moment-de-l-appel.md`) : sans elles, un tour sur clé refacturée
+  est `credits_unpriced`. Celles des ids d'avant restent ;
+- ⚠️ **la révision `20261222_1215_eteints_claude_56` est jouée** : une org qui a éteint une 5.5
+  (`orgs.disabled_models`) a aussi la 5.6 éteinte. La 5.5 reste dans la liste. Elle pose aussi
+  `modele_avant` sur `runner_triggers` et `runner_fleets`, que le code neuf écrit.
 
-**Deux révisions, deux moments** :
-
-1. `20261222_1215_eteints_claude_56`, **avant la fusion** : une org qui a éteint une 5.5
-   (`orgs.disabled_models`) a aussi la 5.6 éteinte. La 5.5 reste dans la liste. Elle pose
-   aussi `modele_avant` sur `runner_triggers` et `runner_fleets` ;
-2. `20261222_1220_modeles_claude_56`, **après le tag de prod** (mêmes raisons que la 5.5,
-   ci-dessus) : la 5 ET la 5.5 passent à la 5.6, `claude-haiku-4-5` à `claude-haiku-5-5`, sur
-   `runner_triggers.model`, `forfait_prete_model` et `runner_fleets.model`. `runner_jobs`
-   n'est pas réécrit. **Un agent arrêté par un modèle éteint ne bouge pas si son successeur
-   est allumé** : le réécrire le relancerait.
-
-**Retour arrière de la seconde** : chaque ligne réécrite garde ce qu'elle nommait dans
-`modele_avant`, et le retrouve (la 5 revient en 5, la 5.5 en 5.5). Un modèle choisi à la main,
-avant ou après, ne redescend pas : le choisir efface `modele_avant`. Il se joue avant de
-ramener un code qui ne connaîtrait pas la 5.6.
-
-Comptage, attendu vide (`arrete` : des agents laissés exprès, au choix de leur org) :
-
-```sql
-SELECT t.source, t.model, t.model = ANY(o.disabled_models) AS arrete, count(*)
-FROM (SELECT 'agent' AS source, org_id, model FROM runner_triggers
-      UNION ALL SELECT 'pret', org_id, forfait_prete_model FROM runner_triggers
-      UNION ALL SELECT 'campagne', org_id, model FROM runner_fleets) t
-JOIN orgs o ON o.id = t.org_id
-WHERE t.model IN ('claude-sonnet-5', 'claude-opus-5', 'claude-haiku-4-5',
-                  'claude-sonnet-5-5', 'claude-opus-5-5')
-GROUP BY 1, 2, 3;
-```
+**Les agents en place ne changent pas de modèle ici** : ils gardent la 5 ou la 5.5, servies.
+Les faire passer à la 5.6 se décide à part, dans sa propre PR et sa propre révision.
 
 **Repérer une org en « zero data retention »** (documentation d'Anthropic lue le 22/12/2026 :
 [conservation](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention),
@@ -1291,9 +1267,7 @@ Une API existe, mais pas pour nous : `GET /v1/compliance/organizations/{id}/sett
 (`read:compliance_org_data`) que seul un client Claude Enterprise peut créer, et ne reflète
 pas le réglage d'un workspace. Ni la clé de modèle ni la clé Admin de la Console n'y ont accès.
 
-Une org concernée active les 30 jours sur le workspace de sa clé, ou garde Opus 5.5. ⚠️ La
-seconde révision n'exclut aucune org : pour qu'elle garde la 5.5, remettre ses agents dessus
-à la main, aussitôt la révision jouée.
+Une org concernée active les 30 jours sur le workspace de sa clé, ou garde Opus 5.5.
 
 ⚠️ **Le backend se déploie avant le runner.** Un worker d'avant ce lot ignore
 `max_output_tokens` et applique sa variable d'hôte ; un worker d'après lève sur un

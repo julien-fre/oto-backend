@@ -66,8 +66,8 @@ MODELES: tuple[Modele, ...] = (
     Modele("claude-opus-5-6", "Claude Opus 5.6", "anthropic"),
     Modele("claude-haiku-5-5", "Claude Haiku 5.5", "anthropic"),
     # ⚠️ Les modèles d'avant RESTENT, servis et routés : la base peut encore les nommer
-    # tant que la révision `20261222_1220_modeles_claude_56` n'est pas jouée (après le tag
-    # qui porte ce catalogue — prod et préprod partagent la base), les travaux déjà
+    # tant que les agents en place n'ont pas changé de modèle (une révision à part, jouée
+    # après le tag qui porte ce catalogue), les travaux déjà
     # enfilés et les reprises de runs démarrés dessus (`modele_du_run`) tournent sur eux,
     # et leurs tours se règlent sous leurs lignes de barème.
     Modele("claude-sonnet-5-5", "Claude Sonnet 5.5", "anthropic"),
