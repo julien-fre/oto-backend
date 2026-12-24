@@ -115,4 +115,25 @@ class InstagramMeta(Cas):
         return self.m._renouveler(self.coeur, *ENTITE, "", "RT1", self.meta(), None)
 
 
-TOUS = (InstagramMeta,)
+class Hubspot(Cas):
+    connecteur = "hubspot"
+    fixe = {"auth": "oauth"}
+    compte = staticmethod(lambda c: {"hub_id": c})
+
+    def preparer(self):
+        from oto_mcp.auth import hubspot as m
+        self.m = m
+        m._TOKENS.clear()
+
+        def rafraichir(jeton, kind=None):
+            try:
+                return vars(self._grant(jeton))
+            except Mort as e:
+                raise m.HubSpotReauthRequired("refus") from e
+        self.mp.setattr(m, "refresh", rafraichir)
+
+    def appeler(self):
+        return self.m._renew(self.ligne, "RT1")
+
+
+TOUS = (InstagramMeta, Hubspot)

@@ -537,9 +537,13 @@ def refresh(refresh_token: str, kind: str = APP_ACCOUNT) -> dict:
 
 def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
-    otherwise renew with the row's app and write a rotation in the same transaction."""
+    otherwise renew with the row's app and write a rotation in the same transaction. The
+    answer is kept, or the row marked, only if the row still holds the token that was sent;
+    reconnected meanwhile to the same portal, the call is taken up once."""
     from ..connectors import health as connector_health
+    from . import ligne_relue
 
+    dead: Optional[HubSpotReauthRequired] = None
     with _verrou_ligne(row) as conn:
         current = _read_row(row)
         refresh_token = current["secret"]
@@ -550,21 +554,24 @@ def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
             grant = refresh(refresh_token, app_of(meta))
         except HubSpotReauthRequired as e:
             dead = e
+            same = connector_health.mark_rejected_if_unchanged(
+                conn, row[0], row[1], CONNECTOR, row[2], str(dead), sent=refresh_token,
+                verdict=connector_health.UNAUTHORIZED)
         else:
             new_refresh = grant.get("refresh_token") or refresh_token
-            if new_refresh != refresh_token:
-                credentials_store.set_credential(
-                    row[0], row[1], CONNECTOR, new_refresh,
-                    set_by=current.get("set_by"), meta=meta, account=row[2], conn=conn)
-            _keep(row, new_refresh, grant["access_token"], int(grant["expires_in"]))
-            return grant["access_token"]
-    # A refusal is checked against the row before it marks anything: a secret that
-    # changed meanwhile is a reconnection, not a dead grant.
-    if not retry and _read_row(row)["secret"] != refresh_token:
-        return _renew(row, refresh_token, retry=True)
-    connector_health.mark_rejected(row[0], row[1], CONNECTOR, row[2], str(dead),
-                                   verdict=connector_health.UNAUTHORIZED)
-    raise dead
+            same = credentials_store.remplacer_secret(
+                conn, row[0], row[1], CONNECTOR, row[2], attendu=refresh_token,
+                nouveau=new_refresh)
+            if same:
+                _keep(row, new_refresh, grant["access_token"], int(grant["expires_in"]))
+                return grant["access_token"]
+    # Raised once the transaction is committed: the mark stays.
+    if same:
+        raise dead
+    now = _read_row(row)
+    if retry or not ligne_relue.meme_compte(meta, now.get("meta"), "hub_id", inconnu=True):
+        raise HubSpotOAuthError(ligne_relue.changee("HubSpot")) from dead
+    return _renew(row, refresh_token, retry=True)
 
 
 def access_token_for(rc) -> str:
