@@ -222,20 +222,23 @@ _FIN_D_HOTE = r"\s/\\?#@:'\"<>()\[\],;="
 
 
 @functools.lru_cache(maxsize=4)
-def _motif_de_partage(domaine: str) -> re.Pattern:
+def _motif_de_partage(domaines: tuple[str, ...]) -> re.Pattern:
     # Ancré au début de l'hôte : coût linéaire.
     return re.compile(rf"(?<![^{_FIN_D_HOTE}])[^{_FIN_D_HOTE}]+"
-                      rf"(?=\.(?:mcp|share)\.{re.escape(domaine)}(?![\w-]|\.\w))", re.IGNORECASE)
+                      rf"(?=\.(?:mcp|share)\.(?:{'|'.join(map(re.escape, domaines))})"
+                      r"(?![\w-]|\.\w))", re.IGNORECASE)
 
 
 def _sans_partage(texte: str) -> str:
     """`texte`, l'adresse d'un partage réduite à son domaine : `[redacted].share.<D>`,
     `[redacted].mcp.<D>`. `<D>` est le domaine des projets publiés, celui que lit
-    `config.project_domain` ; sans lui, l'instance n'a pas de partage. À appliquer en
-    dernier : le résultat n'est plus une adresse lisible par `urlsplit`."""
-    if not os.environ.get("OTO_PROJECT_DOMAIN", "").strip():
-        return texte
-    return _motif_de_partage(config.project_domain()).sub(RETIREE, texte)
+    `config.project_domain`, ou l'un des anciens (`config.anciens_domaines_de_projet`) ;
+    sans aucun, l'instance n'a pas de partage. À appliquer en dernier : le résultat n'est
+    plus une adresse lisible par `urlsplit`."""
+    domaines = config.anciens_domaines_de_projet()
+    if os.environ.get("OTO_PROJECT_DOMAIN", "").strip():
+        domaines = (config.project_domain(), *domaines)
+    return _motif_de_partage(domaines).sub(RETIREE, texte) if domaines else texte
 
 
 def _reduire_les_partages(event) -> None:

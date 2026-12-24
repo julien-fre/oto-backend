@@ -964,6 +964,11 @@ _REGLAGES: tuple[Variable, ...] = (
              "durée. Réglage d'instance, 7 jours par défaut. Pas un entier ≥ 1 : refus "
              "de démarrer.",
              ("oto_mcp/config.py:279",)),
+    Variable("OTO_FORMER_PROJECT_DOMAINS", Classe.REGLAGE, "",
+             "Anciens domaines des projets publiés de cette instance, séparés par des "
+             "virgules. Ne sert qu'à réduire une adresse dans les rapports techniques, "
+             "jamais à servir, router ou autoriser. Mal formé : refus de démarrer.",
+             ("oto_mcp/config.py:118",)),
     Variable("OTO_MCP_INVITE_TTL_DAYS", Classe.REGLAGE, "",
              "RETIRÉE le 22/11/2026, remplacée par `OTO_MCP_INVITATION_TTL_HOURS` (en "
              "heures). Encore définie : refus de démarrer, jamais ignorée en silence.",
