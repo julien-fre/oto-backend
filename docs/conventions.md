@@ -597,8 +597,10 @@ rien ne rendait navigable et que rien ne tenait.
   la carte `api` son `base_url` (endpoint du bridge) + `auth_mode=bearer` + `token`
   M2M (`credential_fields`, jamais dans le namespace → catalogue sans nom client),
   et l'agent appelle `api_get`/`api_post`. Le service distant détient le credential
-  métier (contrat ADR 0003 §4 : bearer M2M, politique bornée côté bridge, audit
-  `X-Oto-Sub`). Visibilité = régime commun (activation × sélection 0019/0050 — hors
+  métier (contrat ADR 0003 §4 : bearer M2M, politique bornée côté bridge). Il peut
+  recevoir le compte oto de l'appel dans `X-Oto-Sub`, si la carte le demande
+  (`caller_header`, éteint par défaut : [`connector-vault.md`](connector-vault.md)
+  § L'en-tête `X-Oto-Sub`). Visibilité = régime commun (activation × sélection 0019/0050 — hors
   socle, installable). Pilote : le **bridge back-office d'un client pilote** (repo privé),
   migré `bridge`→`http` le 2026-07-16 (credential au groupe finance, réseau VPC
   privé). Le concept « remote data-driven » (base_url sur un provider hors registre)

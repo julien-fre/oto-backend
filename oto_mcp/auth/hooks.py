@@ -223,6 +223,19 @@ def current_token_emis_le() -> Optional[float]:
     return emis_le_du_jeton(token)
 
 
+def requete_authentifiee() -> bool:
+    """Une requête authentifiée est en cours (jeton MCP, porteur REST) : elle devrait donc
+    avoir un compte. Lecture de contexte, aucune base."""
+    if _porteur_rest.get() is not None:
+        return True
+    try:
+        from fastmcp.server.dependencies import get_access_token  # type: ignore
+        return get_access_token() is not None
+    # noqa: SILENT — hors contexte de requête MCP : aucun jeton
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def current_user_sub_from_token() -> Optional[str]:
     """Sub de l'utilisateur courant depuis le bearer JWT MCP (ou l'override REST)."""
     override = _sub_override.get()
