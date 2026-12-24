@@ -79,6 +79,10 @@ class UbersuggestClientUnknown(RuntimeError):
     """The connection does not say which OAuth client it was granted under."""
 
 
+class UbersuggestConnectionChanged(RuntimeError):
+    """The connection was removed or replaced during a renewal: nothing is marked."""
+
+
 def _coeur():
     """oto-core's `oto.tools.ubersuggest`, imported AT CALL TIME — the connector
     stays mounted (and refuses, saying so) when the pinned tag does not carry it yet."""
@@ -289,8 +293,14 @@ def _lire(ligne: tuple) -> dict:
 
 def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
-    otherwise renew and write the rotation in the same transaction."""
+    otherwise renew and write the rotation in the same transaction. The answer is kept, or
+    the row marked, only if the row still holds the token that was sent; reconnected
+    meanwhile, the call is taken up once."""
+    from . import ligne_relue
+
     coeur = _coeur()
+    message = ("Ubersuggest no longer accepts this sign-in (expired or revoked). "
+               "Reconnect from your connectors page, connector « Ubersuggest ».")
     with _verrou_ligne(ligne) as conn:
         row = _lire(ligne)
         refresh_token = row["secret"]
@@ -306,25 +316,24 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
             grant = coeur.auth.refresh(cid, refresh_token)
         except coeur.UbersuggestGrantExpired as e:
             refus = e
+            meme = connector_health.mark_rejected_if_unchanged(
+                conn, ligne[0], ligne[1], CONNECTOR, ligne[2], message, sent=refresh_token)
         else:
-            if grant.refresh_token != refresh_token:
-                credentials_store.set_credential(
-                    ligne[0], ligne[1], CONNECTOR, grant.refresh_token,
-                    set_by=row.get("set_by"), meta=row.get("meta") or {},
-                    account=ligne[2], conn=conn)
-            _garder(ligne, grant)
+            meme = credentials_store.remplacer_secret(
+                conn, ligne[0], ligne[1], CONNECTOR, ligne[2], attendu=refresh_token,
+                nouveau=grant.refresh_token)
+            if meme:
+                _garder(ligne, grant)
             refus = None
-    if refus is None:
+    if meme and refus is None:
         connector_health.record_health(CONNECTOR, ligne, True, None)
         return grant.access_token
-    # A refusal is checked against the row before it marks anything: a secret that
-    # changed meanwhile is a reconnection, not a dead grant.
-    if not reprise and _lire(ligne)["secret"] != refresh_token:
-        return _renouveler(ligne, refresh_token, reprise=True)
-    message = ("Ubersuggest no longer accepts this sign-in (expired or revoked). "
-               "Reconnect from your connectors page, connector « Ubersuggest ».")
-    connector_health.mark_rejected(ligne[0], ligne[1], CONNECTOR, ligne[2], message)
-    raise UbersuggestReauthRequired(message) from refus
+    if meme:  # raised once the transaction is committed: the mark stays
+        raise UbersuggestReauthRequired(message) from refus
+    _lire(ligne)  # removed: says so
+    if reprise:
+        raise UbersuggestConnectionChanged(ligne_relue.changee("Ubersuggest")) from refus
+    return _renouveler(ligne, refresh_token, reprise=True)
 
 
 def access_token_for(sub: str) -> str:
