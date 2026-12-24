@@ -10,6 +10,7 @@ import asyncio
 import dataclasses
 import json
 import pathlib
+import re
 
 import pytest
 
@@ -168,6 +169,58 @@ def test_une_recette_qui_nomme_l_outil():
     args = calllog.truncated_args({"op": "sample", "tool": OUTIL,
                                    "arguments": APPELS["value"]}, tool="oto_recipe")
     assert VALEUR not in _texte(args)
+
+
+def test_l_outil_refuse_une_cle_de_forme_secrete(serveur):
+    ligne = serveur(OUTIL, APPELS["value"])
+    assert ligne["error"] == "withheld: secret_by_rest_only (message withheld)"
+
+
+@pytest.mark.parametrize("canal,op", [("rest", "set"), ("mcp", "clear")])
+def test_la_voie_rest_pose_et_l_outil_retire(monkeypatch, canal, op):
+    from oto_mcp import credentials_store
+    from oto_mcp.capabilities import platform_connectors as pc
+    from oto_mcp.capabilities._types import ResolvedCtx
+    from oto_mcp.connectors import cardinality
+    poses: list = []
+    monkeypatch.setattr(cardinality, "overrides_snapshot", dict)
+    monkeypatch.setattr(credentials_store, "set_app_secret",
+                        lambda *a, **k: poses.append(("set", *a)))
+    monkeypatch.setattr(credentials_store, "clear_app_secret",
+                        lambda *a, **k: poses.append(("clear", *a)) or True)
+    r = pc._connector_setting(ResolvedCtx(sub="u-1", org_id=None, channel=canal),
+                              pc.ConnectorSettingInput(**{**APPELS["value"], "op": op}))
+    assert r["changed"] and poses[0][:3] == (op, "hubspot", "client_secret")
+
+
+APPLICATIONS = sorted(f.stem for f in RACINE.glob("auth/*.py")
+                      if "import commande" in f.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("module", APPLICATIONS)
+def test_un_reglage_manquant_renvoie_vers_la_voie_rest(monkeypatch, module):
+    import importlib
+
+    from oto_mcp.auth import app_instance
+    monkeypatch.setattr(app_instance, "reglages", lambda connector, cles: {})
+    monkeypatch.setattr(app_instance, "manquantes", lambda connector, cles: list(cles))
+    with pytest.raises(RuntimeError) as e:
+        importlib.import_module(f"oto_mcp.auth.{module}").app()
+    assert f"POST {journal_reglages.ROUTE}" in str(e.value)
+    assert f'"connector": "{module}"' in str(e.value)
+    assert OUTIL not in str(e.value)
+
+
+def test_aucun_mode_d_emploi_ne_passe_par_l_outil():
+    """Seule exception : une clé publique par conception (`EXCEPTIONS_PUBLIQUES`)."""
+    from oto_mcp.db.connector_settings import EXCEPTIONS_PUBLIQUES
+    fautes = {}
+    for f in [*RACINE.rglob("*.py"), *RACINE.rglob("*.md"), *RACINE.parent.glob("docs/**/*.md")]:
+        texte = f.read_text(encoding="utf-8")
+        for m in re.finditer(OUTIL + r"[\s(`]+op=.?set.{0,40}?connector=[\"']?(\w+)", texte, re.S):
+            if m[1] not in {c for c, _ in EXCEPTIONS_PUBLIQUES}:
+                fautes.setdefault(str(f.relative_to(RACINE.parent)), []).append(m[1])
+    assert fautes == {}
 
 
 def test_ce_qui_reste_lisible():
