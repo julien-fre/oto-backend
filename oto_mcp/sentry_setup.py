@@ -492,6 +492,15 @@ def init_sentry() -> bool:
     return True
 
 
+async def _nom_de_l_outil(context) -> str:
+    """Le nom de l'outil appelé ; celui d'un outil inconnu est un texte reçu."""
+    from . import outils_connus
+    connus = await outils_connus.catalogue(context, context.message.name)
+    if connus is not None and connus.inconnu(context.message.name):
+        return "unknown_tool"
+    return context.message.name
+
+
 class SentryToolErrorMiddleware(Middleware):
     """Capture les exceptions des tools MCP vers Sentry, puis re-raise.
 
@@ -538,7 +547,8 @@ class SentryToolErrorMiddleware(Middleware):
             if not _is_expected_error(e):
                 try:
                     with sentry_sdk.new_scope() as scope:
-                        scope.set_tag("mcp.tool", context.message.name)
+                        outil = await _nom_de_l_outil(context)
+                        scope.set_tag("mcp.tool", outil)
                         try:
                             sub = current_user_sub_from_token()
                         # noqa: SILENT — sans sub, la trace reste anonyme plutôt que fausse
@@ -553,7 +563,6 @@ class SentryToolErrorMiddleware(Middleware):
                             scope.set_tag("mcp.client", client)
                         panne = upstream_level(e)
                         if panne:
-                            outil = context.message.name
                             n, durable = compter_panne(outil, panne)
                             scope.set_tag("upstream", panne)
                             scope.set_extra("upstream.failures_in_window", n)
