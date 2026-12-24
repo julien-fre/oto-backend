@@ -1136,6 +1136,9 @@ def main():
     from .config import verifier_repli_identite_dev
     verifier_repli_identite_dev()
 
+    from .config import verifier_anciens_domaines
+    verifier_anciens_domaines()
+
     # Error tracking Sentry — AVANT tout build d'app : l'intégration Starlette
     # patche au moment de l'init. No-op si OTO_SENTRY_DSN absent.
     from .sentry_setup import init_sentry

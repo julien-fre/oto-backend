@@ -1134,7 +1134,10 @@ l'exception est vivante (vrai traceback, tag `mcp.tool` + `user.id=sub`). **Ce q
 rapport garde** (`sentry_setup`, pannes et mesures) : de la requête reçue, la méthode et
 l'adresse sans ses paramètres ; d'une ligne de log, son modèle et son texte ; d'une
 exception, son type, sa pile et son texte. Dans un texte, une miette ou un appel sortant,
-une adresse est réduite à son hôte, et l'hôte d'un projet publié à son domaine. RGPD :
+une adresse est réduite à son hôte, et l'hôte d'un projet publié à son domaine :
+`OTO_PROJECT_DOMAIN`, et les anciens domaines de l'instance s'il y en a
+(`OTO_FORMER_PROJECT_DOMAINS`, facultatif, séparés par des virgules ; ce réglage ne sert
+qu'à cela, et une valeur mal formée refuse le démarrage). RGPD :
 `send_default_pii=False` **et** `include_local_variables=False`. `before_send`
 **droppe les 4xx amont** (`HTTP 4xx` d'une API tierce = input rejeté, pas un bug
 backend). Release : `OTO_SENTRY_RELEASE` s'il est posé, sinon l'étiquette de la version
