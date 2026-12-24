@@ -187,4 +187,21 @@ class LinkedinAds(_ParCoeur):
     compte = staticmethod(lambda c: {"member_urn": f"urn:li:person:{c}"})
 
 
-TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds)
+class Ubersuggest(Cas):
+    connecteur = "ubersuggest"
+    fixe = {"client_id": "ci"}
+
+    def preparer(self):
+        from oto_mcp.auth import ubersuggest as m
+        self.m = m
+        m._JETONS.clear()
+        coeur = types.SimpleNamespace(
+            auth=types.SimpleNamespace(refresh=lambda ci, jeton: self._grant(jeton)),
+            UbersuggestGrantExpired=Mort)
+        self.mp.setattr(m, "_coeur", lambda: coeur)
+
+    def appeler(self):
+        return self.m._renouveler(self.ligne, "RT1")
+
+
+TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds, Ubersuggest)
