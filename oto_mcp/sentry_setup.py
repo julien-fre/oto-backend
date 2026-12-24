@@ -34,7 +34,6 @@ des erreurs.
 """
 from __future__ import annotations
 
-import functools
 import logging
 import os
 import re
@@ -51,7 +50,7 @@ from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.tracing_utils import PropagationContext
 from starlette.concurrency import run_in_threadpool
 
-from . import config
+from .adresses import RETIREE, hote_seul, sans_partage
 from .auth.hooks import current_client_id_from_token, current_user_sub_from_token
 
 # `MCPIntegration` du SDK se coupe (oto-backend#869, `init_sentry`). Sous mcp 2.x, le
@@ -200,47 +199,14 @@ def _before_breadcrumb(crumb, hint):
     return None if garde.outil_en_cours() is not None else _sans_adresse(crumb)
 
 
-# Une adresse va jusqu'au premier blanc : apostrophe, guillemet, chevron et parenthèse peuvent
-# en faire partie. Le schéma ne démarre qu'en tête d'une suite de ses caractères (coût linéaire).
-_ADRESSE = re.compile(r"(?<![a-z0-9+.-])[a-z0-9+.-]+://\S+", re.IGNORECASE)
 #: Les parties d'une adresse que le SDK range à part.
 _PARTIES_D_ADRESSE = frozenset({"http.query", "http.fragment", "url.query", "url.fragment",
                                 "url.path"})
 
 
-# Les bibliothèques HTTP écrivent aussi une adresse sans son schéma, après une formule fixe :
-# un chemin nu (urllib3), un `repr` (requests, urllib, http.client ; sans sa fin si le texte
-# est coupé) ou une fin de ligne (httpx).
-_APRES_URL = re.compile(r"(?<=with url: )(?![a-z0-9+.-]+://)\S+", re.IGNORECASE)
-_APRES_REPR = re.compile(
-    r"(Invalid URL |unknown url type: |URL can't contain control characters\. )"
-    r"(?:'(?:[^'\\]|\\.)*|\"(?:[^\"\\]|\\.)*)['\"\\]?", re.DOTALL)
-_REDIRECTION = re.compile(r"(?<=Redirect location: )[^\n]+")
-_REPRISE = re.compile(r"(?<=after connection broken by )[^\n]+")
-RETIREE = "[redacted]"
-
-
-_FIN_D_HOTE = r"\s/\\?#@:'\"<>()\[\],;="
-
-
-@functools.lru_cache(maxsize=4)
-def _motif_de_partage(domaines: tuple[str, ...]) -> re.Pattern:
-    # Ancré au début de l'hôte : coût linéaire.
-    return re.compile(rf"(?<![^{_FIN_D_HOTE}])[^{_FIN_D_HOTE}]+"
-                      rf"(?=\.(?:mcp|share)\.(?:{'|'.join(map(re.escape, domaines))})"
-                      r"(?![\w-]|\.\w))", re.IGNORECASE)
-
-
-def _sans_partage(texte: str) -> str:
-    """`texte`, l'adresse d'un partage réduite à son domaine : `[redacted].share.<D>`,
-    `[redacted].mcp.<D>`. `<D>` est le domaine des projets publiés, celui que lit
-    `config.project_domain`, ou l'un des anciens (`config.anciens_domaines_de_projet`) ;
-    sans aucun, l'instance n'a pas de partage. À appliquer en dernier : le résultat n'est
-    plus une adresse lisible par `urlsplit`."""
-    domaines = config.anciens_domaines_de_projet()
-    if os.environ.get("OTO_PROJECT_DOMAIN", "").strip():
-        domaines = (config.project_domain(), *domaines)
-    return _motif_de_partage(domaines).sub(RETIREE, texte) if domaines else texte
+def _hote_seul(texte: str) -> str:
+    """`texte`, chaque adresse réduite à son hôte, et celui d'un partage à son domaine."""
+    return sans_partage(hote_seul(texte))
 
 
 def _reduire_les_partages(event) -> None:
@@ -249,7 +215,7 @@ def _reduire_les_partages(event) -> None:
         return
     for porteur, champ in ((event.get("request"), "url"), (event, "transaction")):
         if isinstance(porteur, dict) and isinstance(porteur.get(champ), str):
-            porteur[champ] = _sans_partage(porteur[champ])
+            porteur[champ] = sans_partage(porteur[champ])
 
 
 #: D'où vient un nom de transaction écrit dans le code ; les autres (`url`) sont reçus.
@@ -272,25 +238,6 @@ def _modele_de_route(event) -> None:
         parts = urlsplit(requete["url"])
         chemin = nom if source == "route" and nom.startswith("/") else f"/{RETIREE}"
         requete["url"] = f"{parts.scheme}://{parts.netloc}{chemin}" if parts.netloc else chemin
-
-
-def _hote_seul(texte: str) -> str:
-    """`texte`, chaque adresse réduite à son schéma et son hôte ; sans schéma, retirée.
-    L'hôte d'un partage est réduit à son tour (`_sans_partage`)."""
-    from urllib.parse import urlsplit
-
-    def reduire(m):
-        try:
-            parts = urlsplit(m[0])
-            return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
-        except ValueError:
-            return RETIREE
-    texte = _APRES_REPR.sub(rf"\1{RETIREE}", texte)
-    texte = _ADRESSE.sub(reduire, texte)
-    texte = _APRES_URL.sub(RETIREE, texte)
-    texte = _REDIRECTION.sub(RETIREE, texte)
-    texte = _REPRISE.sub(lambda m: f"{m[0].rpartition(': ')[0]}: {RETIREE}", texte)
-    return _sans_partage(texte)
 
 
 def _sans_adresse(trace: dict) -> dict:

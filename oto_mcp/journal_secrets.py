@@ -405,8 +405,9 @@ class MasqueCheminAcces(logging.Filter):
 # Les requêtes SORTANTES : la même règle de clés, sur les clients HTTP
 # --------------------------------------------------------------------------- #
 
-# Une query dans un texte libre : de `?` jusqu'au premier blanc, guillemet ou chevron.
-_REQUETE_DANS_UN_TEXTE = re.compile(r"\?([^\s\"'<>]+)")
+# Une query dans un texte libre : de `?` jusqu'au premier blanc. Apostrophe, guillemet et
+# chevron peuvent en faire partie.
+_REQUETE_DANS_UN_TEXTE = re.compile(r"\?(\S+)")
 
 
 def masquer_requetes(texte: str) -> str:
@@ -417,11 +418,11 @@ def masquer_requetes(texte: str) -> str:
 
 
 # L'identité d'une URL (`scheme://user:pass@hôte`) dans un texte libre : tout ce qui
-# précède le `@` de l'autorité, sans blanc, guillemet, chevron, `/`, `?` ni `#`.
+# précède le dernier `@` de l'autorité, sans blanc, `/`, `?` ni `#`.
 # Le schéma ne démarre qu'en TÊTE d'une suite `[A-Za-z0-9+.-]` (pas sur chaque `\b`
 # intérieur) : sinon `"a-" * 20000` coûte des secondes (quadratique).
 _IDENTITE_D_URL_DANS_UN_TEXTE = re.compile(
-    r"((?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://)[^\s/?#@\"'<>]+@")
+    r"((?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://)[^\s/?#]+@")
 
 
 def masquer_urls(texte: str) -> str:
@@ -442,7 +443,15 @@ def masquer_urls(texte: str) -> str:
 # Une URL dans un texte libre, coupée en (schéma + autorité, chemin) ; même ancrage du
 # schéma que `_IDENTITE_D_URL_DANS_UN_TEXTE`, pour la même raison (coût linéaire).
 _CHEMIN_D_URL_DANS_UN_TEXTE = re.compile(
-    r"((?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://[^\s/?#\"'<>]+)(/[^\s?#\"'<>]*)")
+    r"((?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://[^\s/?#]+)(/[^\s?#]*)")
+
+
+def erreur_au_journal(texte: str) -> str:
+    """Le texte d'une erreur tel que `tool_calls.error` le garde : ses secrets masqués
+    (`masquer_urls`), puis chaque adresse réduite à son hôte (`adresses.hote_seul`), et
+    celui d'un partage à son domaine. Un chemin ou un paramètre peut porter une donnée."""
+    from .adresses import hote_seul, sans_partage
+    return sans_partage(hote_seul(masquer_urls(texte)), anciens=False)
 
 
 def masquer_chemins(texte: str) -> str:

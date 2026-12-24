@@ -64,10 +64,11 @@ la même base : une base absente le perd aussi, reste le journal du service.
 ### `error_kind` — le résultat de la taxonomie, en colonne (oto#25 lot b1)
 
 `error` est un texte brut tronqué (`str(e)[:500]`) : lisible par un humain, pas
-filtrable. Il passe par `journal_secrets.masquer_urls` dans `db.insert_tool_call` (seul
-point d'écriture) : identité d'URL et valeur des clés de query secrètes masquées — un
-message amont recopie parfois une URL à clé (F-049, `connectUrl` Browserbase). `args`
-aussi, chaîne par chaîne (`journal_secrets.masquer_urls_des_valeurs`, 15/10/2026) : une
+filtrable. Il passe par `journal_secrets.erreur_au_journal` dans `db.insert_tool_call` (seul
+point d'écriture) : secrets masqués, puis chaque adresse réduite à son hôte — un
+message amont recopie parfois une URL à clé (F-049, `connectUrl` Browserbase), et un
+chemin ou un paramètre peut porter une donnée. `args`
+se masque chaîne par chaîne, adresse gardée (`journal_secrets.masquer_urls_des_valeurs`, 15/10/2026) : une
 URL pré-signée passée à un outil y écrivait sa signature (`X-Amz-Signature`,
 `X-Amz-Credential`, `X-Amz-Security-Token`, `sig` d'un SAS…). L'adresse d'une
 **source de fichier** (`{kind: "url", url}`, quel que soit l'outil) tombe entière :
