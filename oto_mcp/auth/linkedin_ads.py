@@ -326,15 +326,15 @@ def _lire(ligne: tuple) -> dict:
     return row
 
 
-def _mort(ligne: tuple, message: str, cause: Optional[BaseException] = None):
-    connector_health.mark_rejected(ligne[0], ligne[1], CONNECTOR, ligne[2], message)
-    raise LinkedInAdsReauthRequired(message) from cause
-
-
 def _renouveler(ligne: tuple, secret: str, *, reprise: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
-    otherwise renew (shape `refresh`) or check the expiry (shape `access`)."""
+    otherwise renew (shape `refresh`) or check the expiry (shape `access`). The answer is
+    kept, or the row marked, only if the row still holds the secret that was read;
+    reconnected meanwhile to the same account, the call is taken up once."""
+    from . import ligne_relue
+
     coeur = _coeur()
+    grant = refus = message = None
     with _verrou_ligne(ligne) as conn:
         row = _lire(ligne)
         secret = row["secret"]
@@ -346,46 +346,43 @@ def _renouveler(ligne: tuple, secret: str, *, reprise: bool = False) -> str:
             if fin > time.time() + 60:
                 _garder(ligne, secret, secret, fin)
                 return secret
-            refus: Optional[BaseException] = None
-            expire = True
+            message = ("The LinkedIn sign-in has expired (LinkedIn issues 60-day access "
+                       f"tokens and this application gets no refresh token): {_RECONNECTER}.")
         else:
-            expire = False
             client_id, client_secret = app()
             try:
                 grant = coeur.refresh(client_id, client_secret, secret)
             except coeur.LinkedInAdsGrantExpired as e:
                 refus = e
+                message = ("LinkedIn no longer accepts this sign-in (expired or revoked): "
+                           f"{_RECONNECTER}.")
             except coeur.LinkedInAdsAuthError as e:
                 # The application is refused, or the server failed: the person's grant
                 # is not at fault — nothing is marked.
                 raise LinkedInAdsRenewalRefused(
                     f"{e} — the access could not be renewed; if it persists, tell the "
                     "instance operator (application coordinates).") from e
-            else:
-                if grant.refresh_token and grant.refresh_token != secret:
-                    credentials_store.set_credential(
-                        ligne[0], ligne[1], CONNECTOR, grant.refresh_token,
-                        set_by=row.get("set_by"), meta=meta, account=ligne[2],
-                        conn=conn)
-                    secret = grant.refresh_token
-                _garder(ligne, secret, grant.access_token,
+        if message is None:
+            nouveau = grant.refresh_token or secret
+            meme = credentials_store.remplacer_secret(
+                conn, ligne[0], ligne[1], CONNECTOR, ligne[2], attendu=secret,
+                nouveau=nouveau)
+            if meme:
+                _garder(ligne, nouveau, grant.access_token,
                         time.time() + int(grant.expires_in))
-                refus = None
-    if expire:
-        # A reconnection between our read and the lock replaced the secret: retry once.
-        if not reprise and _lire(ligne)["secret"] != secret:
-            return _renouveler(ligne, secret, reprise=True)
-        _mort(ligne, "The LinkedIn sign-in has expired (LinkedIn issues 60-day access "
-                     f"tokens and this application gets no refresh token): {_RECONNECTER}.")
-    if refus is None:
+        else:
+            meme = connector_health.mark_rejected_if_unchanged(
+                conn, ligne[0], ligne[1], CONNECTOR, ligne[2], message, sent=secret)
+    if meme and message is None:
         connector_health.record_health(CONNECTOR, ligne, True, None)
         return grant.access_token
-    # A refusal is checked against the row before it marks anything: a secret that
-    # changed meanwhile is a reconnection, not a dead grant.
-    if not reprise and _lire(ligne)["secret"] != secret:
-        return _renouveler(ligne, secret, reprise=True)
-    _mort(ligne, "LinkedIn no longer accepts this sign-in (expired or revoked): "
-                 f"{_RECONNECTER}.", refus)
+    if meme:  # raised once the transaction is committed: the mark stays
+        raise LinkedInAdsReauthRequired(message) from refus
+    relue = _lire(ligne)
+    if reprise or not ligne_relue.meme_compte(meta, relue.get("meta"), "member_urn",
+                                              inconnu=True):
+        raise LinkedInAdsRenewalRefused(ligne_relue.changee("LinkedIn Ads")) from refus
+    return _renouveler(ligne, secret, reprise=True)
 
 
 def _ligne_de(sub: str):
