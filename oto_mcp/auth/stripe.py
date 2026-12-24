@@ -36,9 +36,11 @@ mode of its start, so a key swapped during the consent is refused too.
 1 year and ROTATE on every use (the previous one dies at once). Renewal therefore runs
 under a lock on the ROW (a PG advisory lock: across processes AND instances), re-reads
 the row once the lock is held, reuses a token a concurrent caller just got, and writes
-the new refresh token in the SAME transaction. A dead grant (`invalid_grant`, the app
-uninstalled) is re-checked against the row before anything is marked; a refusal of
-OUR key (`invalid_client`) marks nothing — the customer is not at fault.
+the new refresh token in the SAME transaction. Stripe's answer is applied only to the row
+it was asked for: re-read `FOR UPDATE` on the lock's connection before a write or a mark,
+and a row that changed keeps its own state. The key's mode is compared to the row's before
+the call, the answer's mode and account after it. A refusal of OUR key (`invalid_client`)
+marks nothing — the customer is not at fault.
 """
 from __future__ import annotations
 
@@ -50,7 +52,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator, Optional
-from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 
@@ -76,8 +78,9 @@ ACCESS_TTL_S = 3600
 _SETTINGS = ("client_id", "client_secret")
 #: Optional, public: the install link to use instead of `AUTHORIZE_URL` — the public
 #: link only works once the app is PUBLISHED; before that, the "External test" link of
-#: the app's dashboard page goes here. Only a Stripe https host is accepted.
+#: the app's dashboard page goes here. Only `_AUTHORIZE_HOST` over https is accepted.
 _AUTHORIZE_OVERRIDE = "authorize_url"
+_AUTHORIZE_HOST = "marketplace.stripe.com"
 _COMMAND = ('oto_admin_connector_setting(op="set", connector="stripe", '
             'key="<client_id|client_secret>", value="<value>")')
 
@@ -189,20 +192,31 @@ def can_write(sub: str, org_id: int, scope: str, group_id: Optional[int]) -> boo
 
 def authorize_url() -> str:
     """The install link: the operator's override (`authorize_url`, e.g. the External
-    test link before publication) when it is a Stripe https URL, else the public one."""
+    test link before publication) when it is a plain https URL on `_AUTHORIZE_HOST`,
+    else the public one."""
     from . import app_instance
 
     override = (app_instance.reglages(CONNECTOR, (_AUTHORIZE_OVERRIDE,))
                 .get(_AUTHORIZE_OVERRIDE) or "").strip()
     if not override:
         return AUTHORIZE_URL
-    host = urlparse(override).hostname or ""
-    if not override.startswith("https://") or not (
-            host == "stripe.com" or host.endswith(".stripe.com")):
+    if not _is_install_link(override):
         raise StripeOAuthError(
-            "The instance's Stripe `authorize_url` setting is not a stripe.com https URL: "
-            "the operator must fix or clear it.")
+            "The instance's Stripe `authorize_url` setting is not an install link on "
+            f"https://{_AUTHORIZE_HOST}/: the operator must fix or clear it.")
     return override
+
+
+def _is_install_link(url: str) -> bool:
+    """An https URL whose authority is exactly `_AUTHORIZE_HOST`, in printable ASCII
+    without space or backslash (checked first: `urlsplit` drops tabs and newlines)."""
+    if not (url.isascii() and url.isprintable()) or " " in url or "\\" in url:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and parts.netloc == _AUTHORIZE_HOST
 
 
 def build_auth_url(sub: str, scope: str = "member", return_app: str = "") -> str:
@@ -323,15 +337,33 @@ def exchange_code(code: str, mode: Optional[str] = None, *, titulaire: tuple) ->
     return body
 
 
-def refresh(refresh_token: str, *, titulaire: tuple) -> dict:
+def refresh(refresh_token: str, meta: dict, *, titulaire: tuple) -> dict:
     """`refresh_token` → a new `{access_token, refresh_token, …}`; the old refresh
     token is dead from now on. A dead grant raises `StripeReauthRequired`; a refusal of
-    OUR key raises `StripeOAuthError` and marks nothing (`grant_is_dead`)."""
+    OUR key raises `StripeOAuthError` and marks nothing (`grant_is_dead`).
+
+    `meta` (the row's): the instance's key must be of its `livemode`, else nothing is
+    sent; the answer must be for its `livemode` and `stripe_user_id`, a missing field
+    counting as a difference (Stripe documents both on a renewal)."""
     _, secret_key = app()
+    livemode, account = meta.get("livemode"), meta.get("stripe_user_id")
+    mode = key_mode(secret_key)
+    if not isinstance(livemode, bool) or livemode != (mode == "live"):
+        raise StripeOAuthError(
+            f"This Stripe connection was not made in {mode} mode, the mode this "
+            "instance's Stripe app now runs in: nothing was sent to Stripe. Reconnect "
+            "Stripe from the connector card, or ask the instance operator to restore "
+            "the app's key.")
     r = _post({"grant_type": "refresh_token", "refresh_token": refresh_token}, secret_key,
               titulaire=titulaire)
     body = _body(r)
     if r.status_code < 400 and body.get("access_token") and body.get("refresh_token"):
+        if not account or body.get("livemode") is not livemode \
+                or body.get("stripe_user_id") != account:
+            raise StripeOAuthError(
+                "Stripe's renewal does not match this connection (another account or "
+                "mode, or neither stated): nothing was saved. Reconnect Stripe from the "
+                "connector card.")
         return body
     if oauth_flow.grant_is_dead(r.status_code, json.dumps(body) if body else ""):
         raise StripeReauthRequired(
@@ -444,6 +476,11 @@ def _verrou_ligne(row: tuple) -> Iterator[object]:
         yield conn
 
 
+_CHANGED = ("This Stripe connection changed during the call (removed, or replaced by a "
+            "pasted key or a new sign-in): nothing was done. Retry the call; if Stripe is "
+            "no longer connected, connect it again from the connector card.")
+
+
 def _read_row(row: tuple) -> dict:
     """The row as it is NOW. Gone, or no longer an OAuth row (a key pasted over it):
     the call is refused, never served with the token it started with."""
@@ -451,41 +488,52 @@ def _read_row(row: tuple) -> dict:
     current = credentials_store.get_credential_with_meta(
         entity_type, entity_id, CONNECTOR, account=account)
     if not current or not is_oauth(current.get("meta")):
-        raise StripeOAuthError("This Stripe connection changed during the call (removed, "
-                               "or replaced by a pasted key): retry the call.")
+        raise StripeOAuthError(_CHANGED)
     return current
 
 
 def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
-    otherwise renew and write the rotated refresh token in the same transaction."""
+    otherwise renew and write the rotated refresh token in the same transaction. The
+    answer is written, cached, returned or marked only if the row, re-read `FOR UPDATE`,
+    still holds the secret that was sent."""
     from ..connectors import health as connector_health
 
+    dead: Optional[StripeReauthRequired] = None
     with _verrou_ligne(row) as conn:
-        current = _read_row(row)
-        refresh_token = refresh_token_of(current["secret"])
+        sent = _read_row(row)
+        refresh_token = refresh_token_of(sent["secret"])
         if (hit := _cached(row, refresh_token)):
             return hit  # renewed while we waited for the lock
         try:
-            grant = refresh(refresh_token, titulaire=egress.titulaire_de(row[0], row[1]))
+            grant = refresh(refresh_token, sent.get("meta") or {},
+                            titulaire=egress.titulaire_de(row[0], row[1]))
         except StripeReauthRequired as e:
             dead = e
-        else:
+        now = credentials_store.get_credential_for_update(
+            conn, row[0], row[1], CONNECTOR, account=row[2])
+        signed_in = bool(now) and is_oauth(now["meta"])
+        same = signed_in and now["secret"] == sent["secret"]
+        if dead is None:
+            if not same:
+                raise StripeOAuthError(_CHANGED)
             new_refresh = grant["refresh_token"]
             if new_refresh != refresh_token:
                 credentials_store.set_credential(
                     row[0], row[1], CONNECTOR, pack(new_refresh),
-                    set_by=current.get("set_by"), meta=current.get("meta") or {},
-                    account=row[2], conn=conn)
+                    set_by=now["set_by"], meta=now["meta"], account=row[2], conn=conn)
             _keep(row, new_refresh, grant["access_token"])
             return grant["access_token"]
-    # Checked against the row before anything is marked: a secret that changed
-    # meanwhile is a reconnection, not a dead grant.
-    if not retry and refresh_token_of(_read_row(row)["secret"]) != refresh_token:
-        return _renew(row, refresh_token, retry=True)
-    connector_health.mark_rejected(row[0], row[1], CONNECTOR, row[2], str(dead),
-                                   verdict=connector_health.UNAUTHORIZED)
-    raise dead
+        if same:
+            connector_health.mark_rejected(row[0], row[1], CONNECTOR, row[2], str(dead),
+                                           verdict=connector_health.UNAUTHORIZED,
+                                           conn=conn)
+    # Raised once the transaction is committed: the mark stays.
+    if same:
+        raise dead
+    if retry or not signed_in:
+        raise StripeOAuthError(_CHANGED) from dead
+    return _renew(row, refresh_token, retry=True)  # reconnected meanwhile
 
 
 def access_token_for_row(row: tuple, secret: str) -> str:

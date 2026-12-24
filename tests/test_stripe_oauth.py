@@ -44,6 +44,7 @@ class _Coffre:
         self.lignes: dict[tuple, dict] = {}
         self.rejets: list[tuple] = []
         self.ecritures: list = []
+        self.relectures: list = []
 
     def get(self, entity_type, entity_id, connector, account=""):
         assert connector == "stripe"
@@ -57,7 +58,12 @@ class _Coffre:
             "secret": secret, "meta": dict(meta or {}), "set_by": set_by}
         self.ecritures.append(conn)
 
-    def marquer(self, entity_type, entity_id, provider, account, error, verdict=None):
+    def relire(self, conn, entity_type, entity_id, connector, account=""):
+        self.relectures.append(conn)
+        return self.get(entity_type, entity_id, connector, account)
+
+    def marquer(self, entity_type, entity_id, provider, account, error, verdict=None,
+                conn=None):
         self.rejets.append((entity_type, entity_id, account, verdict))
 
 
@@ -79,6 +85,7 @@ def env(monkeypatch):
     _reglages(monkeypatch, client_id="ca_test", client_secret="sk_live_instance")
     coffre = _Coffre()
     monkeypatch.setattr(credentials_store, "get_credential_with_meta", coffre.get)
+    monkeypatch.setattr(credentials_store, "get_credential_for_update", coffre.relire)
     monkeypatch.setattr(credentials_store, "set_credential", coffre.set)
     monkeypatch.setattr(connector_health, "mark_rejected", coffre.marquer)
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: ORG)
@@ -282,10 +289,11 @@ def _rc(rt="rt-1"):
                                  entity_id=MEMBRE, account="")
 
 
-def _connecter(env, rt="rt-1"):
+def _connecter(env, rt="rt-1", livemode=True):
     env.coffre.lignes[("member", MEMBRE, "")] = {
         "secret": json.dumps({"refresh_token": rt}),
-        "meta": {"auth": "oauth", "stripe_user_id": "acct_123"}, "set_by": SUB}
+        "meta": {"auth": "oauth", "stripe_user_id": "acct_123", "livemode": livemode},
+        "set_by": SUB}
 
 
 def test_un_refresh_token_qui_tourne_est_reecrit_sous_le_verrou(env):
@@ -296,8 +304,9 @@ def test_un_refresh_token_qui_tourne_est_reecrit_sous_le_verrou(env):
     assert env.appels[0][1] == "sk_live_instance"
     ligne = env.coffre.lignes[("member", MEMBRE, "")]
     assert json.loads(ligne["secret"]) == {"refresh_token": "rt-2"}
-    assert ligne["meta"] == {"auth": "oauth", "stripe_user_id": "acct_123"}
-    assert env.coffre.ecritures == [env.conn]
+    assert ligne["meta"] == {"auth": "oauth", "stripe_user_id": "acct_123",
+                             "livemode": True}
+    assert env.coffre.ecritures == env.coffre.relectures == [env.conn]
     # Cached: a second call costs nothing.
     assert env.st.access_token_for(_rc("rt-2")) == "at-2"
     assert len(env.appels) == 1
@@ -365,6 +374,71 @@ def test_une_cle_collee_pendant_le_renouvellement_refuse_l_appel(env):
     with pytest.raises(env.st.StripeOAuthError, match="changed during the call"):
         env.st.access_token_for(_rc())
     assert not env.appels
+
+
+def _pendant_l_appel(env, monkeypatch, geste, reponse):
+    """Runs `geste` while Stripe is being called, then gives `reponse`."""
+    def post(data, secret_key, *, titulaire):
+        env.appels.append((dict(data), secret_key))
+        geste()
+        return reponse
+
+    monkeypatch.setattr(env.st, "_post", post)
+
+
+@pytest.mark.parametrize("reponse", [_grant(at="at-2", rt="rt-2"),
+                                     _Reponse(400, {"error": "invalid_grant"})])
+def test_renouvellement_ligne_absente(env, monkeypatch, reponse):
+    _connecter(env)
+    _pendant_l_appel(env, monkeypatch, env.coffre.lignes.clear, reponse)
+    with pytest.raises(env.st.StripeOAuthError, match="connect it again"):
+        env.st.access_token_for(_rc())
+    assert not env.coffre.lignes and not env.coffre.ecritures
+    assert not env.coffre.rejets and not env.st._TOKENS
+
+
+@pytest.mark.parametrize("reponse", [_grant(at="at-2", rt="rt-2"),
+                                     _Reponse(400, {"error": "invalid_grant"})])
+def test_renouvellement_ligne_remplacee(env, monkeypatch, reponse):
+    _connecter(env)
+    collee = {"secret": json.dumps({"api_key": "rk_live_x"}), "meta": {}, "set_by": "u2"}
+    _pendant_l_appel(env, monkeypatch,
+                     lambda: env.coffre.lignes.update({("member", MEMBRE, ""): collee}),
+                     reponse)
+    with pytest.raises(env.st.StripeOAuthError, match="Retry the call"):
+        env.st.access_token_for(_rc())
+    assert env.coffre.lignes == {("member", MEMBRE, ""): collee}
+    assert not env.coffre.ecritures and not env.coffre.rejets and not env.st._TOKENS
+
+
+def test_renouvellement_garde_le_meta_en_place(env, monkeypatch):
+    _connecter(env)
+    neuf = {**env.coffre.lignes[("member", MEMBRE, "")]["meta"], "suspended": True}
+    _pendant_l_appel(
+        env, monkeypatch,
+        lambda: env.coffre.lignes[("member", MEMBRE, "")].update(meta=neuf),
+        _grant(at="at-2", rt="rt-2"))
+    assert env.st.access_token_for(_rc()) == "at-2"
+    assert env.coffre.lignes[("member", MEMBRE, "")]["meta"] == neuf
+
+
+@pytest.mark.parametrize("livemode", [False, None])
+def test_renouvellement_mode_de_la_cle(env, livemode):
+    _connecter(env, livemode=livemode)
+    with pytest.raises(env.st.StripeOAuthError, match="not made in live mode"):
+        env.st.access_token_for(_rc())
+    assert not env.appels and not env.coffre.ecritures and not env.coffre.rejets
+
+
+@pytest.mark.parametrize("ecart", [{"livemode": False}, {"livemode": None},
+                                   {"stripe_user_id": "acct_9"},
+                                   {"stripe_user_id": None}])
+def test_renouvellement_reponse_comparee_a_la_ligne(env, ecart):
+    _connecter(env)
+    env.reponses.append(_grant(at="at-2", rt="rt-2", **ecart))
+    with pytest.raises(env.st.StripeOAuthError, match="does not match this connection"):
+        env.st.access_token_for(_rc())
+    assert not env.coffre.ecritures and not env.coffre.rejets and not env.st._TOKENS
 
 
 def test_l_echange_et_le_renouvellement_sortent_au_nom_de_la_ligne(env):
@@ -532,10 +606,32 @@ def test_le_lien_external_test_garde_son_chemin_et_prend_nos_parametres(env, mon
     assert len(q["state"]) == 1 and env.st.read_state(q["state"][0])["mode"] == "test"
 
 
-def test_un_lien_d_installation_hors_stripe_est_refuse(env, monkeypatch):
+@pytest.mark.parametrize("lien", [
+    "https://exemple.test/oauth",
+    "http://marketplace.stripe.com/oauth",
+    "//marketplace.stripe.com/oauth",
+    "https://stripe.com/oauth",
+    "https://dashboard.stripe.com/oauth",
+    "https://marketplace.stripe.com.exemple.test/oauth",
+    "https://marketplace.stripe.com./oauth",
+    "https://exemple.test\\@marketplace.stripe.com/oauth",
+    "https://marketplace.stripe.com\\@exemple.test/oauth",
+    "https://u:p@marketplace.stripe.com/oauth",
+    "https://@marketplace.stripe.com/oauth",
+    "https://marketplace.stripe.com:443/oauth",
+    "https://marketplace.stripe.com:/oauth",
+    "https://marketplace.stripe.com/oa uth",
+    "https://marketplace.\tstripe.com/oauth",
+    "https://marketplace.stripe.com/oa\nuth",
+    "https://marketplace.stripe.com/\x00oauth",
+    "https://marketplace.stripe.com/\x7foauth",
+    "https://marketplace\u3002stripe.com/oauth",
+    "https://[marketplace.stripe.com/oauth",
+])
+def test_un_lien_d_installation_hors_stripe_est_refuse(env, monkeypatch, lien):
     _reglages(monkeypatch, client_id="ca_test", client_secret="sk_live_instance",
-              authorize_url="https://evil.example/oauth")
-    with pytest.raises(env.st.StripeOAuthError, match="stripe.com"):
+              authorize_url=lien)
+    with pytest.raises(env.st.StripeOAuthError, match="marketplace.stripe.com"):
         env.st.build_auth_url(SUB, "member")
 
 

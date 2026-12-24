@@ -1328,6 +1328,24 @@ def get_credential_with_meta(entity_type: str, entity_id: str, connector: str,
             "meta": meta, "set_at": row["set_at"], "set_by": row["set_by"]}
 
 
+def get_credential_for_update(conn, entity_type: str, entity_id: str, connector: str,
+                              account: str = "") -> Optional[dict]:
+    """La ligne telle qu'elle est MAINTENANT, verrouillée (`FOR UPDATE`) jusqu'à la fin
+    de la transaction de `conn` : `{secret (déchiffré), meta, set_at, set_by}`, ou None
+    si elle n'existe pas (rien n'est alors verrouillé). Pour appliquer à une ligne le
+    résultat d'un appel distant : l'appelant compare `secret` à celui qu'il a envoyé,
+    puis écrit sur le même `conn`."""
+    row = conn.execute(
+        "SELECT secret_enc, meta, set_at, set_by FROM connector_credentials "
+        "WHERE entity_type = %s AND entity_id = %s AND connector = %s AND account = %s "
+        "FOR UPDATE",
+        (entity_type, entity_id, connector, account)).fetchone()
+    if not row:
+        return None
+    return {"secret": _reveal(row, entity_type, entity_id, connector, account),
+            "meta": row["meta"] or {}, "set_at": row["set_at"], "set_by": row["set_by"]}
+
+
 def instance_suspended(entity_type: str, entity_id: str, connector: str, account: str = "") -> bool:
     """`meta.suspended` d'une instance — lecture SANS déchiffrer (chemin cascade/status).
     Une instance suspendue est SAUTÉE par la résolution (la cascade tombe au barreau
