@@ -1224,7 +1224,7 @@ envoie dans l'objet `provider`, avec `data_collection: deny` et `require_paramet
 |---|---|---|
 | `only` | `HEBERGEURS`, une liste pour tous les modèles | aux États-Unis ou en Europe, politique déclarée sans conservation : OpenRouter ne filtre pas par pays |
 | `quantizations` | fp8 et au-dessus | ni fp4, ni une quantification non déclarée |
-| `max_price` | `Modele.prix_max`, $ par million de jetons (entrée, sortie) | écarte les paliers prioritaires |
+| `max_price` | `Modele.prix_max`, $ par million de jetons (entrée, sortie) | écarte les paliers prioritaires et, sans ordre, borne le coût de la répartition |
 | `zdr` | `true` | seulement des endpoints de la liste ZDR d'OpenRouter |
 
 Un modèle de cette famille sans `prix_max`, ou un hébergeur admis sans région dans `HOTES`,
@@ -1237,7 +1237,7 @@ C'est une politique DÉCLARÉE : OpenRouter publie pour eux `verifiedZdr: false`
 vérifiée.
 
 ⚠️ **Des règles ne créent pas d'hébergeur.** Au 24/12/2026, DeepSeek V4 Pro n'en a qu'un qui
-les remplit (DeepInfra) : s'il refuse, le tour échoue. Flash en a dix, MiniMax M3 deux.
+les remplit (DeepInfra) : s'il refuse, le tour échoue. Flash en a cinq, MiniMax M3 deux.
 
 **Livraison** : l'ordre du backend et du runner est libre. Le travail porte aussi
 `payload.providers`, les mêmes hébergeurs en slugs fp8, qu'un worker d'avant les règles envoie

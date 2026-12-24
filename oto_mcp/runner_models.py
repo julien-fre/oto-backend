@@ -93,7 +93,10 @@ MODELES: tuple[Modele, ...] = (
     # procédures, s'arrête sur une donnée manquante, ~×0,2 le coût de Claude. Contexte 1M.
     Modele("deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash", "openrouter",
            effort="medium", max_output_tokens=16000,
-           prix_max=(0.35, 1.30)),
+           # Serré à dessein : sans ordre, OpenRouter répartit entre TOUS les admis. Au
+           # 24/12/2026 il en reste cinq, de 0,051/0,25 à 0,15/0,60 ; ceux à 0,30/1,20
+           # coûteraient trois fois plus que DeepInfra (0,098/0,294).
+           prix_max=(0.16, 0.65)),
     Modele("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", "openrouter",
            effort="medium", max_output_tokens=16000,
            # ⚠️ Au 24/12/2026, un SEUL hébergeur remplit les règles : DeepInfra (1,30/2,60).
@@ -183,7 +186,8 @@ def libelle_abonnement(famille: str, *, en: bool) -> str:
 #: `GET https://openrouter.ai/api/v1/providers` (`headquarters`, `datacenters`), lue le
 #: 12/11/2026 pour Anthropic (US) et Mistral (FR), le 22/12/2026 pour DeepInfra (US) et
 #: Parasail (US), le 24/12/2026 pour les autres hébergeurs routés (`headquarters` : seul
-#: Nebius est aux Pays-Bas ; plusieurs ne déclarent pas leurs `datacenters`).
+#: Nebius est aux Pays-Bas). ⚠️ DeepInfra, Parasail, Crusoe, Inference.net, Makora, Nebius et
+#: Mistral ne déclarent pas de `datacenters` : leur région est celle de leur SIÈGE.
 #: ⚠️ Un hébergeur admis (`HEBERGEURS`) absent d'ici fait échouer le chargement : un modèle
 #: ne se sert jamais sans dire où il tourne.
 HOTES: dict[str, tuple[str, str]] = {

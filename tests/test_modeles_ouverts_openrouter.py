@@ -64,7 +64,7 @@ def test_le_travail_emporte_les_regles_de_routage():
     assert c["routing"] == {
         "only": list(runner_models.HEBERGEURS),
         "quantizations": ["fp8", "fp16", "bf16", "fp32"],
-        "max_price": {"prompt": 0.35, "completion": 1.30}, "zdr": True}
+        "max_price": {"prompt": 0.16, "completion": 0.65}, "zdr": True}
     # Un worker d'avant les règles : les mêmes hébergeurs, en fp8.
     assert c["providers"] == [f"{h}/fp8" for h in runner_models.HEBERGEURS]
     assert not {"routing", "providers"} & set(runner_models.charge("claude-sonnet-5"))
