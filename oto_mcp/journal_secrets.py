@@ -103,6 +103,13 @@ SECRET_TOOL_ARGS: dict[str, frozenset] = {
     "lemlist_mailbox": frozenset({"smtp_password", "imap_password"}),
     "lemlist_webhook": frozenset({"secret"}),
     "typeform_webhooks": frozenset({"secret"}),
+    "linear_webhook": frozenset({"secret"}),
+    # `http_headers` often carries the receiver's authentication.
+    "tally_webhook": frozenset({"signing_secret", "http_headers"}),
+    "fireflies_live_meeting": frozenset({"meeting_password"}),
+    "linkedin_unipile_act": frozenset({"shared_secret"}),
+    # The salt of the masking fingerprints.
+    "oto_org_settings": frozenset({"salt"}),
     # The media of an imported call is often a presigned link, its credential in the query.
     "modjo_calls": frozenset({"media_url"}),
     # A signed download link carries its credential in the query string. (Every
