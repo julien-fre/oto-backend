@@ -15,7 +15,8 @@ import requests
 import sentry_sdk
 from sentry_sdk.transport import Transport
 from starlette.applications import Starlette
-from starlette.routing import Route
+from starlette.middleware import Middleware
+from starlette.routing import Mount, Route
 from starlette.testclient import TestClient
 
 from oto_mcp import sentry_setup
@@ -51,6 +52,17 @@ async def _panne(request):
     raise RuntimeError("panne d'essai")
 
 
+class _Refuse:
+    """Journalise une erreur avant toute route."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["path"].startswith("/inconnue"):
+            log.error("aucune route")
+        await self.app(scope, receive, send)
+
+
 def main() -> None:
     global AMONT
     valeur = sys.stdin.read().strip()
@@ -68,9 +80,15 @@ def main() -> None:
         os.environ["OTO_SENTRY_TRACES_SAMPLE_RATE"] = taux
         assert sentry_setup.init_sentry() is True
         # Après l'initialisation, comme au démarrage : le SDK y lit le modèle des routes.
-        app = Starlette(routes=[Route("/panne", _panne, methods=["POST"])])
+        app = Starlette(routes=[Route("/panne", _panne, methods=["POST"]),
+                                Route("/route/{champ}", _panne, methods=["POST"]),
+                                Mount("/monte", routes=[Route("/{champ}", _panne,
+                                                              methods=["POST"])])],
+                        middleware=[Middleware(_Refuse)])
         http_ = TestClient(app, raise_server_exceptions=False)
-        for nom, chemin in {"panne": "/panne"}.items():
+        for nom, chemin in {"panne": "/panne", "route": f"/route/{valeur}",
+                            "monte": f"/monte/{valeur}",
+                            "inconnue": f"/inconnue/{valeur}"}.items():
             _Local.recus = []
             with sentry_sdk.isolation_scope():
                 http_.post(chemin, headers=entetes)

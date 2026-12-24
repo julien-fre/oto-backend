@@ -47,12 +47,13 @@ def main(entetes: str, adresse: str) -> None:
     os.environ["OTO_SENTRY_DSN"] = "https://x@example.invalid/1"
     vrai = sentry_sdk.init
     sentry_setup.sentry_sdk.init = lambda **kw: vrai(**{**kw, "transport": _Local()})
-    app = Starlette(routes=[Route(f"/{f.__name__}", f, methods=["POST"])
-                            for f in (_panne, _ligne, _ok)])
     sortie = {}
     for taux in ("0", "1"):
         os.environ["OTO_SENTRY_TRACES_SAMPLE_RATE"] = taux
         assert sentry_setup.init_sentry() is True
+        # Après l'initialisation, comme au démarrage : le SDK y lit le modèle des routes.
+        app = Starlette(routes=[Route(f"/{f.__name__}", f, methods=["POST"])
+                                for f in (_panne, _ligne, _ok)])
         client = TestClient(app, raise_server_exceptions=False, client=(adresse, 4321))
         for route in ("_panne", "_ligne", "_ok"):
             _Local.recus = []

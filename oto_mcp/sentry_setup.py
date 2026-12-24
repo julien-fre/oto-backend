@@ -187,6 +187,7 @@ def _before_send(event, hint):
     _redact_hook_request(event)
     _redact_urls_in_messages(event)
     _taire_lecture_sensible(event)
+    _modele_de_route(event)
     _reduire_les_partages(event)
     return event
 
@@ -249,6 +250,28 @@ def _reduire_les_partages(event) -> None:
     for porteur, champ in ((event.get("request"), "url"), (event, "transaction")):
         if isinstance(porteur, dict) and isinstance(porteur.get(champ), str):
             porteur[champ] = _sans_partage(porteur[champ])
+
+
+#: D'où vient un nom de transaction écrit dans le code ; les autres (`url`) sont reçus.
+_NOMS_DU_CODE = frozenset({"route", "component", "custom", "task", "view"})
+
+
+def _modele_de_route(event) -> None:
+    """Le modèle de la route (`/api/x/{id}`) à la place du chemin reçu, et comme nom du
+    rapport. Sans modèle (aucune route, ou une application montée), reste l'hôte. Le SDK pose
+    l'adresse et ce nom ensemble : sans nom, le rapport n'est pas celui d'une requête."""
+    from urllib.parse import urlsplit
+    if not isinstance(event, dict) or "transaction" not in event:
+        return
+    nom, info = event["transaction"], event.get("transaction_info")
+    source = info.get("source") if isinstance(info, dict) else None
+    if not isinstance(nom, str) or source not in _NOMS_DU_CODE:
+        nom = event["transaction"] = "unmatched route"
+    requete = event.get("request")
+    if isinstance(requete, dict) and requete.get("url"):
+        parts = urlsplit(requete["url"])
+        chemin = nom if source == "route" and nom.startswith("/") else f"/{RETIREE}"
+        requete["url"] = f"{parts.scheme}://{parts.netloc}{chemin}" if parts.netloc else chemin
 
 
 def _hote_seul(texte: str) -> str:
@@ -363,6 +386,7 @@ def _before_send_transaction(event, hint):
         event["spans"] = [_sans_adresse(s) for s in event["spans"]]
     _redact_secret_path(event)
     _redact_hook_request(event)
+    _modele_de_route(event)
     _reduire_les_partages(event)
     return event
 
