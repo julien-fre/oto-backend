@@ -204,4 +204,48 @@ class Ubersuggest(Cas):
         return self.m._renouveler(self.ligne, "RT1")
 
 
-TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds, Ubersuggest)
+class Salesforce(Cas):
+    connecteur = "salesforce"
+    compte = staticmethod(lambda c: {"identity_url": f"https://login.salesforce.com/id/{c}"})
+
+    def secret(self, jeton):
+        return json.dumps({"client_id": "ci", "client_secret": "cs", "refresh_token": jeton})
+
+    def jeton(self, secret):
+        return json.loads(secret)["refresh_token"]
+
+    def preparer(self):
+        from oto.tools.salesforce import client as lib
+        self.lib = lib
+        lib._TOKEN_CACHE.clear()
+
+        def poster(url, data=None, **k):
+            try:
+                corps = {"access_token": f"AT-{data['refresh_token']}",
+                         "refresh_token": self.amont.demander(data["refresh_token"]),
+                         "instance_url": "https://x.my.salesforce.com"}
+            except Mort:
+                corps = {"error": "invalid_grant", "error_description": "refus"}
+            return types.SimpleNamespace(status_code=200, headers={}, json=lambda: corps,
+                                         is_redirect=False, raise_for_status=lambda: None)
+        self.http = types.SimpleNamespace(post=poster)
+
+    def appeler(self):
+        """Comme un outil : la ligne résolue, le client, puis le marquage d'un refus."""
+        from oto.tools.salesforce import SalesforceAuthError
+
+        from oto_mcp.tools import salesforce_session as m
+        rc = types.SimpleNamespace(entity_type=ENTITE[0], entity_id=ENTITE[1], account="",
+                                   fields=json.loads(self.secret("RT1")))
+        session = m.Session(rc)
+        client = session.brancher(self.lib.SalesforceClient(
+            client_id="ci", client_secret="cs", refresh_token="RT1",
+            on_refresh=session.recu, session=self.http))
+        try:
+            return client._get_access_token()[0]
+        except SalesforceAuthError as e:
+            session.marquer(str(e))
+            raise
+
+
+TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds, Ubersuggest, Salesforce)
