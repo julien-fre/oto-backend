@@ -180,4 +180,11 @@ class Mento(Cas):
         return self.m._renouveler(self.ligne, "RT1")
 
 
-TOUS = (InstagramMeta, Hubspot, Jefacture, Mento)
+class LinkedinAds(_ParCoeur):
+    connecteur = module = "linkedin_ads"
+    expire, erreur = "LinkedInAdsGrantExpired", "LinkedInAdsAuthError"
+    fixe = {"token_shape": "refresh"}
+    compte = staticmethod(lambda c: {"member_urn": f"urn:li:person:{c}"})
+
+
+TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds)
