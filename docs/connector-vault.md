@@ -1634,12 +1634,19 @@ Leurs réglages publics restent des réglages.
 - **Un lecteur** : `auth/app_instance.{reglages, manquantes}`, appelé par chaque module
   `auth/*` concerné. Un secret ne se lit QU'au coffre : une ligne en clair de la même clé
   n'est jamais lue, un secret absent est dit manquant par le refus nommé du connecteur
-  (« not configured… missing client_secret… sets them with `oto_admin_connector_setting` »).
+  (« not configured… missing client_secret… sets them with `POST
+  /api/admin/connectors/settings`… »).
   Un déchiffrement en échec lève.
-- **Pose** : la console admin, inchangée pour l'exploitant — `oto_admin_connector_setting
-  op=set connector=<c> key=<clé> value=…` (REST `POST /api/admin/connectors/settings`) —
-  route une clé de forme secret au coffre, au palier plateforme seulement (`org_id` refusé) ;
-  `op=clear` la retire du coffre ; `op=list` la rend « posé », jamais sa valeur.
+- **Pose** : `POST /api/admin/connectors/settings` (super admin), la valeur dans le CORPS :
+  `{"op": "set", "connector": "<c>", "key": "<clé>", "value": "…"}`. Jamais dans l'adresse
+  (journal d'accès) ni en argument de commande (liste des process, historique du shell) :
+  le corps et l'en-tête d'authentification se lisent dans des fichiers en 600, par exemple
+  `curl --json @corps.json -H @entete.txt https://<instance>/api/admin/connectors/settings`.
+  L'outil `oto_admin_connector_setting` REFUSE de poser une telle clé
+  (`secret_by_rest_only`) ; il garde `list`, `clear` et les réglages qui ne sont pas des
+  secrets. La route range une clé de forme secret au coffre, au palier plateforme seulement
+  (`org_id` refusé) ; `op=clear` la retire du coffre ; `op=list` la rend « posé », jamais sa
+  valeur.
 - **Garde** : `db/connector_settings.set_connector_setting`, écrivain unique de la table,
   REFUSE une clé de forme secret (`ReglageSecretRefuse`), et la copie entre cartes
   (`copy_platform_settings`) aussi. Une exception nommée : `planity` / `firebase_api_key`,

@@ -485,6 +485,8 @@ CAPABILITIES += [
 # reloading preprod does not reload prod.
 
 _SETTINGS = "/api/admin/connectors/settings"
+#: The refusal of a secret-shaped key set through the MCP tool.
+SECRET_PAR_REST = "secret_by_rest_only"
 
 
 class ConnectorSettingInput(BaseModel):
@@ -550,6 +552,13 @@ def _secret(ctx: ResolvedCtx, inp: "ConnectorSettingInput", actives) -> dict:
     if inp.op == "clear":
         ok = credentials_store.clear_app_secret(inp.connector, inp.key)
         return {"op": "clear", "changed": ok, "active": actives()}
+    if ctx.channel == "mcp":
+        # An agent's call goes through a conversation, which keeps what it is given.
+        raise AuthzDenied(400, SECRET_PAR_REST,
+                          "This key is a secret: it is not set by an agent's tool. A "
+                          f"platform admin sets it with `POST {_SETTINGS}` "
+                          "(`op`, `connector`, `key`, `value` in the JSON body, never in "
+                          "the address or in a command's arguments).")
     if not (inp.value or "").strip():
         raise AuthzDenied(400, "invalid_setting", "`value` is empty.")
     credentials_store.set_app_secret(inp.connector, inp.key, str(inp.value), set_by=ctx.sub)
@@ -654,7 +663,9 @@ CAPABILITIES += [
             "`pipecorn:people`, `pipecorn:companies`; default nothing more). "
             "A secret of the instance's OAuth application (`client_secret`, "
             "`app_secret`, `signing_secret`…) is stored in the vault, encrypted, "
-            "platform-wide only, and listed as set without its value. "
+            "platform-wide only, and listed as set without its value; this tool refuses to "
+            f"set one (`{SECRET_PAR_REST}`): a platform admin sets it with "
+            f"`POST {_SETTINGS}`. "
             "⚠️ Overrides are held in "
             "MEMORY, so a row takes effect only after `reload` — and reload is "
             "PER-PROCESS: reloading preprod does not reload prod."),

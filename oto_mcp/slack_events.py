@@ -119,6 +119,7 @@ from typing import Any, Optional
 
 from . import credentials_store, db, org_store, runner_hook
 from .auth import slack as slack_auth
+from .auth.app_instance import commande
 
 logger = logging.getLogger(__name__)
 
@@ -192,8 +193,8 @@ def verifier(brut: bytes, horodatage: Optional[str], signature: Optional[str],
         # Our misconfiguration, not the sender's: logged loudly, 503 so that Slack
         # retries once the operator has set it.
         logger.error("slack events: no signing secret set on the instance "
-                     "(oto_admin_connector_setting connector=slack key=%s)",
-                     slack_auth.SIGNING_SECRET)
+                     "(set it with %s)",
+                     commande("slack", slack_auth.SIGNING_SECRET))
         raise Refus(503, "slack_events_not_configured")
     if not horodatage or not signature or not horodatage.isdigit():
         raise Refus(401, "invalid_signature")
