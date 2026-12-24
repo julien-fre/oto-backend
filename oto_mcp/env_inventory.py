@@ -743,6 +743,19 @@ _REGLAGES: tuple[Variable, ...] = (
              "Rétention EN LIGNE (jours) du journal d'appels : au-delà, chaque jour clos "
              "est archivé sur S3 puis supprimé (`deploy/archive_tool_calls.py`).",
              ("oto_mcp/maintenance.py:98",)),
+    Variable("OTO_JOURNAL_ARCHIVES_SANS_CONTENU", Classe.REGLAGE, "",
+             "Les prochaines archives du journal partent sans les arguments ni les textes "
+             "d'erreur ; le journal en ligne ne change pas. Absente : elles portent tout.",
+             ("deploy/archive_tool_calls.py",)),
+    Variable("OTO_JOURNAL_ARCHIVES_JOURS", Classe.REGLAGE, None,
+             "Durée d'une archive du journal, en jours DEPUIS L'APPEL (temps en ligne "
+             "compris, donc plus que `OTO_JOURNAL_RETENTION_DAYS`). Absente : aucune "
+             "archive n'est échue. Posée seule, chaque passage compte les échues.",
+             ("deploy/archive_tool_calls.py",)),
+    Variable("OTO_JOURNAL_ARCHIVES_RETIRER", Classe.REGLAGE, "",
+             "Retire les archives que `OTO_JOURNAL_ARCHIVES_JOURS` dit échues, toutes "
+             "versions. Absente : elles sont comptées, jamais retirées.",
+             ("deploy/archive_tool_calls.py",)),
     Variable("OTO_JOURNAL_REVISIONS_RETENTION_DAYS", Classe.REGLAGE, "90",
              "Rétention (jours) du journal des révisions de ligne du datastore "
              "(oto#273) : `oto-mcp maintenance revisions` purge au-delà, sauf les "
