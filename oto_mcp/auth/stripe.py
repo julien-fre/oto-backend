@@ -518,9 +518,9 @@ def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
                 raise StripeOAuthError(_CHANGED)
             new_refresh = grant["refresh_token"]
             if new_refresh != refresh_token:
-                credentials_store.set_credential(
-                    row[0], row[1], CONNECTOR, pack(new_refresh),
-                    set_by=now["set_by"], meta=now["meta"], account=row[2], conn=conn)
+                credentials_store.remplacer_secret(
+                    conn, row[0], row[1], CONNECTOR, row[2], attendu=sent["secret"],
+                    nouveau=pack(new_refresh))
             _keep(row, new_refresh, grant["access_token"])
             return grant["access_token"]
         if same:

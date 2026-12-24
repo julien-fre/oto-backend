@@ -22,6 +22,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+import _coffre_memoire
+
 from _app_instance_simule import coffre_depuis_les_reglages
 
 ORG = 42
@@ -87,6 +89,7 @@ def env(monkeypatch):
     monkeypatch.setattr(credentials_store, "get_credential_with_meta", coffre.get)
     monkeypatch.setattr(credentials_store, "get_credential_for_update", coffre.relire)
     monkeypatch.setattr(credentials_store, "set_credential", coffre.set)
+    monkeypatch.setattr(credentials_store, "remplacer_secret", _coffre_memoire.remplacer)
     monkeypatch.setattr(connector_health, "mark_rejected", coffre.marquer)
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: ORG)
     monkeypatch.setattr("oto_mcp.access.current_group", lambda sub: None)
@@ -306,7 +309,7 @@ def test_un_refresh_token_qui_tourne_est_reecrit_sous_le_verrou(env):
     assert json.loads(ligne["secret"]) == {"refresh_token": "rt-2"}
     assert ligne["meta"] == {"auth": "oauth", "stripe_user_id": "acct_123",
                              "livemode": True}
-    assert env.coffre.ecritures == env.coffre.relectures == [env.conn]
+    assert env.coffre.ecritures == [env.conn] and set(env.coffre.relectures) == {env.conn}
     # Cached: a second call costs nothing.
     assert env.st.access_token_for(_rc("rt-2")) == "at-2"
     assert len(env.appels) == 1

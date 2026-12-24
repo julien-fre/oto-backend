@@ -1789,8 +1789,9 @@ crierait au loup à tort sur un simple throttle passager :
      même mécanisme que le point 2 (`access_token_for` écrivait
      `meta={access_token, expires_at}` au chemin nominal, un remplacement qui efface
      `health_ko` de la même façon).
-   - `salesforce` : `on_refresh` (`_rotation_writer`) n'est invoqué qu'APRÈS un
-     refresh d'access token réussi — démarquage ajouté ici, **inconditionnel**
+   - `salesforce` : `on_refresh` n'est invoqué qu'APRÈS un refresh d'access token réussi
+     (`tools/salesforce_session.py` pour un appel, `_rotation_writer` pour la sonde) —
+     démarquage ajouté ici, **inconditionnel**
      (qu'il y ait ROTATION du refresh token ou non ; beaucoup de Connected Apps n'en
      imposent pas, et le démarquage ne doit pas attendre un événement qui n'arrivera
      peut-être jamais).
@@ -1805,6 +1806,21 @@ crierait au loup à tort sur un simple throttle passager :
      sur un jeton qu'il a servi repeindrait une ligne en vert sur la foi d'un refresh
      vieux d'une heure. Il ne part pas non plus sur un refresh en échec — un
      credential refusé ne doit surtout pas se faire démarquer comme sain.
+
+### Renouveler un jeton : la ligne lue, et elle seule
+
+Entre la lecture d'une ligne et la réponse du fournisseur, la ligne a pu être retirée ou
+remplacée. Un renouvellement passe donc par deux gestes, et eux seuls :
+`credentials_store.remplacer_secret` (pose le jeton neuf si la ligne porte encore celui qui a
+été envoyé ; ne crée **jamais** de ligne, garde `meta` et `set_by`) et
+`connectors.health.mark_rejected_if_unchanged` (marque un refus à la même condition).
+
+Une ligne remplacée pendant l'appel n'est ni écrite ni marquée. Si elle est du même compte
+(`auth/ligne_relue.meme_compte`, sur ce que `meta` en dit), l'appel est servi, et un refus
+repris **une** fois avec le jeton neuf ; sinon il est refusé, en disant de réessayer. Quand
+rien ne désigne le compte, `microsoft`, `api`, `salesforce` et `instagram_meta` refusent. Une
+connexion d'API ne dit jamais de quel compte elle est : seule une ligne de même `connected_at`
+(un autre renouvellement) y est reprise. Banc : `tests/test_renouvellement_ligne_relue.py`.
 
 ## Validation
 

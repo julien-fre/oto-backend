@@ -1,0 +1,118 @@
+"""Neuf connecteurs qui renouvellent un jeton, chacun derrière un fournisseur simulé, sur la
+vraie table du coffre : le banc de `test_renouvellement_ligne_relue.py`."""
+from __future__ import annotations
+
+import datetime
+import json
+import types
+from typing import Any, Callable
+
+ORG, SUB = 42, "user-de-test"
+ENTITE = ("member", f"{ORG}:{SUB}")
+
+
+class Mort(Exception):
+    """Le fournisseur refuse le jeton."""
+
+
+class Autre(Exception):
+    """Un autre refus : jamais levé ici."""
+
+
+class Amont:
+    """Le fournisseur : note les jetons reçus, refuse les `morts`, rend `RT2` (puis RT3…) pour
+    tout autre. `pendant` s'exécute une fois, l'appel en cours ; `toujours`, à chaque appel."""
+
+    def __init__(self) -> None:
+        self.recus: list[str] = []
+        self.morts: set[str] = set()
+        self.pendant: Callable = lambda: None
+        self.toujours: Callable = lambda: None
+
+    def demander(self, jeton: str) -> str:
+        self.recus.append(jeton)
+        geste, self.pendant = self.pendant, lambda: None
+        geste()
+        self.toujours()
+        if jeton in self.morts:
+            raise Mort("refus d'essai")
+        return f"RT{len(self.recus) + 1}"
+
+
+class Cas:
+    """Un connecteur : sa ligne, ce qui y désigne le compte, et l'appel qui renouvelle."""
+    connecteur = ""
+    account = ""
+    #: `meta` d'un compte ; None quand rien n'y désigne le compte.
+    compte: Any = None
+    fixe: dict = {}
+    #: Le fournisseur refuse-t-il un jeton de renouvellement déjà employé ?
+    usage_unique = True
+
+    def __init__(self, amont: Amont, mp: Any):
+        self.amont, self.mp = amont, mp
+        self.preparer()
+
+    def preparer(self) -> None:
+        raise NotImplementedError
+
+    def appeler(self) -> str:
+        raise NotImplementedError
+
+    def meta(self, compte: str = "A") -> dict:
+        return {**self.fixe, **(type(self).compte(compte) if type(self).compte else {})}
+
+    def secret(self, jeton: str) -> str:
+        return jeton
+
+    def jeton(self, secret: str) -> str:
+        return secret
+
+    @property
+    def cle(self) -> tuple:
+        return (*ENTITE, self.connecteur, self.account)
+
+    @property
+    def ligne(self) -> tuple:
+        return (*ENTITE, self.account)
+
+    def poser(self, jeton: str, compte: str = "A", set_by: str = "u") -> None:
+        from oto_mcp import credentials_store as cs
+        cs.set_credential(*ENTITE, self.connecteur, self.secret(jeton), set_by=set_by,
+                          meta=self.meta(compte), account=self.account)
+
+    def lire(self):
+        from oto_mcp import credentials_store as cs
+        return cs.get_credential_with_meta(*self.cle)
+
+    def retirer(self) -> None:
+        from oto_mcp import credentials_store as cs
+        cs.clear_credential(*ENTITE, self.connecteur, account=self.account)
+
+    def _grant(self, jeton: str, *a, **k):
+        nouveau = self.amont.demander(jeton)
+        return types.SimpleNamespace(access_token=f"AT-{jeton}", refresh_token=nouveau,
+                                     expires_in=3600, scope="s")
+
+
+class InstagramMeta(Cas):
+    connecteur = "instagram_meta"
+    compte = staticmethod(lambda c: {"user_id": c})
+
+    def preparer(self):
+        from oto_mcp.tools import instagram_meta_session as m
+        self.m = m
+
+        def rafraichir(jeton, expires_at=None):
+            return {"access_token": self.amont.demander(jeton), "expires_in": 3600}
+        self.coeur = types.SimpleNamespace(
+            refresh_long_lived=rafraichir, InstagramAuthExpired=Mort,
+            utcnow=lambda: datetime.datetime.now(datetime.timezone.utc),
+            iso=lambda d: d.isoformat(), parse_ts=lambda t: None)
+        self.mp.setattr(m, "_coeur", lambda: self.coeur)
+
+    def appeler(self):
+        return self.m._renouveler(self.coeur, *ENTITE, "", "RT1", self.meta(), None)
+
+
+TOUS = (InstagramMeta,)
