@@ -565,10 +565,21 @@ def _secret(ctx: ResolvedCtx, inp: "ConnectorSettingInput", actives) -> dict:
     return {"op": "set", "changed": True, "active": actives()}
 
 
+def _retirer_une_cle_sans_lecteur(scope_type: str, scope_id: str, connector: str,
+                                  key: str) -> bool:
+    """Clears a key nothing reads any more, from the table and, platform-wide, from the
+    vault. True if there was one."""
+    from ..db import connector_settings as store
+    retiree = store.clear_connector_setting(scope_type, scope_id, connector, key)
+    if scope_type == "platform" and store.a_la_forme_d_un_secret(connector, key):
+        retiree = credentials_store.clear_app_secret(connector, key) or retiree
+    return retiree
+
+
 def _connector_setting(ctx: ResolvedCtx, inp: ConnectorSettingInput) -> dict:
     """A refusal states what is accepted and never repeats what was sent: a value may have
     been given in the place of another field."""
-    from ..connectors import cardinality
+    from ..connectors import cardinality, cles_de_reglage
     from ..db import connector_settings as store
 
     def _actives() -> dict:
@@ -594,6 +605,14 @@ def _connector_setting(ctx: ResolvedCtx, inp: ConnectorSettingInput) -> dict:
                           + providers.refus_renomme(inp.connector))
     scope_type, scope_id = (("org", str(inp.org_id)) if inp.org_id is not None
                             else ("platform", "platform"))
+    if inp.op in ("set", "clear") and not cles_de_reglage.est_lue(inp.connector, inp.key):
+        # A key nothing reads: never stored; one already there can still be removed.
+        if inp.op == "clear" and _retirer_une_cle_sans_lecteur(
+                scope_type, scope_id, inp.connector, inp.key):
+            return {"op": "clear", "changed": True, "active": _actives()}
+        raise AuthzDenied(400, "unknown_setting_key",
+                          f"Unknown `key`: `{inp.connector}` reads "
+                          f"{cles_de_reglage.nommees(inp.connector)}.")
     if inp.op in ("set", "clear") and store.a_la_forme_d_un_secret(inp.connector, inp.key):
         return _secret(ctx, inp, _actives)
     if inp.op == "clear":
@@ -661,6 +680,7 @@ CAPABILITIES += [
             "call); the same key on `elevenlabs` (default `elevenlabs_act:create_speech`); on "
             "`pipecorn`, what it serves beyond the contact lookup (`pipecorn:company`, "
             "`pipecorn:people`, `pipecorn:companies`; default nothing more). "
+            "A key the connector does not read is refused, with the keys it reads. "
             "A secret of the instance's OAuth application (`client_secret`, "
             "`app_secret`, `signing_secret`…) is stored in the vault, encrypted, "
             "platform-wide only, and listed as set without its value; this tool refuses to "

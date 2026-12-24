@@ -1644,7 +1644,9 @@ Leurs réglages publics restent des réglages.
   `curl --json @corps.json -H @entete.txt https://<instance>/api/admin/connectors/settings`.
   L'outil `oto_admin_connector_setting` REFUSE de poser une telle clé
   (`secret_by_rest_only`) ; il garde `list`, `clear` et les réglages qui ne sont pas des
-  secrets. La route range une clé de forme secret au coffre, au palier plateforme seulement
+  secrets. Une clé que le connecteur ne lit pas est refusée des deux côtés
+  (`unknown_setting_key`, avec la liste des clés lues : `connectors/cles_de_reglage.py`) ;
+  posée autrefois, elle s'efface encore par `clear`. La route range une clé de forme secret au coffre, au palier plateforme seulement
   (`org_id` refusé) ; `op=clear` la retire du coffre ; `op=list` la rend « posé », jamais sa
   valeur.
 - **Garde** : `db/connector_settings.set_connector_setting`, écrivain unique de la table,

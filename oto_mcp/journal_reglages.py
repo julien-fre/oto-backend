@@ -21,6 +21,7 @@ import re
 from typing import Any, Optional
 
 from . import journal_secrets
+from .connectors import cles_de_reglage
 
 #: La route REST du même geste.
 ROUTE = "/api/admin/connectors/settings"
@@ -29,15 +30,8 @@ _OPS = frozenset({"list", "set", "clear", "reload"})
 _CHAMPS = ("op", "connector", "key", "value", "org_id")
 
 #: Les clés de réglage que le code lit : les seules écrites en clair au journal. Une clé
-#: absente d'ici est masquée, jamais l'inverse. `tests/test_journal_reglages.py` compare
-#: cette liste aux constantes des modules qui lisent un réglage.
-CLES_CONNUES = frozenset({
-    "cardinality", "access_level", "personal_key", "runner.org_key_required",
-    "platform.ops", "charge_cap_usd",
-    "client_id", "client_secret", "user_client_id", "user_client_secret",
-    "app_id", "app_secret", "config_id", "signing_secret",
-    "firebase_api_key", "firebase_app_id", "rest_api",
-})
+#: absente d'ici est masquée, jamais l'inverse.
+CLES_CONNUES = cles_de_reglage.CLES
 
 _NOM_DE_REGLAGE = re.compile(r"connector\w*setting|setting\w*connector|admin\w*setting")
 _NOM_D_OUTIL = re.compile(r"[A-Za-z0-9_]{1,64}")

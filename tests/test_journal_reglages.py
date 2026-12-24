@@ -5,7 +5,6 @@ restent en clair ; tout le reste est une empreinte, et l'erreur se réduit à so
 valeur est cherchée dans la ligne ENTIÈRE, arguments et erreur, sur un vrai serveur MCP."""
 from __future__ import annotations
 
-import ast
 import asyncio
 import dataclasses
 import json
@@ -249,36 +248,6 @@ def test_aucun_autre_outil_servi_n_est_pris_pour_celui_des_reglages():
     from oto_mcp.capabilities.registry import caps_with_mcp
     assert [c.mcp for c in caps_with_mcp()
             if journal_reglages.est_un_reglage(c.mcp)] == [OUTIL]
-
-
-# ── Les clés connues : la liste suit le code ─────────────────────────────────
-
-_NOMS = {"_REGLAGES", "_SETTINGS", "SIGNING_SECRET", "CLE_PLAFOND_ORG", "CLE_REGLAGE",
-         "PLATFORM_OPS_KEY"}
-
-
-def _cles_du_code() -> set[str]:
-    from oto_mcp.connectors import access_levels, cardinality, cle_perso
-    cles = {access_levels.KEY, cardinality.KEY, cle_perso.CLE}
-    for f in [*RACINE.glob("auth/*.py"), *RACINE.glob("tools/*.py"),
-              *RACINE.glob("capabilities/*.py")]:
-        texte = f.read_text(encoding="utf-8")
-        if "connector_setting" not in texte and "app_instance" not in texte:
-            continue
-        for n in ast.parse(texte).body:
-            if isinstance(n, ast.Assign) and any(
-                    isinstance(c, ast.Name) and c.id in _NOMS for c in n.targets):
-                valeurs = n.value.values if isinstance(n.value, ast.Dict) else [n.value]
-                cles |= {x.value for v in valeurs for x in ast.walk(v)
-                         if isinstance(x, ast.Constant) and isinstance(x.value, str)
-                         and not x.value.startswith("/")}
-    return cles
-
-
-def test_les_cles_connues_sont_celles_du_code():
-    cles = _cles_du_code()
-    assert {"client_secret", "app_secret", "signing_secret", "platform.ops"} <= cles
-    assert cles - journal_reglages.CLES_CONNUES == set()
 
 
 # ── Sentry : ni message ni corps ─────────────────────────────────────────────
