@@ -113,7 +113,7 @@ class AnciensDomainesInvalides(RuntimeError):
 
 def anciens_domaines_de_projet() -> tuple[str, ...]:
     """Les anciens domaines des projets publiés, vide par défaut. Ne sert QU'À réduire une
-    adresse dans les rapports techniques (`sentry_setup._sans_partage`) : jamais à servir,
+    adresse dans les rapports techniques (`adresses.sans_partage`) : jamais à servir,
     router ou autoriser. Lève `AnciensDomainesInvalides` sur une valeur mal formée."""
     brut = os.environ.get(ENV_ANCIENS_DOMAINES, "")
     if not brut.strip():

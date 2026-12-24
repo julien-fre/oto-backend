@@ -81,7 +81,7 @@ def test_le_reglage_ne_sert_qu_aux_rapports():
             if isinstance(n, ast.Call) and "anciens_domaines_de_projet" in (
                     getattr(n.func, "attr", None), getattr(n.func, "id", None)):
                 lecteurs.add(f.name)
-    assert lecteurs == {"config.py", "sentry_setup.py"}
+    assert lecteurs == {"config.py", "adresses.py"}
 
 
 def test_un_ancien_domaine_n_est_pas_servi(anciens):
