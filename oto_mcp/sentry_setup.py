@@ -283,18 +283,31 @@ def _sans_adresse(trace: dict) -> dict:
 TU = "[sensitive read: withheld]"
 
 
+def _requete_de_reglage(event) -> bool:
+    """L'événement naît-il sur la route des réglages d'un connecteur ?"""
+    from urllib.parse import urlsplit
+
+    from .journal_reglages import ROUTE
+    req = event.get("request")
+    if not isinstance(req, dict):
+        return False
+    return urlsplit(str(req.get("url") or "")).path.rstrip("/") == ROUTE
+
+
 def _taire_lecture_sensible(event) -> None:
     """Un événement né PENDANT l'appel d'un outil marqué lecture sensible (#2029,
     `lectures_sensibles/garde.en_cours`, ou le tag `mcp.tool` d'un outil marqué) ne
     part qu'avec sa FORME : le type de l'exception et la pile (les variables locales
     ne partent déjà jamais), sans aucun message, miette, extra ni corps de requête —
-    le message d'un amont peut recopier le contenu d'un dossier."""
+    le message d'un amont peut recopier le contenu d'un dossier. De même pour les réglages
+    d'un connecteur, par l'outil (`garde.erreur_tue`) comme par la route REST."""
     from .lectures_sensibles import garde, marque
     if not isinstance(event, dict):
         return
     outil = (event.get("tags") or {}).get("mcp.tool") if isinstance(
         event.get("tags"), dict) else None
-    if garde.outil_en_cours() is None and not garde.erreur_tue(outil):
+    if (garde.outil_en_cours() is None and not garde.erreur_tue(outil)
+            and not _requete_de_reglage(event)):
         return
     for exc in ((event.get("exception") or {}).get("values") or []):
         if isinstance(exc, dict) and exc.get("value"):

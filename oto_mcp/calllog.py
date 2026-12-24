@@ -27,8 +27,8 @@ from typing import Any, Awaitable, Callable, Optional
 
 from fastmcp.server.middleware import Middleware
 
-from . import (error_taxonomy, fin_d_appel, geste, journal_messages, journal_secrets,
-               limite_refus_top, session_org)
+from . import (error_taxonomy, fin_d_appel, geste, journal_messages, journal_reglages,
+               journal_secrets, limite_refus_top, session_org)
 from .db._hors_boucle import HorsBoucle
 from .db.journal_calls import (ARGS_CANCELLED_KEY, ARGS_CLIENT_KEY, ARGS_REFUSED_KEY,
                                ARGS_TRUNCATED_KEY)
@@ -233,9 +233,15 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
     rien n'est masqué — un appelant qui ne sait pas de quel outil il parle ne peut
     pas décider, et masquer par le NOM seul cacherait des `code` métier qui n'ont
     rien de secret. Ce qui porte un message (`journal_messages`) part en empreinte et taille.
+
+    Un appel qui vise les RÉGLAGES d'un connecteur suit la règle inverse : tout est masqué
+    sauf ce qui est reconnu (`journal_reglages`).
     """
     if not arguments:
         return None
+    reglage = journal_reglages.arguments_reduits(tool, arguments)
+    if reglage is not None:
+        return reglage
     arguments = journal_messages.masquer(tool, arguments)
     caches = journal_secrets.secret_arg_names(tool)
     if tool == "oto_call":
@@ -290,9 +296,9 @@ def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
     erreur_tue`) ; ou l'appel attribue son écriture (`via=`) à un outil servi sans
     conservation — le message d'une écriture refusée, d'une validation d'arguments
     comprise, recopie les valeurs qu'elle portait (`journal_secrets.args_attribues`) ; ou
-    il porte ou envoie un message (`_message_tu`), ou a lancé un appel qui en porte un et a
-    échoué."""
-    if (_message_tu(tool, arguments)
+    l'appel vise les réglages d'un connecteur (`journal_reglages.concerne`) ; ou il porte
+    ou envoie un message (`_message_tu`), ou a lancé un appel qui en porte un et a échoué."""
+    if (journal_reglages.concerne(tool, arguments) or _message_tu(tool, arguments)
             or (session_org.current_call_trace() or {}).get(_MESSAGE_DE_LA_CIBLE)):
         return True
     from .lectures_sensibles import garde
