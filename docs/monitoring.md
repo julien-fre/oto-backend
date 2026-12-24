@@ -1131,11 +1131,12 @@ l'intégration Starlette (auto) ; **exceptions des tools MCP** via
 `SentryToolErrorMiddleware` (`sentry_setup.py`) — une erreur de tool est une erreur
 JSON-RPC en **HTTP 200**, invisible à l'intégration Starlette, donc capturée là où
 l'exception est vivante (vrai traceback, tag `mcp.tool` + `user.id=sub`). **Ce qu'un
-rapport garde** (`sentry_setup`, pannes et mesures) : de la requête reçue, la méthode et
-l'adresse sans ses paramètres ; d'une ligne de log, son modèle et son texte ; d'une
-exception, son type, sa pile et son texte. Dans un texte, une miette ou un appel sortant,
-une adresse est réduite à son hôte. Les mesures suivent le taux de l'instance
-(`OTO_SENTRY_TRACES_SAMPLE_RATE`) et une trace commence chez nous : les en-têtes de suivi de
+rapport garde** (`sentry_setup`, pannes et mesures) : de la requête reçue, la méthode, l'hôte
+et le modèle de la route (`/api/x/{id}`), jamais le chemin ni les paramètres reçus ; d'une
+ligne de log, son modèle et son texte ; d'une exception, son type, sa pile et son texte. Dans
+un texte, une miette ou un appel sortant, une adresse est réduite à son hôte. Les mesures
+suivent le taux de l'instance (`OTO_SENTRY_TRACES_SAMPLE_RATE`) et une trace commence chez
+nous : les en-têtes de suivi de
 l'appelant sont ignorés, et aucun ne part vers un tiers. L'hôte d'un projet publié est réduit
 à son domaine :
 `OTO_PROJECT_DOMAIN`, et les anciens domaines de l'instance s'il y en a

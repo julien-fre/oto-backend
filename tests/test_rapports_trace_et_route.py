@@ -40,3 +40,18 @@ def test_aucun_en_tete_de_suivi_ne_sort(banc):
     assert len(banc["entetes"]) >= 4                      # deux clients, deux taux
     assert not [n for e in banc["entetes"] for n in e
                 if n.lower() in ("sentry-trace", "baggage", "traceparent")]
+
+
+@pytest.mark.parametrize("cas,chemin", [
+    ("panne", "/panne"), ("route", "/route/{champ}"), ("monte", "/[redacted]"),
+    ("inconnue", "/[redacted]")])
+def test_l_adresse_recue_devient_le_modele_de_sa_route(banc, cas, chemin):
+    for taux in "01":
+        recus = banc["recus"][f"{cas} {taux}"]
+        assert VALEUR not in json.dumps(recus)
+        rapports = [r for r in recus if "event_id" in r]
+        assert len(rapports) >= 1 + int(taux)
+        for ev in rapports:
+            assert ev["request"]["url"] == f"http://testserver{chemin}"
+            if cas == "inconnue":
+                assert "testserver" not in ev["transaction"]
