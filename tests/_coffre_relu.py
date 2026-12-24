@@ -136,4 +136,27 @@ class Hubspot(Cas):
         return self.m._renew(self.ligne, "RT1")
 
 
-TOUS = (InstagramMeta, Hubspot)
+class _ParCoeur(Cas):
+    """Un module `auth/<x>.py` dont le cœur s'importe par `_coeur()`."""
+    module = expire = erreur = ""
+
+    def preparer(self):
+        import importlib
+        m = self.m = importlib.import_module(f"oto_mcp.auth.{self.module}")
+        m._JETONS.clear()
+        coeur = types.SimpleNamespace(refresh=lambda ci, cs, jeton: self._grant(jeton),
+                                      **{self.expire: Mort, self.erreur: Autre})
+        self.mp.setattr(m, "_coeur", lambda: coeur)
+        self.mp.setattr(m, "app", lambda: ("ci", "cs"))
+
+    def appeler(self):
+        return self.m._renouveler(self.ligne, "RT1")
+
+
+class Jefacture(_ParCoeur):
+    connecteur = module = "jefacture"
+    expire, erreur = "JefactureGrantExpired", "JefactureAuthError"
+    compte = staticmethod(lambda c: {"email": f"{c}@exemple.test"})
+
+
+TOUS = (InstagramMeta, Hubspot, Jefacture)
