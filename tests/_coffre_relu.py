@@ -159,4 +159,25 @@ class Jefacture(_ParCoeur):
     compte = staticmethod(lambda c: {"email": f"{c}@exemple.test"})
 
 
-TOUS = (InstagramMeta, Hubspot, Jefacture)
+class Mento(Cas):
+    connecteur = "mento"
+    compte = staticmethod(lambda c: {"owner_id": c})
+
+    def preparer(self):
+        from oto_mcp.auth import mento as m
+        self.m = m
+        m._JETONS.clear()
+
+        def rafraichir(ci, cs, jeton, titulaire=None):
+            try:
+                return vars(self._grant(jeton))
+            except Mort as e:
+                raise m.MentoReauthRequired("refus") from e
+        self.mp.setattr(m, "refresh", rafraichir)
+        self.mp.setattr(m, "app", lambda: ("ci", "cs"))
+
+    def appeler(self):
+        return self.m._renouveler(self.ligne, "RT1")
+
+
+TOUS = (InstagramMeta, Hubspot, Jefacture, Mento)
