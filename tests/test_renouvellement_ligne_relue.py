@@ -1,0 +1,138 @@
+"""Un renouvellement n'écrit, ne sert et ne marque que la ligne du coffre qu'il a lue, sur une
+VRAIE base, connecteur par connecteur (`credentials_store.remplacer_secret`)."""
+from __future__ import annotations
+
+import base64
+import threading
+
+import pytest
+
+from _coffre_relu import ENTITE, TOUS, Amont
+
+
+@pytest.fixture(params=TOUS, ids=lambda c: c.connecteur)
+def cas(request, live, monkeypatch):
+    monkeypatch.setenv("OTO_MCP_MASTER_KEY", base64.b64encode(b"c" * 32).decode())
+    c = request.param(Amont(), monkeypatch)
+    c.retirer()
+    c.poser("RT1")
+    yield c
+    c.retirer()
+
+
+def _ko(ligne) -> bool:
+    return bool(ligne["meta"].get("health_ko"))
+
+
+def test_un_renouvellement_normal(cas):
+    assert cas.appeler()
+    ligne = cas.lire()
+    assert cas.jeton(ligne["secret"]) == "RT2" and ligne["set_by"] == "u"
+    assert cas.meta().items() <= ligne["meta"].items() and not _ko(ligne)
+    assert cas.amont.recus == ["RT1"]
+
+
+def test_un_refus_marque_la_ligne_lue(cas):
+    cas.amont.morts = {"RT1"}
+    with pytest.raises(Exception):
+        cas.appeler()
+    ligne = cas.lire()
+    assert _ko(ligne) and cas.jeton(ligne["secret"]) == "RT1"
+    assert cas.amont.recus == ["RT1"]
+
+
+@pytest.mark.parametrize("mort", [False, True], ids=["accepté", "refusé"])
+def test_une_ligne_retiree_n_est_pas_recreee(cas, mort):
+    cas.amont.morts = {"RT1"} if mort else set()
+    cas.amont.pendant = cas.retirer
+    with pytest.raises(Exception):
+        cas.appeler()
+    assert cas.lire() is None and cas.amont.recus == ["RT1"]
+
+
+@pytest.mark.parametrize("mort", [False, True], ids=["accepté", "refusé"])
+def test_une_ligne_d_un_autre_compte_ne_bouge_pas(cas, mort):
+    if cas.compte is None:
+        pytest.skip("rien n'y désigne le compte")
+    cas.amont.morts = {"RT1"} if mort else set()
+    cas.amont.pendant = lambda: cas.poser("NEUF", "B", set_by="autre")
+    with pytest.raises(Exception, match="changed during the call"):
+        cas.appeler()
+    ligne = cas.lire()
+    assert (cas.jeton(ligne["secret"]), ligne["meta"], ligne["set_by"]) == (
+        "NEUF", cas.meta("B"), "autre")
+    assert cas.amont.recus == ["RT1"]
+
+
+@pytest.mark.parametrize("mort", [False, True], ids=["accepté", "refusé"])
+def test_une_reconnexion_du_meme_compte_sert_l_appel(cas, mort):
+    cas.amont.morts = {"RT1"} if mort else set()
+    cas.amont.pendant = lambda: cas.poser("NEUF", set_by="autre")
+    assert cas.appeler()
+    ligne = cas.lire()
+    # La ligne garde le jeton neuf, ou celui que le renouvellement du jeton neuf a rendu.
+    assert cas.jeton(ligne["secret"]) == ("RT3" if "NEUF" in cas.amont.recus else "NEUF")
+    assert ligne["set_by"] == "autre" and not _ko(ligne)
+
+
+def test_une_seule_reprise(cas):
+    """Remplacée à chaque appel : le second refus ne relance pas."""
+    n = iter(range(1, 100))
+    cas.amont.morts = {"RT1", *(f"N{i}" for i in range(1, 100))}
+    cas.amont.toujours = lambda: cas.poser(f"N{next(n)}")
+    if cas.connecteur == "instagram_meta":
+        assert cas.appeler() == "N1"           # sert le jeton de la ligne, sans l'essayer
+    else:
+        with pytest.raises(Exception):
+            cas.appeler()
+    assert len(cas.amont.recus) <= 2 and not _ko(cas.lire())
+
+
+def test_deux_appels_simultanes(cas):
+    """Un jeton dépensé est refusé : aucun des deux appels ne doit le renvoyer en vain."""
+    entre, suite = threading.Event(), threading.Event()
+
+    def attendre():
+        entre.set()
+        suite.wait(5)
+    cas.amont.pendant = attendre
+    demander = cas.amont.demander
+
+    def strict(jeton):
+        nouveau = demander(jeton)
+        if cas.usage_unique:
+            cas.amont.morts.add(jeton)
+        return nouveau
+    cas.amont.demander = strict
+    rendus: list = []
+
+    def appel():
+        try:
+            rendus.append(cas.appeler())
+        except Exception as e:                 # noqa: BLE001 — lu par l'assertion
+            rendus.append(e)
+    fils = [threading.Thread(target=appel) for _ in range(2)]
+    fils[0].start()
+    assert entre.wait(5)
+    fils[1].start()
+    suite.set()
+    for f in fils:
+        f.join(20)
+    assert len(rendus) == 2 and all(isinstance(r, str) and r for r in rendus), rendus
+    ligne = cas.lire()
+    assert cas.jeton(ligne["secret"]) not in cas.amont.morts and not _ko(ligne)
+
+
+def test_remplacer_ne_cree_jamais(cas):
+    from oto_mcp import credentials_store as cs
+    from oto_mcp.db import _connect
+    lu = cas.lire()["secret"]
+    with _connect() as conn:
+        assert not cs.remplacer_secret(conn, *cas.cle, attendu="autre", nouveau="x")
+        assert cs.remplacer_secret(conn, *cas.cle, attendu=lu, nouveau=lu)
+        with pytest.raises(ValueError):
+            cs.remplacer_secret(conn, *cas.cle, attendu=lu, nouveau="")
+    cas.retirer()
+    with _connect() as conn:
+        assert not cs.remplacer_secret(conn, *cas.cle, attendu=lu, nouveau="x")
+    assert cas.lire() is None and ENTITE[0] == "member"

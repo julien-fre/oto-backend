@@ -177,6 +177,7 @@ chemins = [
   "oto_mcp/auth/flow.py",
   "oto_mcp/auth/hooks.py",
   "oto_mcp/auth/inscription_dynamique.py",
+  "oto_mcp/auth/ligne_relue.py",  # après un renouvellement : la ligne a-t-elle changé
   "oto_mcp/auth/pkce.py",
   "oto_mcp/auth/revocation_mot_de_passe.py",
   "oto_mcp/auth/revocation_2fa.py",
