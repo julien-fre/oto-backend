@@ -248,4 +248,30 @@ class Salesforce(Cas):
             raise
 
 
-TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds, Ubersuggest, Salesforce)
+class Microsoft(Cas):
+    connecteur, account = "microsoft", "a@exemple.test"
+    usage_unique = False
+    fixe = {"scopes": "Mail.Read offline_access"}
+    compte = staticmethod(lambda c: {"microsoft_id": c})
+
+    def preparer(self):
+        from oto_mcp.auth import microsoft as m
+        self.m = m
+        m._JETONS.clear()
+
+        def rafraichir(ci, cs, jeton, scopes=None, tenant=None):
+            g = self._grant(jeton)
+            g.scope = None
+            return g
+        self.mp.setattr(m, "_coeur", lambda: types.SimpleNamespace(
+            auth=types.SimpleNamespace(refresh=rafraichir), MicrosoftGrantExpired=Mort))
+        self.mp.setattr(m, "app", lambda: {"client_id": "ci", "client_secret": "cs"})
+        self.mp.setattr(m, "_jeton_scopes", lambda s: ())
+        self.mp.setattr(m, "services_granted", lambda s: {"outlook"} if s else set())
+
+    def appeler(self):
+        return self.m._renouveler(self.ligne, self.ligne, "outlook", "RT1", self.meta())
+
+
+TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds, Ubersuggest, Salesforce,
+        Microsoft)
