@@ -383,7 +383,12 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
     otherwise renew and write the rotation in the same transaction. An answer without
     the token's lifetime is refused AFTER the rotation is written: the new refresh
-    token is kept, the old one is already spent."""
+    token is kept, the old one is already spent. The answer is kept, or the row marked,
+    only if the row still holds the token that was sent; reconnected meanwhile to the same
+    account, the call is taken up once."""
+    from . import ligne_relue
+
+    message = f"mento.cc no longer accepts this sign-in (expired or revoked): {_RECONNECTER}."
     with _verrou_ligne(ligne) as conn:
         row = _lire(ligne)
         refresh_token = row["secret"]
@@ -395,6 +400,8 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
                              titulaire=_titulaire(ligne))
         except MentoReauthRequired as e:
             refus = e
+            meme = connector_health.mark_rejected_if_unchanged(
+                conn, ligne[0], ligne[1], CONNECTOR, ligne[2], message, sent=refresh_token)
         except MentoRenewalRefused as e:
             # The application is refused, or the server failed: the person's grant is
             # not at fault — nothing is marked.
@@ -403,15 +410,13 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
                 "instance operator (application coordinates).") from e
         else:
             jetons = {**jetons, "refresh_token": jetons.get("refresh_token") or refresh_token}
-            if jetons["refresh_token"] != refresh_token:
-                credentials_store.set_credential(
-                    ligne[0], ligne[1], CONNECTOR, jetons["refresh_token"],
-                    set_by=row.get("set_by"), meta=row.get("meta") or {},
-                    account=ligne[2], conn=conn)
-            if _duree(jetons) is not None:
+            meme = credentials_store.remplacer_secret(
+                conn, ligne[0], ligne[1], CONNECTOR, ligne[2], attendu=refresh_token,
+                nouveau=jetons["refresh_token"])
+            if meme and _duree(jetons) is not None:
                 _garder(ligne, jetons)
             refus = None
-    if refus is None:
+    if meme and refus is None:
         if _duree(jetons) is None:
             raise MentoRenewalRefused(
                 "mento.cc renewed the access without stating its lifetime (`expires_in`): "
@@ -419,13 +424,13 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
                 "operator.")
         connector_health.record_health(CONNECTOR, ligne, True, None)
         return jetons["access_token"]
-    # A refusal is checked against the row before it marks anything: a secret that
-    # changed meanwhile is a reconnection, not a dead grant.
-    if not reprise and _lire(ligne)["secret"] != refresh_token:
-        return _renouveler(ligne, refresh_token, reprise=True)
-    message = f"mento.cc no longer accepts this sign-in (expired or revoked): {_RECONNECTER}."
-    connector_health.mark_rejected(ligne[0], ligne[1], CONNECTOR, ligne[2], message)
-    raise MentoReauthRequired(message) from refus
+    if meme:  # raised once the transaction is committed: the mark stays
+        raise MentoReauthRequired(message) from refus
+    relue = _lire(ligne)
+    if reprise or not ligne_relue.meme_compte(row.get("meta"), relue.get("meta"), "owner_id",
+                                              "email", inconnu=True):
+        raise MentoRenewalRefused(ligne_relue.changee("mento.cc")) from refus
+    return _renouveler(ligne, refresh_token, reprise=True)
 
 
 def _ligne_de(sub: str):
