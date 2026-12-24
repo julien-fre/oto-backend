@@ -23,6 +23,7 @@ from ._conn import _connect, transaction_d_ecriture
 from . import jetons_de_lien as _jetons
 from ._partage_vivant import PARTAGE_VIVANT, PARTAGE_VIVANT_G
 from . import backlinks as _backlinks
+from . import conservation_transcriptions as _transcriptions
 from . import favoris as _favoris
 from .datastore import (
     create_datastore,
@@ -1602,14 +1603,18 @@ def delete_doc(doc_id: int) -> int:
 
     doc_links (Ship 4) est purgée en CASCADE des deux côtés (`from_doc` ET `to_doc`) :
     supprimer une page retire ses liens sortants ET les mentions vers elle. Les favoris
-    d'org des pages retirées partent dans la même transaction (`favoris.purger`).
+    d'org des pages retirées partent dans la même transaction (`favoris.purger`), et ce
+    que les travaux de transcription gardaient de ces pages aussi
+    (`conservation_transcriptions.vider_des_pages`).
     """
     with _connect() as conn, conn.transaction():
         rows = conn.execute(
             _SOUS_ARBRE
             + "DELETE FROM docs WHERE id IN (SELECT id FROM sub) RETURNING id",
             (doc_id,)).fetchall()
-        _favoris.purger(conn, "doc", [r["id"] for r in rows])
+        parties = [r["id"] for r in rows]
+        _favoris.purger(conn, "doc", parties)
+        _transcriptions.vider_des_pages(conn, parties)
         return max(0, len(rows) - 1)   # la page elle-même n'est pas un descendant
 
 

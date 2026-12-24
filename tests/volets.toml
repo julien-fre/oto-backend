@@ -618,9 +618,10 @@ sources = [
   "oto_mcp/transcription_worker.py",
   "oto_mcp/capabilities/transcription.py",
   "oto_mcp/db/transcription.py",
+  "oto_mcp/db/conservation_transcriptions.py",
   "oto_mcp/db/schema/transcription.py",
 ]
-tests = ["tests/**/test_transcri*.py"]
+tests = ["tests/**/test_transcri*.py", "tests/**/test_conservation_transcriptions*.py"]
 
 [[volet]]
 nom = "export de périmètre"

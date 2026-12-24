@@ -19,8 +19,10 @@ jamais par un contexte ambiant.
 l'appel est PAYANT : un échec ne se retente pas tout seul (`attempts` sert
 l'observation, pas une boucle de reprise) — l'agent redemande une transcription
 s'il le veut. L'objet audio temporaire est purgé après le tour, succès ou échec :
-aucune copie ne traîne plus longtemps que nécessaire. La clé chiffrée non plus : chaque
-`mark_transcription_job_*` la vide dans la même écriture que le statut final.
+aucune copie ne traîne plus longtemps que nécessaire. La clé chiffrée et le vocabulaire
+non plus : chaque `mark_transcription_job_*` les vide dans la même écriture que le statut
+final. Le texte, lui, n'est gardé sur le travail que si la page ne le porte pas en entier
+(`_a_garder` ; durées : `db/conservation_transcriptions.py`).
 
 **Hors de la boucle d'événements**, comme les autres workers (`docs/event-loop-perf.md`) :
 le tour est SYNC, passé par `run_in_threadpool`.
@@ -37,6 +39,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import db, media_store, transcript
 from .crypto import decrypt as _decrypt
+from .db.conservation_transcriptions import CONSERVATION, COPIE, PAGE
 from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
@@ -95,6 +98,16 @@ def _purger(audio_key: str, jid: int) -> None:
         objets_a_retirer.retirer_ou_noter(audio_key)
     except Exception:  # noqa: BLE001 — best-effort, ne masque jamais le résultat
         logger.warning("transcription_worker: purge de l'audio #%s échouée.", jid)
+
+
+def _a_garder(page_id: int, tours: list[dict]) -> tuple[str, list[dict]]:
+    """Où est le texte, et ce que le travail en garde. La page est RELUE telle que rangée :
+    si elle rend chaque tour mot pour mot, le travail n'en garde que les repères (qui, de
+    quand à quand) ; sinon il garde tout, jusqu'à la suppression de la page."""
+    page = db.get_doc_by_id(page_id)
+    if page is not None and transcript.recomposer(page["body_md"] or "", tours) == tours:
+        return PAGE, transcript.reperes(tours)
+    return COPIE, tours
 
 
 def _facturer(job: dict, duree_s, debut: float) -> None:
@@ -196,10 +209,11 @@ def _transcribe_one(job: dict) -> str:
     }
     if brut.get("context_bias_dropped"):
         result["vocabulary_dropped"] = brut["context_bias_dropped"]
-    # Les tours verbatim, à part du résumé : la face REST les rend en JSON (`GET
+    # Les tours, à part du résumé : la face REST les rend en JSON (`GET
     # /api/me/transcriptions/{id}`), la face MCP jamais (l'agent lit la page).
+    result[CONSERVATION], gardes = _a_garder(int(page["id"]), tours)
     db.mark_transcription_job_done(jid, page_id=int(page["id"]), result=result,
-                                   transcript=tours)
+                                   transcript=gardes)
     return "done"
 
 
@@ -238,12 +252,15 @@ async def _ouvrier(numero: int, interval: int) -> None:
 
 async def _menage(interval: int = _MENAGE_S) -> None:
     """Clôt les travaux `running` qu'aucun tour ne porte plus (cf.
-    `db.fail_orphaned_transcription_jobs`)."""
+    `db.fail_orphaned_transcription_jobs`), et purge leur audio."""
     while True:
         try:
-            n = await run_in_threadpool(db.fail_orphaned_transcription_jobs)
-            if n:
-                logger.warning("transcription_worker: %d travail(aux) orphelin(s) clos.", n)
+            clos = await run_in_threadpool(db.fail_orphaned_transcription_jobs)
+            for job in clos:
+                await run_in_threadpool(_purger, job["audio_key"], int(job["id"]))
+            if clos:
+                logger.warning("transcription_worker: %d travail(aux) orphelin(s) clos.",
+                               len(clos))
         except Exception as e:  # noqa: BLE001 — le ménage raté ne tue pas la file
             logger.warning("transcription_worker: ménage en échec : %s", type_de(e))
         await asyncio.sleep(interval)
