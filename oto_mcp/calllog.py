@@ -27,8 +27,8 @@ from typing import Any, Awaitable, Callable, Optional
 
 from fastmcp.server.middleware import Middleware
 
-from . import (error_taxonomy, fin_d_appel, geste, journal_messages, journal_reglages,
-               journal_secrets, limite_refus_top, session_org)
+from . import (appels_relayes, error_taxonomy, fin_d_appel, geste, journal_messages,
+               journal_reglages, journal_secrets, limite_refus_top, session_org)
 from .db._hors_boucle import HorsBoucle
 from .db.journal_calls import (ARGS_CANCELLED_KEY, ARGS_CLIENT_KEY, ARGS_REFUSED_KEY,
                                ARGS_TRUNCATED_KEY)
@@ -194,29 +194,6 @@ async def ecrire_ligne(row: dict) -> None:
     await fin_d_appel.ecrire(db.insert_tool_call, row)
 
 
-def _masque_en_profondeur(valeur: Any, caches, profondeur: int) -> Any:
-    """Remplace par une empreinte toute valeur portée par une clé DÉCLARÉE secrète,
-    quelle que soit sa profondeur d'imbrication.
-
-    Une déclaration porte sur un NOM de champ, pas sur une place : `smtp_password` est
-    un secret qu'il arrive à la racine des arguments, dans le sous-dictionnaire d'un
-    outil composite, ou sous l'enveloppe du dispatch universel (`oto_call` range les
-    arguments de l'outil visé sous `arguments`, ce qui ajoute un niveau). Ne masquer
-    qu'un niveau faisait tenir la déclaration sur le chemin direct et tomber sur le
-    dispatch — c'est-à-dire, pour un outil hors du registre servi, sur le seul chemin
-    par lequel il est appelé (mesuré le 2026-09-01).
-    """
-    if profondeur <= 0:
-        return valeur
-    if isinstance(valeur, dict):
-        return {k: (journal_secrets.mask(v) if k in caches and v is not None
-                    else _masque_en_profondeur(v, caches, profondeur - 1))
-                for k, v in valeur.items()}
-    if isinstance(valeur, list):
-        return [_masque_en_profondeur(v, caches, profondeur - 1) for v in valeur]
-    return valeur
-
-
 def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
                    *, tool: str | None = None) -> dict | None:
     """Arguments journalisables : scalaires gardés tels quels, le reste
@@ -242,14 +219,11 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
     reglage = journal_reglages.arguments_reduits(tool, arguments)
     if reglage is not None:
         return reglage
+    # Un appel relayé (ADR 0036) range les arguments de l'outil VISÉ un niveau plus bas,
+    # en objet ou en texte JSON : c'est la déclaration de cet outil qui vaut.
+    caches = appels_relayes.noms_secrets(tool, arguments)
+    arguments = appels_relayes.masquer(tool, arguments)
     arguments = journal_messages.masquer(tool, arguments)
-    caches = journal_secrets.secret_arg_names(tool)
-    if tool == "oto_call":
-        # Dispatch universel (ADR 0036) : les arguments de l'outil VISÉ voyagent
-        # dans un sous-dictionnaire. Sans reprendre SA déclaration, `oto_call`
-        # rouvrirait le canal qu'on vient de fermer.
-        caches = caches | journal_secrets.secret_arg_names(_outil_vise(tool, arguments))
-    caches = caches | journal_secrets.args_attribues(tool, arguments)
     # Avant la mise en texte ci-dessous : l'adresse d'une source de fichier se
     # reconnaît à sa STRUCTURE (`{kind: "url", url}`), que `str(v)` effacerait.
     # `db.insert_tool_call` repasse le même masque (idempotent) pour les écrivains
@@ -262,7 +236,7 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
             out[k] = journal_secrets.mask(v)
             continue
         if caches:
-            v = _masque_en_profondeur(v, caches, MAX_MASK_DEPTH)
+            v = appels_relayes.masque_en_profondeur(v, caches, MAX_MASK_DEPTH)
         if not (v is None or isinstance(v, (int, float, bool))):
             v = str(v)
             if len(v) > max_chars:
@@ -282,12 +256,8 @@ _REST_PENDING: set = set()
 
 
 def _outil_vise(tool: Optional[str], arguments: Any = None) -> Optional[str]:
-    """L'outil que l'appel exécute : la CIBLE d'un `oto_call`, sinon l'outil lui-même. None
-    si le nom de la cible n'est pas un texte."""
-    if tool == "oto_call" and isinstance(arguments, dict):
-        nom = arguments.get("name")
-        return nom if isinstance(nom, str) else None
-    return tool
+    """L'outil que l'appel exécute : la CIBLE d'un appel relayé, sinon l'outil lui-même."""
+    return appels_relayes.outil_vise(tool, arguments)
 
 
 def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
@@ -331,7 +301,7 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
         refus = _trace_d_un_refus(_outil_vise(tool, arguments), e, code)
         if refus is not None:
             return refus[:MAX_ERROR_CHARS]
-        texte = str(e)
+        texte = _sans_les_valeurs(str(e), e, tool, arguments)
         # Un refus NOMMÉ garde son code en tête : son message seul ne permet pas de dire
         # lequel (`invalid_params`, `recipe_timeout`… d'une capacité, #2218). EN TÊTE, et
         # non « quelque part » : le texte de la `ToolError` de FastMCP commence par
@@ -345,6 +315,28 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
         statut = error_taxonomy.upstream_status_in_chain(e)
         nature += f" HTTP {statut}" if statut else ""
     return f"{_nature_tue(tool, arguments)}: {nature} (message withheld)"
+
+
+def _sans_les_valeurs(texte: str, e: BaseException, tool: Optional[str],
+                      arguments: Any) -> str:
+    """`texte`, le détail d'une validation d'arguments réduit à l'emplacement, au message et
+    au type de chaque erreur : pydantic y recopie la valeur reçue, que la ligne porte déjà,
+    masquée, dans `args`. Le message d'une règle à nous peut la citer aussi : il tombe quand
+    l'appel est relayé ou porte des arguments secrets."""
+    texte = appels_relayes.sans_le_nom_illisible(texte, tool, arguments)
+    refus = error_taxonomy.validation_error_in_chain(e)
+    if refus is None or (detail := str(refus)) not in texte:
+        return texte
+    secrets = (tool in appels_relayes.RELAIS
+               or bool(appels_relayes.noms_secrets(tool, arguments)))
+    lignes = [f"{refus.error_count()} validation error(s) for {refus.title}"]
+    for d in refus.errors(include_url=False, include_context=False, include_input=False):
+        libre = secrets and d["type"] in ("value_error", "assertion_error",
+                                          "union_tag_invalid")
+        lignes.append(".".join(str(p) for p in d["loc"]))
+        lignes.append(f"  [type={d['type']}]" if libre
+                      else f"  {d['msg']} [type={d['type']}]")
+    return texte.replace(detail, "\n".join(lignes))
 
 
 def _est_un_outil_de_tableau(tool: Optional[str]) -> bool:

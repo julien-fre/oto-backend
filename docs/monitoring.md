@@ -221,6 +221,13 @@ lit pas cette table : les lignes déjà écrites ne changent pas. `tests/test_jo
 échoue sur un outil d'envoi, ou un champ libre ajouté à l'un d'eux, sans déclaration ni
 exemption écrite.
 
+**Un appel relayé suit la règle de l'outil visé** (`appels_relayes.py`) : `oto_call`,
+l'essai d'un outil et le corps d'une recette (`oto_recipe`), le tour enregistré d'un
+déroulé (`oto_run_thread`). Les arguments de la cible se lisent en objet, même arrivés en
+texte JSON ; ce qui ne se lit pas ne laisse que sa taille (`[not kept: N characters]`).
+Le détail d'une validation garde l'emplacement et le type de chaque erreur, sans la
+valeur reçue. `tests/test_appels_relayes.py` échoue sur un nouveau relais non couvert.
+
 **Et la facturation (corrigé le 2026-09-10).** La ligne du nom cible n'avait ni
 `key_mode` ni `quantity` ni `instance`, et son `org_id` était relu **après** le reset des
 axes — l'org maison de l'appelant, pas celle où la cible avait résolu ses credentials. Ce

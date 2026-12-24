@@ -111,7 +111,7 @@ def _en_clair(champ: str, valeur: Any) -> bool:
     return False
 
 
-def _reduire(arguments: dict) -> dict:
+def reduire(arguments: dict) -> dict:
     return {(k if k in _CHAMPS else journal_secrets.mask(k)):
             (v if v is None or _en_clair(k, v) else journal_secrets.mask(v))
             for k, v in arguments.items()}
@@ -127,7 +127,7 @@ def _reduire_l_enveloppe(enveloppe: dict, reste: int) -> dict:
             elif "arguments" in vises:
                 out[k] = _reduire_l_enveloppe(vises, reste - 1)
             else:
-                out[k] = _reduire(vises)
+                out[k] = reduire(vises)
         elif k in ("name", "tool"):
             out[k] = (v if v is None or (isinstance(v, str) and _NOM_D_OUTIL.fullmatch(v))
                       else journal_secrets.mask(v))
@@ -144,5 +144,5 @@ def arguments_reduits(outil: Any, arguments: Any) -> Optional[dict]:
     if not est_un_reglage(outil) or "arguments" in arguments:
         out = _reduire_l_enveloppe(arguments, _PROFONDEUR)
     else:
-        out = _reduire(arguments)
+        out = reduire(arguments)
     return {k: str(v) if isinstance(v, dict) else v for k, v in out.items()}

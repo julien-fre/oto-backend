@@ -663,10 +663,12 @@ _ATTRIBUTION_EN_CLAIR = frozenset({"via", "datastore", "op", "name"})
 def args_attribues(tool: Optional[str], arguments: Any) -> frozenset:
     """Les arguments d'un appel qui attribue son écriture (`via=`) à un outil SERVI SANS
     CONSERVATION, à ne pas journaliser en clair : tous, sauf `_ATTRIBUTION_EN_CLAIR`. La
-    cible d'un `oto_call` est lue dans son enveloppe. Vide pour tout autre appel."""
+    cible d'un appel relayé est lue dans son enveloppe. Vide pour tout autre appel."""
+    from . import appels_relayes
+    arguments = appels_relayes.deplier(tool, arguments)
     if not isinstance(arguments, dict):
         return frozenset()
-    if tool == "oto_call" and isinstance(arguments.get("arguments"), dict):
+    if tool in appels_relayes.RELAIS and isinstance(arguments.get("arguments"), dict):
         arguments = arguments["arguments"]
     via = arguments.get("via")
     if not isinstance(via, str) or not via.strip():
