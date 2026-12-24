@@ -177,7 +177,8 @@ async def _peek_op(receive):
     """Bufferise le corps de la requête, en extrait le champ `op` (JSON), et rend un
     `receive` qui REJOUE le corps intact au handler aval. Les routes `/api/*` sont de
     petites requêtes JSON → bufferiser est sûr (`/mcp` streaming est exclu en amont).
-    Retourne `(op | None, receive_rejoué)`."""
+    Retourne `(op | None, receive_rejoué)`. Le corps rejoué, `receive_rejoué` rend la main
+    au vrai `receive` : le seul à savoir quand le client part."""
     messages: list = []
     while True:
         msg = await receive()
@@ -201,7 +202,9 @@ async def _peek_op(receive):
             m = messages[i]
             i += 1
             return m
-        return {"type": "http.request", "body": b"", "more_body": False}
+        if messages[-1].get("type") == "http.disconnect":
+            return messages[-1]    # parti pendant la lecture : il n'y a plus rien à attendre
+        return await receive()
 
     return op, replay
 
