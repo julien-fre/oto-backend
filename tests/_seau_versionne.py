@@ -79,8 +79,7 @@ class FauxS3Versionne:
 
     def head_object(self, Bucket, Key, VersionId=None):  # noqa: N803
         self._refuser("HeadObject")
-        self._version(Key, VersionId)
-        return {}
+        return {"ContentLength": len(self._version(Key, VersionId))}
 
     def delete_object(self, Bucket, Key, VersionId=None):  # noqa: N803
         self._refuser("DeleteObject" if VersionId is None else "DeleteObjectVersion")

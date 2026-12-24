@@ -1043,6 +1043,22 @@ L'export lui-même refuse d'écrire sur un objet existant, et un refus d'accès 
 n'est jamais pris pour une absence. Une inscription ne se réécrit plus (elle se posait
 en `ON CONFLICT DO UPDATE`). Bancs : `tests/deploy/test_archive_journal_reprise_1197.py`.
 
+**Contenu et durée des archives du journal** : trois réglages de l'instance, sans défaut.
+Aucun posé, une archive porte tout et n'expire jamais.
+
+- `OTO_JOURNAL_ARCHIVES_SANS_CONTENU=1` : les prochaines archives partent sans `args` ni
+  `error` (colonnes gardées dans l'en-tête, vides ; `COLONNES_GARDEES` du script). ⚠️ Passé
+  la rétention en ligne, ce contenu n'est plus nulle part. Le journal en ligne et les
+  archives déjà déposées ne changent pas.
+- `OTO_JOURNAL_ARCHIVES_JOURS=N` : durée depuis l'appel. Posé seul, chaque passage compte
+  les archives échues (journal de l'unité, et `detail` de la trace). Pour compter sans rien
+  poser : `--dry-run --archives-jours N`.
+- `OTO_JOURNAL_ARCHIVES_RETIRER=1` : les retire, toutes versions, puis vide l'inscription
+  (`cle = ''`, `lignes = 0`). Elle reste au registre : la page d'un run dit toujours
+  « contenu archivé le … » ; l'effacement d'une org et la purge d'un tenant la sautent.
+
+Bancs : `tests/deploy/test_archives_contenu_duree.py`.
+
 **Chaque passage laisse une trace, et son absence est une erreur.** Le registre
 `journal_archives` ne dit pas si le travail tourne : un passage qui ne trouve rien n'y
 laisse rien. Le script écrit donc, à la fin de chaque passage, une ligne
