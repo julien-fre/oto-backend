@@ -97,7 +97,15 @@ MODELES: tuple[Modele, ...] = (
            # 24/12/2026 il en reste cinq, de 0,051/0,25 à 0,15/0,60 ; ceux à 0,30/1,20
            # coûteraient trois fois plus que DeepInfra (0,098/0,294).
            prix_max=(0.16, 0.65)),
-    Modele("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", "openrouter",
+    # DeepSeek V4 Pro (0813), la version finale. Au 24/12/2026, quatre hébergeurs remplissent
+    # les règles : DeepInfra (1,30/2,60), CoreWeave, Nebius et Parasail (≤ 1,32/3,96).
+    Modele("deepseek/deepseek-v4-pro-0813", "DeepSeek V4 Pro", "openrouter",
+           effort="medium", max_output_tokens=16000,
+           prix_max=(1.40, 4.10)),
+    # ⚠️ La version d'avant (0423) RESTE, servie et routée : la base la nomme tant que la
+    # révision `20261224_1230_deepseek_pro_0813` n'est pas jouée (après le tag qui porte
+    # ce catalogue), et les travaux enfilés comme les reprises de runs tournent sur elle.
+    Modele("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro (0423)", "openrouter",
            effort="medium", max_output_tokens=16000,
            # ⚠️ Au 24/12/2026, un SEUL hébergeur remplit les règles : DeepInfra (1,30/2,60).
            # Relace le sert en fp4, Azure sans déclarer sa quantification.

@@ -1236,8 +1236,10 @@ sa page `https://openrouter.ai/provider/<hôte>` porte `retainsPrompts: false` e
 C'est une politique DÉCLARÉE : OpenRouter publie pour eux `verifiedZdr: false`, il ne l'a pas
 vérifiée.
 
-⚠️ **Des règles ne créent pas d'hébergeur.** Au 24/12/2026, DeepSeek V4 Pro n'en a qu'un qui
-les remplit (DeepInfra) : s'il refuse, le tour échoue. Flash en a cinq, MiniMax M3 deux.
+⚠️ **Des règles ne créent pas d'hébergeur.** Au 24/12/2026, DeepSeek V4 Pro 0423 n'en a
+qu'un qui les remplit (DeepInfra) : s'il refuse, le tour échoue. C'est pourquoi les agents
+passent à la version finale, 0813 (révision `20261224_1230_deepseek_pro_0813`, à jouer
+APRÈS le tag), qui en a quatre. Flash en a cinq, MiniMax M3 deux.
 
 **Livraison** : l'ordre du backend et du runner est libre. Le travail porte aussi
 `payload.providers`, les mêmes hébergeurs en slugs fp8, qu'un worker d'avant les règles envoie
