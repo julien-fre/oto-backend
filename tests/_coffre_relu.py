@@ -273,5 +273,38 @@ class Microsoft(Cas):
         return self.m._renouveler(self.ligne, self.ligne, "outlook", "RT1", self.meta())
 
 
+class Api(Cas):
+    connecteur, account = "api", "appli"
+    fixe = {"api_app": 7}
+    compte = staticmethod(lambda c: {"connected_at": f"2026-01-0{'AB'.index(c) + 1}"})
+
+    def secret(self, jeton):
+        return json.dumps({"refresh_token": jeton})
+
+    def jeton(self, secret):
+        return json.loads(secret)["refresh_token"]
+
+    def preparer(self):
+        from oto_mcp.auth import api_oauth as m
+        self.m = m
+        m._JETONS.clear()
+        for nom, valeur in {
+                "_app_de_la_ligne": {"id": 7}, "_secret_client": None, "_annoncee": True,
+                "_titulaire_du_jeton": None,
+                "_coordonnees": {"oauth_client_id": "ci", "resource": None,
+                                 "token_url": "https://x.test"}}.items():
+            self.mp.setattr(m, nom, lambda *a, v=valeur, **k: v)
+
+        def demander(url, data, **k):
+            try:
+                return vars(self._grant(data["refresh_token"]))
+            except Mort as e:
+                raise m.ClientRefuse("refus") from e
+        self.mp.setattr(m, "_demande_de_renouvellement", demander)
+
+    def appeler(self):
+        return self.m._renouveler(self.ligne, {})
+
+
 TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds, Ubersuggest, Salesforce,
-        Microsoft)
+        Microsoft, Api)
