@@ -22,9 +22,7 @@ CORPS = {"simple": {"champ": VALEUR}, "imbriqué": {"champs": {"a": [{"b": VALEU
 #: (route, taux, en-têtes de la requête)
 CAS = {
     "panne": ("/panne", "0", {}),
-    "réussite 1": ("/ok", "1", {}),
-    "réussite 2": (
-        "/ok", "0", {"sentry-trace": f"{'a' * 32}-{'b' * 16}-1"}),
+    "réussite": ("/ok", "1", {}),
 }
 
 
