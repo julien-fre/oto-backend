@@ -1107,6 +1107,19 @@ def _fermer_la_courante(key: str) -> None:
         pass
 
 
+def cles_sous(prefix: str) -> list[str]:
+    """Les clés des objets COURANTS d'une famille durable (`PREFIXES_DURABLES`). Lève
+    `MediaError` si le stockage refuse : une liste tronquée se lirait comme complète."""
+    if prefix not in PREFIXES_DURABLES:
+        raise MediaError(500, "unknown_prefix", f"Préfixe de blob durable inconnu : {prefix!r}.")
+    try:
+        pages = _get_client().get_paginator("list_objects_v2").paginate(
+            Bucket=_bucket(), Prefix=f"{prefix}/")
+        return [o["Key"] for page in pages for o in page.get("Contents", ())]
+    except Exception as e:  # boto / réseau
+        raise MediaError(500, "list_failed", str(e)) from None
+
+
 def supprimer_toutes_versions(key: str) -> int:
     """Supprime DÉFINITIVEMENT `key` : chacune de ses versions et chacun de ses marqueurs
     de suppression (`retrait_seau`). Un `delete_object` sans version ne fait que poser un

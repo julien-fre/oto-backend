@@ -60,6 +60,12 @@ Ils sont ici, chacun nommé, chacun jouable seul :
     oto-mcp maintenance higgsfield-jobs facture les travaux Higgsfield de la clé plateforme
                                           aboutis que personne n'a relus, sous l'org qui
                                           les a soumis
+    oto-mcp maintenance transcriptions  durée de conservation des travaux de
+                                          transcription ; les travaux finis avant cette
+                                          règle sont COMPTÉS, pas touchés, tant que
+                                          OTO_TRANSCRIPTIONS_ANCIENNES n'est pas posé
+    oto-mcp maintenance transcriptions-audio  l'audio de travail resté après la fin de
+                                          son travail — même réglage pour les anciens
     oto-mcp maintenance all           ceux du timer quotidien, dans l'ordre
 
     oto-mcp maintenance index-concurrents <révision>
@@ -987,6 +993,58 @@ def lectures_sensibles(*, dry_run: bool = False) -> dict:
     return {"purged": journal.purger()}
 
 
+_ENV_TRANSCRIPTIONS_ANCIENNES = "OTO_TRANSCRIPTIONS_ANCIENNES"
+
+
+def _transcriptions_anciennes() -> bool:
+    return os.environ.get(_ENV_TRANSCRIPTIONS_ANCIENNES, "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def transcriptions(*, dry_run: bool = False) -> dict:
+    """La durée de conservation des travaux de transcription
+    (`db/conservation_transcriptions.py`, qui porte la durée et la règle).
+
+    Les travaux finis AVANT cette règle n'en portent pas la marque : ils sont comptés à
+    chaque passage (`anciens`), et n'y entrent que si `OTO_TRANSCRIPTIONS_ANCIENNES` est
+    posé. `--dry-run` détaille ce que ce réglage ferait d'eux, réglage posé ou non."""
+    from .db import conservation_transcriptions as c
+    ouvert = _transcriptions_anciennes()
+    out: dict = {"retention_days": c.RETENTION_JOURS, "anciens_ouvert": ouvert}
+    if dry_run:
+        return {**out, "anciens": c.compter_anciens(), "detail_anciens": c.reprendre_anciens(
+            dry_run=True), "a_terme": c.compter_a_terme(), "sans_page": c.compter_sans_page()}
+    out["anciens"] = c.compter_anciens()
+    if ouvert:
+        out["anciens_repris"] = c.reprendre_anciens()
+    out["sans_page"] = c.vider_sans_page()
+    out["a_terme"] = c.vider_a_terme()
+    return out
+
+
+def transcriptions_audio(*, dry_run: bool = False) -> dict:
+    """L'audio de travail qui a survécu à la fin de son travail (processus arrêté en plein
+    appel, purge refusée par le stockage) : retiré, toutes versions. Un travail en file ou
+    en cours garde le sien. Celui d'un travail d'avant la règle attend
+    `OTO_TRANSCRIPTIONS_ANCIENNES` ; un objet qu'aucun travail ne désigne est compté,
+    jamais retiré : rien ne dit ici à qui il est."""
+    from . import media_store
+    from .db import conservation_transcriptions as c
+    if not c.un_travail_existe():
+        return {"objets": 0}
+    cles = media_store.cles_sous("transcription-jobs")
+    ouvert = _transcriptions_anciennes()
+    sort = c.sort_des_audios(cles)
+    a_retirer = sort["fini"] + (sort["ancien"] if ouvert else [])
+    out = {"objets": len(cles), "anciens_ouvert": ouvert,
+           **{nom: len(v) for nom, v in sort.items()}}
+    if dry_run:
+        return {**out, "a_retirer": len(a_retirer)}
+    for cle in a_retirer:
+        media_store.supprimer_toutes_versions(cle)
+    return {**out, "retires": len(a_retirer)}
+
+
 #: Ce que l'agent intégré garde d'une conversation sans vie, et de sa dépense d'un jour.
 COPILOT_RETENTION_JOURS = 30
 
@@ -1272,6 +1330,8 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "higgsfield-jobs": higgsfield_jobs,
     "effacements": effacements,
     "lectures-sensibles": lectures_sensibles,
+    "transcriptions": transcriptions,
+    "transcriptions-audio": transcriptions_audio,
     "role-applicatif": role_applicatif,
 }
 # Travaux dont l'écriture est un ACTE, pas une routine : à blanc par défaut, et
@@ -1297,13 +1357,15 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format",
 # ⚠️ `effacements` aussi, et c'est le timer quotidien qui le tire. Une purge attend
 # l'échéance des jetons des comptes supprimés (une heure) : elle se termine au tir du
 # lendemain.
+# ⚠️ `transcriptions` et `transcriptions-audio` aussi : les travaux d'avant la règle sont
+# comptés chaque jour, et attendent `OTO_TRANSCRIPTIONS_ANCIENNES`.
 # ⚠️ `journal-jour` est EN TÊTE de `_ALL` : la veille doit être consolidée tôt, avant
 # qu'un travail plus long (re-projection, index) ne consomme la fenêtre du timer.
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
         "instagram-tokens", "unipile-fin-de-droit", "unipile-orphelins", "apollo-phones",
         "activation", "digest-lecteurs", "copilot",
         "app-files", "app-reads", "slack-agent-posts", "higgsfield-jobs", "effacements",
-        "lectures-sensibles", "role-applicatif")
+        "lectures-sensibles", "transcriptions", "transcriptions-audio", "role-applicatif")
 
 
 def run(noms: list[str], *, dry_run: bool = False, strict: bool = False) -> int:

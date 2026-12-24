@@ -357,6 +357,25 @@ sudo -E env $(cat /opt/oto-mcp/.env | xargs) \
 main, jamais en crontab) : deux exécutants sur la même base se disputeraient les mêmes
 lignes.
 
+### Durée de conservation des travaux de transcription — `oto-mcp maintenance transcriptions`
+
+Le timer quotidien joue `transcriptions` (texte, nom de fichier, détail d'échec) et
+`transcriptions-audio` (audio de travail resté après la fin de son travail) ; la règle est
+dans `db/conservation_transcriptions.py`. Les travaux finis AVANT elle sont comptés à
+chaque passage, jamais touchés, tant que `OTO_TRANSCRIPTIONS_ANCIENNES` n'est pas posé
+dans l'environnement de l'instance.
+
+```bash
+lanceur maintenance transcriptions --dry-run         # compte, dont `detail_anciens`
+lanceur maintenance transcriptions-audio --dry-run
+```
+
+`detail_anciens` dit ce que le réglage ferait des anciens : `texte_dans_la_page` (la copie
+part), `page_supprimee` (tout part), `copie_gardee` (page retouchée ou incomplète : la copie
+reste), `sans_texte`, `echecs`. Le réglage posé, le passage suivant du timer les traite, par
+lots ; ce qu'il vide ne revient que d'une sauvegarde de la base. L'audio dit `sans_travail`
+n'est jamais retiré.
+
 ### Copier le coffre des connecteurs renommés — `oto-mcp maintenance copies-du-coffre`
 
 La copie re-chiffrée du coffre d'un connecteur renommé (`sharepoint` → `microsoft`,
