@@ -58,7 +58,8 @@ def _servir(tuyau) -> None:
     async def lire_etat(request):
         return JSONResponse(etat)
 
-    app = Starlette(routes=[Route("/api/flux", flux, methods=["POST"]),
+    # Le chemin d'une route qui déclare `op` : la garde n'en lit le corps que là.
+    app = Starlette(routes=[Route("/api/me/projects", flux, methods=["POST"]),
                             Route("/api/etat", lire_etat)])
     prise = socket.socket()
     prise.bind(("127.0.0.1", 0))
@@ -82,7 +83,7 @@ def port():
         p.join(LIMITE_S)
 
 
-def _demander(port: int, corps=None, chemin="/api/flux") -> http.client.HTTPConnection:
+def _demander(port: int, corps=None, chemin="/api/me/projects") -> http.client.HTTPConnection:
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=LIMITE_S)
     c.request("POST", chemin, body=corps, headers=ENTETES)
     return c
@@ -121,7 +122,7 @@ def test_le_flux_va_jusqu_au_bout(port, corps, lu):
 
 
 def test_le_serveur_repond_aux_autres_pendant_le_flux(port):
-    c = _demander(port, b"{}", "/api/flux?sans_fin=1")
+    c = _demander(port, b"{}", "/api/me/projects?sans_fin=1")
     r = c.getresponse()
     assert r.read(3) == b"{}|"
     assert _etat(port) == {"ouverts": 1, "fermes": 0}
@@ -129,7 +130,7 @@ def test_le_serveur_repond_aux_autres_pendant_le_flux(port):
 
 
 def test_le_client_qui_coupe_ferme_le_flux(port):
-    c = _demander(port, b"{}", "/api/flux?sans_fin=1")
+    c = _demander(port, b"{}", "/api/me/projects?sans_fin=1")
     r = c.getresponse()
     assert r.read(3) == b"{}|"
     r.close()
@@ -140,7 +141,7 @@ def test_le_client_qui_coupe_ferme_le_flux(port):
 def test_le_client_qui_part_pendant_le_corps_ne_retient_rien(port):
     s = socket.create_connection(("127.0.0.1", port), timeout=LIMITE_S)
     entetes = "".join(f"{k}: {v}\r\n" for k, v in ENTETES.items())
-    s.sendall(f"POST /api/flux HTTP/1.1\r\nHost: t\r\nContent-Length: 50\r\n{entetes}\r\n"
+    s.sendall(f"POST /api/me/projects HTTP/1.1\r\nHost: t\r\nContent-Length: 50\r\n{entetes}\r\n"
               .encode() + b'{"te')
     s.close()
     time.sleep(0.2)
