@@ -9,6 +9,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+import _coffre_memoire
+
 from oto_mcp import egress
 from oto_mcp.auth import api_oauth, flow as oauth_flow
 
@@ -160,6 +162,8 @@ def coffre(monkeypatch):
     monkeypatch.setattr(api_oauth.credentials_store, "get_api_app_client",
                         lambda org, app_id: c.clients.get((int(org), int(app_id))))
 
+    _coffre_memoire.brancher(monkeypatch)
+
     @contextmanager
     def _verrou(ligne):
         yield object()
@@ -278,9 +282,9 @@ def test_un_serveur_injoignable_est_un_refus_nomme(monkeypatch, coffre):
 LIGNE = ("member", "42:sub-1", "crm")
 
 
-def _pose(coffre, rt="rt1"):
+def _pose(coffre, rt="rt1", connecte="2026-01-01"):
     champs = {**APP["connection"], "refresh_token": rt}
-    coffre.rows[LIGNE] = {"secret": json.dumps(champs), "meta": {"api_app": 7},
+    coffre.rows[LIGNE] = {"secret": json.dumps(champs), "meta": {"api_app": 7, "connected_at": connecte},
                           "set_by": "sub-1"}
     return champs
 
@@ -293,7 +297,7 @@ def test_le_renouvellement_ecrit_la_rotation_et_sert_le_nouveau_jeton(monkeypatc
     assert envois[0][1]["grant_type"] == "refresh_token"
     assert envois[0][1]["resource"] == "https://api.example.test"
     assert json.loads(coffre.rows[LIGNE]["secret"])["refresh_token"] == "rt2"
-    assert coffre.rows[LIGNE]["meta"] == {"api_app": 7}   # meta kept, never wiped
+    assert coffre.rows[LIGNE]["meta"] == {"api_app": 7, "connected_at": "2026-01-01"}   # meta kept, never wiped
     # Served from the cache now (with the ROTATED token): no second request.
     assert api_oauth.access_token_for(LIGNE, {**champs, "refresh_token": "rt2"}) == "at2"
     assert len(envois) == 1
@@ -336,14 +340,14 @@ def test_un_client_refuse_marque_la_ligne_et_demande_de_se_reconnecter(monkeypat
     assert LIGNE in coffre.rows    # marked, never purged
 
 
-def test_un_client_refuse_pendant_une_reconnexion_est_rejoue(monkeypatch, coffre):
+def test_un_client_refuse_pendant_un_autre_renouvellement_est_rejoue(monkeypatch, coffre):
     champs = _pose(coffre)
     reponses = [_Rep(401, {"error": "invalid_client"}),
                 _Rep(200, {"access_token": "at4", "expires_in": 3600})]
 
     def post(url, data=None, timeout=None, headers=None, **kw):
         rep = reponses.pop(0)
-        if rep.status_code == 401:      # the person reconnected meanwhile
+        if rep.status_code == 401:      # another process renewed it meanwhile
             _pose(coffre, rt="rt-neuf")
         return rep
     _brancher(monkeypatch, post)
@@ -351,19 +355,38 @@ def test_un_client_refuse_pendant_une_reconnexion_est_rejoue(monkeypatch, coffre
     assert not coffre.marques
 
 
-def test_un_jeton_change_pendant_le_refus_est_une_reconnexion_rejouee(monkeypatch, coffre):
+def test_un_jeton_renouvele_ailleurs_pendant_le_refus_est_rejoue(monkeypatch, coffre):
     champs = _pose(coffre)
     reponses = [_Rep(400, {"error": "invalid_grant"}),
                 _Rep(200, {"access_token": "at3", "expires_in": 3600})]
 
     def post(url, data=None, timeout=None, headers=None, **kw):
         rep = reponses.pop(0)
-        if rep.status_code == 400:      # the person reconnected meanwhile
+        if rep.status_code == 400:      # another process renewed it meanwhile
             _pose(coffre, rt="rt-neuf")
         return rep
     _brancher(monkeypatch, post)
     assert api_oauth.access_token_for(LIGNE, champs) == "at3"
     assert not coffre.marques
+
+
+@pytest.mark.parametrize("connecte", ["2026-02-02", None])
+@pytest.mark.parametrize("rep", [_Rep(400, {"error": "invalid_grant"}),
+                                 _Rep(200, {"access_token": "at", "expires_in": 3600})])
+def test_une_nouvelle_connexion_pendant_l_appel_le_refuse(monkeypatch, coffre, rep, connecte):
+    """Nothing says a new sign-in is the same account: its row stays, the call is refused."""
+    champs = _pose(coffre)
+    envois = []
+
+    def post(url, data=None, **kw):
+        envois.append(data)
+        _pose(coffre, rt="rt-neuf", connecte=connecte)
+        return rep
+    _brancher(monkeypatch, post)
+    with pytest.raises(api_oauth.ApiOAuthRefused, match="changed during the call"):
+        api_oauth.access_token_for(LIGNE, champs)
+    assert len(envois) == 1 and not coffre.marques
+    assert json.loads(coffre.rows[LIGNE]["secret"])["refresh_token"] == "rt-neuf"
 
 
 # --- the call: a bearer for oto-core ---------------------------------------------
