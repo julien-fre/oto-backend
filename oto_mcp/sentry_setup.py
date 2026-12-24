@@ -48,6 +48,7 @@ import sentry_sdk
 from fastmcp.server.middleware import Middleware
 from sentry_sdk.integrations.logging import ignore_logger
 from sentry_sdk.integrations import DidNotEnable
+from sentry_sdk.tracing_utils import PropagationContext
 from starlette.concurrency import run_in_threadpool
 
 from . import config
@@ -422,12 +423,20 @@ def _release() -> Optional[str]:
     return None if etiquette == version.INCONNU else etiquette
 
 
+def _commencer_la_trace_ici() -> None:
+    """Les mesures suivent le taux de l'instance : une trace commence chez nous, une requête
+    reçue n'en continue pas une autre et ne décide pas de la mesure. Le SDK n'a pas de réglage
+    pour cela."""
+    PropagationContext.from_incoming_data = classmethod(lambda cls, incoming_data: cls())
+
+
 def init_sentry() -> bool:
     """Initialise Sentry si `OTO_SENTRY_DSN` est posé. Retourne True si actif."""
     dsn = os.environ.get("OTO_SENTRY_DSN", "").strip()
     if not dsn:
         logger.info("Sentry désactivé (OTO_SENTRY_DSN absent)")
         return False
+    _commencer_la_trace_ici()
     sentry_sdk.init(
         dsn=dsn,
         # oto-backend#968 : jamais deviné — un défaut "production" ici aurait pu
@@ -460,6 +469,8 @@ def init_sentry() -> bool:
         before_breadcrumb=_before_breadcrumb,
         # Une transaction (si le traçage est activé) porte aussi l'URL de la requête.
         before_send_transaction=_before_send_transaction,
+        # Aucun en-tête de suivi vers un tiers : une trace reste chez nous.
+        trace_propagation_targets=[],
         # oto-backend#869 — le SDK AUTO-ACTIVE `MCPIntegration` dès `mcp>=1.15.0`
         # (nous sommes en mcp 1.27.2) : elle capture la MÊME `McpError` que
         # `SentryToolErrorMiddleware` ci-dessous, SANS le tag `mcp.tool` ni
