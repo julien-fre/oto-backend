@@ -107,6 +107,7 @@ def monde(live, monkeypatch):
     from oto_mcp.db import recipes as R
     monkeypatch.setattr(RS.email, "send_resource_shared_email", lambda to, **kw: True)
     monkeypatch.delenv("OTO_APPS_ACT_AS_DEFAULT", raising=False)
+    monkeypatch.setenv("OTO_APPS_RECIPES", "all")
     u = uuid.uuid4().hex[:8]
     auteur, lecteur = f"auteur_{u}", f"lecteur_{u}"
     for s in (auteur, lecteur):
@@ -334,6 +335,32 @@ def test_un_role_ne_recoit_une_recette_qui_ecrit_dehors_que_nommee(monde):
     assert "recipes" not in _app(m, m["lecteur"], op="get")["app"]["manifest"]
     assert "brouillons" in _app(m, m["auteur"], op="get")["app"]["manifest"]["recipes"]
     assert _refus(_consent, m, m["lecteur"]).code == "recipe_not_open_to_role"
+
+
+def test_ferme_les_recettes_manquent_au_lecteur_et_l_app_s_ecrit(monde, monkeypatch):
+    m = monde
+    _partager(m, "datastore_namespace", m["ns"], m["lecteur"], "editor")
+    accord = _consent(m, m["lecteur"])
+
+    def recettes(sub, **kw):
+        return _app(m, sub, op="get", **kw)["app"]["manifest"].get("recipes")
+    for valeur in (str(m["org"] + 1), None):
+        (monkeypatch.setenv("OTO_APPS_RECIPES", valeur) if valeur
+         else monkeypatch.delenv("OTO_APPS_RECIPES"))
+        assert recettes(m["lecteur"]) is None
+        assert recettes(m["auteur"], as_role="member") is None
+        assert _refus(_consent, m, m["lecteur"]).code == "app_recipes_closed"
+        assert _refus(_call, m, m["lecteur"], consent=accord["consent"], confirmed=True,
+                      **LANCER).code == "app_recipes_closed"
+    # L'éditeur garde sa déclaration ; l'écriture passe, avec un avertissement.
+    vu = _app(m, m["auteur"], op="get")["app"]
+    assert "brouillons" in vu["manifest"]["recipes"]
+    ecrite = _app(m, m["auteur"], op="update", expected_rev=vu["rev"], manifest=vu["manifest"])
+    assert any("OTO_APPS_RECIPES" in w for w in ecrite["warnings"])
+    # Rouverte à cette organisation : le jeton n'avait pas été brûlé.
+    monkeypatch.setenv("OTO_APPS_RECIPES", f"999999,{m['org']}")
+    assert "brouillons" in recettes(m["lecteur"])
+    assert _call(m, m["lecteur"], consent=accord["consent"], confirmed=True, **LANCER)["job_id"]
 
 
 def test_qui_a_quitte_l_org_ne_lance_plus(monde):

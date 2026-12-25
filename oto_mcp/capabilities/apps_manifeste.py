@@ -411,9 +411,9 @@ def recettes_a_signaler(org: Optional[int], manifest: Optional[dict]) -> list[st
     """Les avertissements d'une écriture sur ses recettes, lus dans la version ÉPINGLÉE :
     celle qui ne tourne que pour qui l'a publiée, celle qui écrit chez un tiers et qu'un
     rôle ne reçoit pas faute de la nommer. Un refus de l'écriture se dit ailleurs
-    (`_recettes_de_l_auteur`)."""
+    (`_recettes_de_l_auteur`). En tête, l'instance qui ne les ouvre pas à cette org."""
     from . import _declencheur_recette as R
-    from . import apps_roles
+    from . import apps_recettes_ouvertes, apps_roles
     from ._types import AuthzDenied
 
     out: list[str] = []
@@ -421,6 +421,11 @@ def recettes_a_signaler(org: Optional[int], manifest: Optional[dict]) -> list[st
     recettes = m.get("recipes") or {}
     if org is None:
         return out
+    if recettes and not apps_recettes_ouvertes.ouvertes(org):
+        out.append("Recipes are saved but closed: this instance doesn't let this "
+                   "organization's apps start recipes yet (`start_recipe` is refused, and "
+                   "viewers get a manifest without `recipes`). The instance's operator opens "
+                   f"it ({apps_recettes_ouvertes.ENV}).")
     for alias, r in recettes.items():
         try:
             _, v = R._fiche_et_version(int(org), r["slug"], r.get("version"))

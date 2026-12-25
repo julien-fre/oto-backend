@@ -1003,9 +1003,10 @@ s'engage à avoir montré le résumé.
   `handoff`.
 - `start_recipe` : une recette déclarée (§ Lancer une recette), à sa version épinglée,
   avec les seuls `params` que le manifeste liste ; le résumé les montre entiers, ainsi
-  que le tableau écrit, qui a publié la version (`target.published_by`), les outils que
+  que le tableau écrit (`target.table`, `target.table_id`), le tableau parcouru d'un
+  `for_each` (`target.parent_table_id`), qui a publié la version (`target.published_by`), les outils que
   le run pourra appeler avec les comptes du lecteur (`content.tools`), les écritures que
-  la recette-code déclare (`writes`), ses envois (`sending_tools`) et qu'elle
+  la recette-code déclare (`content.writes`), ses envois (`content.sending_tools`) et qu'elle
   consomme les crédits de l'org. Le jeton est lié à CES paramètres, à la version épinglée,
   au tableau et aux outils montrés : une app réécrite entre-temps le rend caduc (403
   `consent_invalid`).
@@ -1212,8 +1213,29 @@ stockage média ; l'image y est une COPIE.
 ### Lancer une recette (`recipes`, `start_recipe`)
 
 Un bouton « générer les brouillons », « recalculer », « exporter » joue une recette
-PUBLIÉE de l'org (`docs/recettes.md`) — sans modèle, donc sans le coût d'un agent. Le
-manifeste la déclare :
+PUBLIÉE de l'org (`docs/recettes.md`) — sans modèle, donc sans le coût d'un agent.
+
+**Un réglage d'instance, FERMÉ par défaut** : `OTO_APPS_RECIPES`
+(`capabilities/apps_recettes_ouvertes.py`). À n'ouvrir que si l'écran hôte affiche ce que
+l'accord montre (outils, publieur, envois, tableau parcouru : `start_recipe` plus bas).
+
+| valeur | ouvert à |
+| --- | --- |
+| absente, vide, `0` (`off`, `no`, `false`) | personne |
+| `all` | toute l'instance |
+| `42,57` | les apps qui vivent dans ces organisations, et elles seules |
+| illisible, même en partie ; `1` seul (un oui, ou l'organisation n° 1 ?) | personne, avec une erreur au journal du serveur |
+
+Fermé : `start_recipe` répond 403 `app_recipes_closed` au consentement ET à l'appel, avant
+de brûler le jeton — un accord obtenu avant la fermeture ne sert plus ; `recipes` manque
+au manifeste servi à un lecteur (`op=get`, `oto.manifest()`), l'app cache donc son bouton ;
+un éditeur, lui, le reçoit entier, pour ne pas perdre sa déclaration en le réécrivant.
+L'app s'écrit, et son auteur en est averti (`warnings`). La description d'`oto_apps` tait
+`runRecipe` sur une instance fermée à tous ; elle est lue au démarrage, le reste à chaque
+appel. ⚠️ **Un travail déjà en file à la fermeture se termine** : fermer n'annule rien, et
+son lanceur lit toujours son reçu (`run_result`).
+
+Le manifeste déclare la recette :
 
 ```json
 "recipes": {"brouillons": {"slug": "brouillons-factures", "version": 3,

@@ -61,6 +61,7 @@ from ._types import AuthzDenied, Capability, ResolvedCtx, RestBinding
 from .apps_html import MAX_WARNINGS, avertissements
 from . import apps_arbre
 from . import apps_auteur_prevenu
+from . import apps_recettes_ouvertes
 from . import apps_source
 from . import apps_versions as V
 from .apps_manifeste import auteur, forme, org_de_l_app, recettes_a_signaler, recettes_du_role
@@ -516,6 +517,11 @@ def _view(sub: str, row: dict, as_role: Optional[str] = None) -> dict:
         row["access"] = apps_roles.acces(entier, role)
         if not row.get("can_edit") or essai:
             row["manifest"] = apps_roles.resserrer(entier, role)
+            if (row["manifest"].get("recipes")
+                    and not apps_recettes_ouvertes.ouvertes(org_de_l_app(row))):
+                # Fermé sur cette instance : l'app cache son bouton en lisant `recipes`.
+                # Un éditeur les garde (plus haut) : il renvoie ce manifeste en l'écrivant.
+                row["manifest"] = {k: v for k, v in row["manifest"].items() if k != "recipes"}
             if role is not None and row["manifest"].get("recipes"):
                 row["manifest"] = recettes_du_role(
                     org_de_l_app(row), row["manifest"],
@@ -1836,6 +1842,19 @@ def liens_exterieurs() -> bool:
                                  os.environ.get(ENV_LIENS_EXTERIEURS))
 
 
+# `runRecipe` : décrit seulement sur une instance qui ouvre les recettes à au moins une
+# organisation (`apps_recettes_ouvertes`).
+_PONT_RECETTES = (
+    "runRecipe(recipe, params) → "
+    "{jobId} (manifest `recipes: {name: {slug, version?, params: [names], "
+    "table?}}`: a published org recipe, version pinned when the app is saved, which "
+    "an org admin published — a member's version runs for that member only — "
+    "run as the viewer with no model; an instance setting: op=validate warns where it is "
+    "closed) / job(jobId) → for a recipe, `result` "
+    "{outcome, ok, result, error, counts} once done / runs(agent) / "
+)
+_PONT_SANS_RECETTES = "job(jobId) / runs(agent) / "
+
 _PONT_LIENS_EXTERIEURS = (
     " (or a link <a href=\"#/route\">) / open(url): a site outside the app, from a "
     "click handler — or just a plain <a href=\"https://…\">, preferred. The viewer is shown the whole address and it "
@@ -1880,10 +1899,12 @@ def _standard_decrit(exige: bool) -> str:
             "and role changes of an exposed app outside it (400 app_security_standard).")
 
 
-def description_app(liens: bool, standard: bool) -> str:
+def description_app(liens: bool, standard: bool, recettes: bool) -> str:
     """La description servie d'`oto_apps` ; `liens` = l'instance déclare que son hôte
     ouvre un lien vers l'extérieur (`liens_exterieurs`), `standard` = elle exige le
-    standard de sécurité des apps (`standard_exige`)."""
+    standard de sécurité des apps (`standard_exige`), `recettes` = elle ouvre
+    `runRecipe` à au moins une organisation (`apps_recettes_ouvertes.quelque_part`)."""
+    lances = "upload, runAgent and runRecipe" if recettes else "upload and runAgent"
     return (
             "Apps: screens people build on the platform — dashboards, review queues. "
             "Before building or changing one, read the guide: oto_guide op=read "
@@ -2017,25 +2038,21 @@ def description_app(liens: bool, standard: bool) -> str:
             "viewer per app, kept 30 days) / files() → each with origin upload or agent / "
             "download(fileId) (opens the viewer's own file) / "
             "runAgent(agent, {input, files: [ids]}) → {jobId} — the run gets each file's "
-            "text and reads it in full with op=read_file / runRecipe(recipe, params) → "
-            "{jobId} (manifest `recipes: {name: {slug, version?, params: [names], "
-            "table?}}`: a published org recipe, version pinned when the app is saved, which "
-            "an org admin published — a member's version runs for that member only — "
-            "run as the viewer with no model) / job(jobId) → for a recipe, `result` "
-            "{outcome, ok, result, error, counts} once done / runs(agent) / "
+            "text and reads it in full with op=read_file / "
+            + (_PONT_RECETTES if recettes else _PONT_SANS_RECETTES) +
             "me() → {id, email, name, role} of the viewer only (manifest `me: true`) / "
             "go(route)"
             + (_PONT_LIENS_EXTERIEURS if liens else ".") + " "
             "A click in the app is the viewer's approval: set, update, add, upsert, "
-            "remove, upload, runAgent and runRecipe must come from a click, key or file drop in the "
+            f"remove, {lances} must come from a click, key or file drop in the "
             "app (on load or on a timer they are refused) — the server still judges each "
             "one and refuses what the viewer can't do. set, update, add and upsert then go "
             "ahead at once, without a host dialog unless the server asks for one; remove "
             "always shows the HOST screen's dialog (outside the app, with what it does: a "
-            "removal is final), even after a click; upload, runAgent and runRecipe show it when the "
+            "removal is final), even after a click; " + lances + " show it when the "
             "host can't count the click as the viewer's; and the host asks for any gesture "
-            "when the app's live version was written by someone other than its author, or "
-            "for a recipe that uses more than the app's table. "
+            "when the app's live version was written by someone other than its author"
+            + (", or for a recipe that uses more than the app's table. " if recettes else ". ") +
             "Cancelled there, the gesture rejects. Ask for one gesture at a time, from a click. One run of "
             "an agent waits at a time (`run_already_queued`): collect files, then one "
             "runAgent with files: [...]."
@@ -2045,7 +2062,8 @@ def description_app(liens: bool, standard: bool) -> str:
 CAPABILITIES += [
     Capability(
         key="me.app", handler=_app, Input=AppInput, Output=AppOut, authz=SUB_ONLY,
-        description=description_app(liens_exterieurs(), standard_exige()),
+        description=description_app(liens_exterieurs(), standard_exige(),
+                                    apps_recettes_ouvertes.quelque_part()),
         mcp="oto_apps",
         rest=RestBinding("POST", "/api/me/apps", allow_api_token=False),
     ),

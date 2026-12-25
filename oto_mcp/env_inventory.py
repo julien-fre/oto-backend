@@ -456,6 +456,16 @@ _REGLAGES: tuple[Variable, ...] = (
              "avertissements, rien n'est refusé. Toute autre valeur lève au démarrage. "
              "Aucun réglage par org.",
              ("oto_mcp/capabilities/apps.py:678",)),
+    Variable("OTO_APPS_RECIPES", Classe.REGLAGE, "",
+             "Les organisations dont les apps lancent des recettes (`start_recipe`, "
+             "`docs/apps.md` § Lancer une recette) : `all` = toute l'instance ; des numéros "
+             "d'organisations séparés par des virgules (`42,57`) = celles-là seules ; "
+             "absente, vide ou `0` = aucune. À n'ouvrir que si l'hôte des apps affiche ce "
+             "que l'accord montre (outils, publieur, envois). Illisible, même en partie, "
+             "ou `1` seul (un oui, ou l'organisation n° 1 ?) = aucune, avec une erreur au "
+             "journal. La description d'`oto_apps` se lit au démarrage, le reste à chaque "
+             "appel.",
+             ("oto_mcp/capabilities/apps_recettes_ouvertes.py:57",)),
     Variable("OTO_APPS_ACT_AS_DEFAULT", Classe.REGLAGE, "",
              "Le défaut de CETTE instance pour les orgs qui n'ont rien choisi : leurs apps "
              "peuvent-elles prêter l'accès d'une personne nommée à qui elles sont "
