@@ -476,7 +476,7 @@ def _retirer(key: str) -> bool:
         media_store.supprimer_toutes_versions(key)
         return True
     except media_store.MediaError as e:
-        logger.warning("large_uploads: objet refusé non retiré : %s", e)
+        logger.warning("large_uploads: objet refusé non retiré : %s", e.code)
         return False
 
 
