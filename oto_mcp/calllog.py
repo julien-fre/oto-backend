@@ -317,6 +317,11 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
     return f"{_nature_tue(tool, arguments)}: {nature} (message withheld)"
 
 
+def _nature_seule(e: BaseException) -> str:
+    """Le code nommé d'une erreur à nous, sinon son type."""
+    return f"withheld: {_code_nomme(e, sensible=True) or type(e).__name__} (message withheld)"
+
+
 def _sans_les_valeurs(texte: str, e: BaseException, tool: Optional[str],
                       arguments: Any) -> str:
     """`texte`, le détail d'une validation d'arguments réduit à l'emplacement, au message et
@@ -806,7 +811,7 @@ class ToolCallLogger(Middleware):
         from . import outils_connus
         inconnu = await outils_connus.reduire(context)
         if inconnu is not None:
-            row["tool"], row["args"] = inconnu
+            row["tool"], row["args"] = inconnu.outil, inconnu.arguments
         poser_emetteur(row)
         await self._poser_identite(row)
         # Le GESTE de l'appel (oto#273) : ce que le journal des révisions de ligne
@@ -828,7 +833,7 @@ class ToolCallLogger(Middleware):
             fin_d_appel.noter_issue(e)
             poser_refus(row, context.message.name, e, context.message.arguments)
             self._record({**row, "ok": False,
-                          "error": (outils_connus.ERREUR if inconnu is not None
+                          "error": (inconnu.erreur or _nature_seule(e) if inconnu is not None
                                     else erreur_journalisable(context.message.name, e,
                                                               context.message.arguments)),
                           "error_kind": error_kind(e)}, t0)
@@ -846,7 +851,8 @@ class ToolCallLogger(Middleware):
             # la lecture qu'un lecteur du journal suppose.
             ok, error = _oto_call_outcome(result)
             if error:
-                error = (outils_connus.ERREUR if inconnu is not None
+                error = (inconnu.erreur or "withheld: target error (message withheld)"
+                         if inconnu is not None
                          else _erreur_de_l_enveloppe(error, context.message.arguments))
         self._record({**row, "ok": ok, "error": error,
                       "result_size": taille_servie(result),

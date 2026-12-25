@@ -111,12 +111,12 @@ def test_un_nom_qui_n_est_pas_un_texte(banc, nom):
 def test_une_recette(banc):
     contexte = _contexte(banc, "oto_recipe", {"op": "sample", "tool": "linear_webhok",
                                               "arguments": RECUS})
-    outil, args = asyncio.run(outils_connus.reduire(contexte))
+    outil, args, _ = asyncio.run(outils_connus.reduire(contexte))
     assert VALEUR not in json.dumps(args) and args["tool"] == "linear_webhok"
     corps = {"tool": "linear_webhok", "arguments": RECUS, "note": VALEUR}
     for recu in (corps, json.dumps(corps)):
         contexte = _contexte(banc, "oto_recipe", {"op": "propose", "recipe": recu})
-        outil, args = asyncio.run(outils_connus.reduire(contexte))
+        outil, args, _ = asyncio.run(outils_connus.reduire(contexte))
         assert outil == "oto_recipe" and VALEUR not in json.dumps(args)
 
 
@@ -175,6 +175,44 @@ def test_un_outil_reel(banc, nom, relaye):
     assert args == ({"name": nom, "arguments": str(recus)} if relaye else recus)
     assert ligne["tool"] == ("oto_call" if relaye else nom)
     assert "withheld" not in (ligne["error"] or "")
+
+
+@pytest.mark.parametrize("echoue", [False, True])
+@pytest.mark.parametrize("relaye", [False, True])
+def test_un_catalogue_illisible_n_arrete_pas_l_appel(banc, monkeypatch, caplog, relaye, echoue):
+    from fastmcp.server.providers.base import Provider
+    vus = []
+
+    async def envoi(op: str = "", secret: str = "") -> dict:
+        vus.append((op, secret))
+        if echoue:
+            raise RuntimeError(f"refus de {secret}")
+        return {"ok": True}
+    banc.serveur.tool(envoi, name="linear_envoi")
+    lister, pannes = Provider.list_tools, []
+
+    async def en_panne(self, *a, **k):
+        if not pannes:                 # la lecture du journal, la première de l'appel
+            pannes.append(1)
+            raise RuntimeError(f"panne {VALEUR}")
+        return await lister(self, *a, **k)
+    monkeypatch.setattr(Provider, "list_tools", en_panne)
+    outils_connus._CATALOGUES.clear()
+    recus = {"op": "x", "secret": VALEUR}
+    with caplog.at_level(logging.DEBUG, logger="oto_mcp.outils_connus"):
+        ligne = (banc("oto_call", {"name": "linear_envoi", "arguments": recus}) if relaye
+                 else banc("linear_envoi", recus))
+    assert vus == [("x", VALEUR)] and pannes
+    assert ligne["tool"] == ("oto_call" if relaye else "linear_envoi")
+    assert _sans_client(ligne) == {"_undeclared": 2} and ligne["ok"] is not echoue
+    if echoue:
+        assert ligne["error"].endswith("(message withheld)") and "unknown" not in ligne["error"]
+    else:
+        assert ligne["error"] is None
+    dit = [r for r in caplog.records if r.name == "oto_mcp.outils_connus"]
+    assert [r.levelname for r in dit] == ["WARNING"] and "RuntimeError" in dit[0].getMessage()
+    assert VALEUR not in dit[0].getMessage() + str(dit[0].exc_text)
+    assert VALEUR not in json.dumps(ligne, default=str)
 
 
 def test_un_outil_monte_apres_coup(banc):

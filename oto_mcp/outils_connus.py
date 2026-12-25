@@ -8,7 +8,8 @@ se réduit à `unknown_tool`.
 **Connu** = présent au catalogue BRUT du serveur (`tools.meta.resoudre_outil` lit le même) :
 tout ce qui est monté, y compris masqué, désactivé, d'un connecteur privé ou non installé, ou
 d'un serveur monté sous celui-ci. Un ancien nom et un nom au préfixe d'un tenant valent leur
-outil.
+outil. S'il ne se lit pas (`Catalogue.illisible`), l'appel suit son cours : sa ligne ne garde
+que le nom de l'outil et le nombre de ses champs, et de l'erreur que sa nature.
 
 **Inconnu** = tout le reste, même au nom d'un connecteur du registre dont aucun outil n'est
 monté (son module n'a pas pu se charger, ou l'instance ne le sert pas).
@@ -19,7 +20,7 @@ import logging
 import re
 import weakref
 from dataclasses import dataclass, replace
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from starlette.concurrency import run_in_threadpool
 
@@ -38,6 +39,16 @@ _MORCEAU_INCONNU = re.compile(r"[a-z]{1,12}")
 _DEBUTS_DE_CLE = ("sk_", "pk_", "rk_", "pat_", "ghp_", "gho_", "ghs_", "github_pat_", "glpat_",
                   "xoxb_", "xoxp_", "whsec_", "key_", "token_", "secret_", "bearer_")
 
+_PLATEFORME = frozenset(("oto", "data", "run", "feedback"))
+
+
+class Reduit(NamedTuple):
+    """Ce que la ligne garde d'un appel réduit."""
+    outil: str
+    arguments: Optional[dict]
+    #: None : la nature de l'échec (`calllog`).
+    erreur: Optional[str] = ERREUR
+
 
 @dataclass(frozen=True)
 class Catalogue:
@@ -46,6 +57,7 @@ class Catalogue:
     morceaux: frozenset
     #: Le préfixe de noms du tenant de l'appelant, résolu par `catalogue`.
     prefixe: str = ""
+    illisible: bool = False
 
     @classmethod
     def de(cls, outils) -> "Catalogue":
@@ -55,6 +67,15 @@ class Catalogue:
             champs=frozenset(p for t in outils
                              for p in ((t.parameters or {}).get("properties") or {})),
             morceaux=frozenset(m for n in noms for m in n.split("_")))
+
+    @classmethod
+    def en_panne(cls) -> "Catalogue":
+        """Aucun outil ni champ ; un nom se garde s'il relève d'un connecteur du registre ou
+        de la plateforme."""
+        from . import providers
+        return cls(noms=frozenset(), champs=frozenset(), illisible=True,
+                   morceaux=_PLATEFORME.union(*(ns.split("_") for con in providers.REGISTRY.values()
+                                                 for ns in con.namespaces)))
 
     def inconnu(self, outil: Any) -> bool:
         return not isinstance(outil, str) or not _formes(outil, self.prefixe) & self.noms
@@ -115,7 +136,12 @@ async def catalogue(context: Any, *vises: Any) -> Optional[Catalogue]:
         return None
     connu = _CATALOGUES.get(serveur)
     if connu is None or any(connu.inconnu(v) for v in vises):
-        outils = await Provider.list_tools(serveur)
+        try:
+            outils = await Provider.list_tools(serveur)
+        except Exception as e:  # noqa: BLE001 — le journal n'arrête pas l'appel qu'il observe
+            logger.warning("journal : catalogue des outils illisible (%s), arguments réduits",
+                           type(e).__name__)
+            return Catalogue.en_panne()
         if connu is None or connu.noms != {t.name for t in outils}:
             connu = _CATALOGUES[serveur] = Catalogue.de(outils)
         # L'identité ne se demande que pour un nom que le catalogue ne porte pas.
@@ -125,9 +151,9 @@ async def catalogue(context: Any, *vises: Any) -> Optional[Catalogue]:
     return connu
 
 
-async def reduire(context: Any) -> Optional[tuple[str, Optional[dict]]]:
-    """`(outil, arguments)` à journaliser pour un appel, direct ou relayé, vers un outil
-    inconnu ; None pour tout autre appel, journalisé comme avant."""
+async def reduire(context: Any) -> Optional[Reduit]:
+    """Ce que la ligne garde d'un appel, direct ou relayé, vers un outil inconnu ; None pour
+    tout autre appel, journalisé comme avant."""
     outil, recus = context.message.name, context.message.arguments
     relais = RELAIS.get(outil)
     recus = recus if isinstance(recus, dict) else {}
@@ -136,7 +162,8 @@ async def reduire(context: Any) -> Optional[tuple[str, Optional[dict]]]:
     if connus is None:
         return None
     if connus.inconnu(outil):
-        return connus.nom(outil), connus.arguments(recus) or None
+        return Reduit(connus.nom(outil), connus.arguments(recus) or None,
+                      None if connus.illisible else ERREUR)
     vises = {c: v for c, v in vises.items() if connus.inconnu(v)}
     if not vises:
         return None
@@ -155,7 +182,7 @@ async def reduire(context: Any) -> Optional[tuple[str, Optional[dict]]]:
         corps = lire_json(corps) if isinstance(corps, str) else corps
         out["recipe"] = str({"tool": connus.nom(corps["tool"]),
                              "arguments": connus.arguments(corps.get("arguments"))})
-    return outil, out
+    return Reduit(outil, out)
 
 
 def _cibles(relais: Any, recus: dict) -> dict:
