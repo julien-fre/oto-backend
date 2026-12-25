@@ -242,7 +242,7 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
         # Dispatch universel (ADR 0036) : les arguments de l'outil VISÉ voyagent
         # dans un sous-dictionnaire. Sans reprendre SA déclaration, `oto_call`
         # rouvrirait le canal qu'on vient de fermer.
-        caches = caches | journal_secrets.secret_arg_names(arguments.get("name"))
+        caches = caches | journal_secrets.secret_arg_names(_outil_vise(tool, arguments))
     caches = caches | journal_secrets.args_attribues(tool, arguments)
     # Avant la mise en texte ci-dessous : l'adresse d'une source de fichier se
     # reconnaît à sa STRUCTURE (`{kind: "url", url}`), que `str(v)` effacerait.
@@ -276,9 +276,11 @@ _REST_PENDING: set = set()
 
 
 def _outil_vise(tool: Optional[str], arguments: Any = None) -> Optional[str]:
-    """L'outil que l'appel exécute : la CIBLE d'un `oto_call`, sinon l'outil lui-même."""
+    """L'outil que l'appel exécute : la CIBLE d'un `oto_call`, sinon l'outil lui-même. None
+    si le nom de la cible n'est pas un texte."""
     if tool == "oto_call" and isinstance(arguments, dict):
-        return arguments.get("name")
+        nom = arguments.get("name")
+        return nom if isinstance(nom, str) else None
     return tool
 
 

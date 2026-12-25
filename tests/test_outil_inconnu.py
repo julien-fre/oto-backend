@@ -99,6 +99,15 @@ def test_un_nom_qui_n_a_pas_la_forme_d_un_outil_ne_laisse_que_sa_taille(banc, no
     assert ligne["args"]["name"] == taille and nom not in json.dumps(ligne, default=str)
 
 
+@pytest.mark.parametrize("nom", [["linear_webhook"], {"name": "linear_webhook"}, 5, True])
+def test_un_nom_qui_n_est_pas_un_texte(banc, nom):
+    """L'appel est refusé comme avant, et sa ligne s'écrit."""
+    ligne = banc("oto_call", {"name": nom, "arguments": RECUS})
+    assert ligne["tool"] == "oto_call" and not ligne["ok"] and ligne["error"] == ERREUR
+    assert _sans_client(ligne) == {"name": f"[not kept: {len(str(nom))} characters]",
+                                   "arguments": str(REDUITS)}
+
+
 def test_une_recette(banc):
     contexte = _contexte(banc, "oto_recipe", {"op": "sample", "tool": "linear_webhok",
                                               "arguments": RECUS})
