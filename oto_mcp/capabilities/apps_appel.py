@@ -1743,7 +1743,9 @@ def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
     une ligne hors du périmètre rendent le même 404 `row_not_found`."""
     from .datastore import rows as R
 
-    t = (app["manifest"].get("tables") or {}).get(alias or "")
+    if not alias:
+        raise _refus(400, "missing_row_id", "Name the row: `table`, with its `row_id`.")
+    t = (app["manifest"].get("tables") or {}).get(alias)
     if isinstance(t, dict) and not t.get("files"):
         raise _refus(403, "files_not_allowed",
                      f"This app keeps no files on the rows of “{alias}”.")
