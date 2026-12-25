@@ -148,6 +148,24 @@ def _tableau_ecrivable(datastore: Any, sub: str, org_id: int) -> None:
         session_org.reset_call_org(jeton)
 
 
+def tourne_pour(org_id: int, version: dict, sub: str) -> bool:
+    """`sub` lance-t-il cette version depuis une app ? Celle qu'un administrateur ACTUEL de
+    l'org a publiée vaut pour tous ; celle d'un autre, pour lui seul. Le rôle est celui
+    d'`org_members`, jamais l'escalade d'un opérateur de la plateforme."""
+    from .. import org_store
+    publieur = version.get("decided_by")
+    return publieur is not None and (
+        publieur == sub or org_store.get_org_role(int(org_id), publieur) == "org_admin")
+
+
+def nom_du_compte(sub: Optional[str]) -> Optional[str]:
+    """Le nom d'un compte et son adresse (un nom se choisit) ; `None` : inconnu."""
+    from .. import db
+    compte = (db.get_user(sub) or {}) if sub else {}
+    nom, email = compte.get("name"), compte.get("email")
+    return f"{nom} ({email})" if nom and email else nom or email
+
+
 def tableau_parent(corps: dict) -> Optional[str]:
     """Le numéro du tableau PARENT d'une recette déclarative à `for_each`, ou None. Le run
     y écrit aussi : l'état de chaque ligne traitée (`status_column`, créée si elle

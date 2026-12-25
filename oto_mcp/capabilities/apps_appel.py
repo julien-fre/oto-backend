@@ -910,7 +910,8 @@ def _role_ouvre_l_ecriture(app: dict, alias: str, ns: str, nom: str) -> None:
 
 def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     """`start_recipe` : lancer une recette PUBLIÉE que l'app déclare, à la version que le
-    manifeste ÉPINGLE, avec les seuls paramètres qu'il liste. Le run est un travail
+    manifeste ÉPINGLE, avec les seuls paramètres qu'il liste — publiée par un
+    administrateur de l'org ou par le lecteur (`DR.tourne_pour`). Le run est un travail
     hébergé de la famille `recette` (`_declencheur_recette`), sans modèle, AU NOM DU
     LECTEUR — comme `start_agent` : ses droits sur le tableau, ses connexions, rien de
     prêté par l'app. D'où : le lecteur et l'auteur membres de l'org de l'app (un travail
@@ -941,6 +942,14 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     except AuthzDenied as e:
         raise _refus(409, "recipe_unavailable",
                      f"The recipe “{inp.recipe}” can't run as this app pins it: {e.message}") from None
+    if not DR.tourne_pour(org, v, ctx.sub):
+        raise _refus(403, "recipe_version_not_approved",
+                     f"Version {v['version']} of the recipe “{r['slug']}” was published by "
+                     f"{DR.nom_du_compte(v.get('decided_by')) or 'an unknown account'}, who "
+                     "isn't an admin of this organization: from an app, it runs for them "
+                     "only, and no other version runs instead. An org admin opens it to "
+                     f"everyone by publishing it: `oto_recipe op=publish slug={r['slug']} "
+                     f"version={v['version']}`.")
     corps = v.get("body") or {}
     DR._params_valides(corps, params)
     datastore = None
@@ -991,7 +1000,7 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
 
     titre = fiche.get("title") or r["slug"]
     a_soi = v.get("decided_by") == ctx.sub
-    publieur = _nom_du_compte(v.get("decided_by"))
+    publieur = DR.nom_du_compte(v.get("decided_by"))
     texte = (f"Run the recipe “{titre}” ({r['slug']} v{spec['version']}, published by "
              f"{'you' if a_soi else publieur or 'an unknown account'}), as you")
     if params:
@@ -1025,13 +1034,6 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
          "sends": bool(corps.get("allow_sending")), "sending_tools": envois,
          "reaches_beyond_app": dehors},
         texte)
-
-
-def _nom_du_compte(sub: Optional[str]) -> Optional[str]:
-    """Le nom d'un compte et son adresse (un nom se choisit) ; `None` : inconnu."""
-    compte = (db.get_user(sub) or {}) if sub else {}
-    nom, email = compte.get("name"), compte.get("email")
-    return f"{nom} ({email})" if nom and email else nom or email
 
 
 def _recu_servi(result: Any) -> dict:
