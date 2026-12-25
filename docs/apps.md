@@ -1003,7 +1003,9 @@ s'engage à avoir montré le résumé.
 - `start_recipe` : une recette déclarée (§ Lancer une recette), à sa version épinglée,
   avec les seuls `params` que le manifeste liste ; le résumé les montre entiers, ainsi
   que le tableau écrit, les écritures que la recette-code déclare (`writes`) et qu'elle
-  consomme les crédits de l'org. Le jeton est lié à CES paramètres.
+  consomme les crédits de l'org. Le jeton est lié à CES paramètres, à la version épinglée
+  et au tableau montrés : une app réécrite entre-temps le rend caduc (403
+  `consent_invalid`).
 - **Journal** : la ligne de `app_consents` reste une fois brûlée — qui, quelle app,
   quelle action, quand, le `geste_id` des révisions écrites
   (`datastore_row_revisions.geste_id`), le travail lancé (`job_id`). C'est là, pas

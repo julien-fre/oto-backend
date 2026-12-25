@@ -212,6 +212,23 @@ def test_une_version_publiee_plus_tard_ne_tourne_pas(monde):
     assert _charge(_lancer(m, m["lecteur"]))["payload"]["recipe"]["version"] == 1
 
 
+def test_un_accord_vaut_pour_la_version_montree(monde):
+    """L'app est réécrite entre l'accord et l'appel : la recette épinglée n'est plus celle
+    du résumé, l'accord ne vaut plus et rien ne part."""
+    from oto_mcp import db
+    m = monde
+    _partager(m, "datastore_namespace", m["ns"], m["lecteur"], "editor")
+    accord = _consent(m, m["lecteur"])
+    assert accord["summary"]["target"]["version"] == 1
+    assert _publier(m, 2) == 2
+    rev = _app(m, m["auteur"], op="get")["app"]["rev"]
+    _app(m, m["auteur"], op="update", expected_rev=rev, manifest=m["manifest"])
+    assert _refus(_call, m, m["lecteur"], consent=accord["consent"], confirmed=True,
+                  **LANCER).code == "consent_invalid"
+    assert db.apps.recipe_jobs_in_flight(m["org"], m["app"], "brouillons", m["lecteur"]) == 0
+    assert _charge(_lancer(m, m["lecteur"]))["payload"]["recipe"]["version"] == 2
+
+
 def test_une_version_jamais_publiee_ne_se_declare_pas(monde):
     from oto_mcp.db import recipes as R
     m = monde
