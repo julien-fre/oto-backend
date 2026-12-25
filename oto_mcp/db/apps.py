@@ -904,8 +904,8 @@ _FICHIER_DE_LIGNE = ("id, ns_id, row_id, app_id, uploaded_by, s3_key, name, medi
 RESERVATION = "1 hour"
 
 
-def row_file_reserve(ns_id: int, row_id: str, app_id: int, by: str, s3_key: str, name: str,
-                     media_type: str, size: int, origin: str = "upload", *,
+def row_file_reserve(ns_id: int, row_id: str, org_id: int, app_id: int, by: str, s3_key: str,
+                     name: str, media_type: str, size: int, origin: str = "upload", *,
                      max_row_files: int, max_table_bytes: int) -> dict:
     """Réserve la place d'un fichier sur une ligne AVANT d'écrire son objet : sa clé est
     en base quoi qu'il arrive ensuite, et il n'est servi à personne tant que
@@ -926,11 +926,11 @@ def row_file_reserve(ns_id: int, row_id: str, app_id: int, by: str, s3_key: str,
         if int(tot["octets"]) + size > max_table_bytes:
             raise StorageFull("table")
         return conn.execute(
-            f"INSERT INTO app_row_files (ns_id, row_id, app_id, uploaded_by, s3_key, name, "
+            f"INSERT INTO app_row_files (ns_id, row_id, org_id, app_id, uploaded_by, s3_key, name, "
             f"media_type, size, origin, erase_after) "
-            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now() + interval '{RESERVATION}') "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now() + interval '{RESERVATION}') "
             f"RETURNING {_FICHIER_DE_LIGNE}",
-            (ns_id, row_id, app_id, by, s3_key, name, media_type, size, origin),
+            (ns_id, row_id, org_id, app_id, by, s3_key, name, media_type, size, origin),
         ).fetchone()
 
 

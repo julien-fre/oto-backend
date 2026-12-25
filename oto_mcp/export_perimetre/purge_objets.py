@@ -16,7 +16,11 @@ versionId est refusée avant toute suppression.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import chain
+
+from .. import retrait_seau
 
 
 @dataclass(frozen=True)
@@ -32,8 +36,10 @@ def _exiger_prefixes(prefixes: set[str]) -> None:
         raise ValueError(f"préfixes sans propriétaire ou sans `/` final : {mauvais}")
 
 
-def inventaire(s3, bucket: str, prefixes: set[str]) -> list[Version]:
-    """Toutes les versions des objets sous les préfixes de propriétaire."""
+def inventaire(s3, bucket: str, prefixes: set[str],
+               cles: Iterable[str] = ()) -> list[Version]:
+    """Toutes les versions des objets sous les préfixes de propriétaire, et celles des
+    `cles` exactes données en plus (`purge.cles_de_fichiers_de_ligne`)."""
     _exiger_prefixes(prefixes)
     out: dict[tuple[str, str | None], Version] = {}
     for prefixe in sorted(prefixes):
@@ -42,6 +48,10 @@ def inventaire(s3, bucket: str, prefixes: set[str]) -> list[Version]:
             for v in [*page.get("Versions", ()), *page.get("DeleteMarkers", ())]:
                 vid = v.get("VersionId")
                 out[(v["Key"], vid)] = Version(v["Key"], vid, int(v.get("Size") or 0))
+    for cle in sorted(c for c in set(cles) if not any(c.startswith(p) for p in prefixes)):
+        for v in chain(*retrait_seau.versions(s3, bucket, cle)):
+            vid = v.get("VersionId")
+            out[(cle, vid)] = Version(cle, vid, int(v.get("Size") or 0))
     return sorted(out.values(), key=lambda v: (v.cle, v.version or ""))
 
 

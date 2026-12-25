@@ -46,8 +46,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..ownership import TYPE_RESSOURCE_DATASTORE, TYPE_RESSOURCE_PROCEDURE
-from .regles import (Compte, Ou, ParEntite, ParGroupe, ParOrg, ParSub, ParSubSansOrg,
-                     ParTenant, Regle, Via)
+from .regles import (Compte, Ou, ParEntite, ParGroupe, ParOrg, ParOrgSansParent, ParSub,
+                     ParSubSansOrg, ParTenant, Regle, Via)
 
 POSSEDEE = "possedee"
 INDIRECTE = "indirecte"
@@ -157,7 +157,10 @@ CLASSEMENT: dict[str, Table] = {
     "apps": possedee(ParEntite()),
     "app_projects": indirecte(_APPS),
     "app_files": indirecte(_APPS, hors_base=("s3_key",), comptes=("sub",)),
-    "app_row_files": indirecte(_TABLEAUX, hors_base=("s3_key",), comptes=("uploaded_by",)),
+    # Le tableau supprimé laisse la ligne de fichier (et son objet) jusqu'à la purge : elle
+    # reste à l'org où le fichier a été joint.
+    "app_row_files": possedee(Ou((_TABLEAUX, ParOrgSansParent("ns_id"))),
+                              hors_base=("s3_key",), comptes=("uploaded_by",)),
     "app_revisions": indirecte(_APPS),
     # Les arbres d'une app en plusieurs fichiers et leurs contenus : un lien LOGIQUE à
     # l'app (`app_id` sans clé étrangère, `db/schema/apps.py::ARBRES`).

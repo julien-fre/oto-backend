@@ -1812,7 +1812,8 @@ def _joindre(app: dict, ns: str, row_id: str, sub: str, name: str, media_type: s
 
     def reserver(key: str) -> None:
         reserve.append(db.apps.row_file_reserve(
-            int(ns), row_id, int(app["id"]), sub, key, name, media_type, len(data), origin,
+            int(ns), row_id, int(org_de_l_app(app)), int(app["id"]), sub, key, name,
+            media_type, len(data), origin,
             max_row_files=MAX_ROW_FILES, max_table_bytes=MAX_ROW_FILES_BYTES_PER_TABLE))
 
     try:

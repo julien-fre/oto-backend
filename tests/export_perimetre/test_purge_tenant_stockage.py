@@ -23,7 +23,7 @@ from psycopg.rows import dict_row  # noqa: E402
 
 from oto_mcp.export_perimetre import purge, purge_archives, purge_objets  # noqa: E402
 from _seau_versionne import FauxS3Versionne  # noqa: E402
-from perimetre_banc import BASE_SOURCE, membre, semer  # noqa: E402
+from perimetre_banc import BASE_SOURCE, fichiers_de_ligne, membre, semer  # noqa: E402
 
 E, F = "E3c7d", "F6a1b"
 MOIS = "2001-01"
@@ -391,6 +391,11 @@ def test_extraire_remet_le_journal_et_les_lignes_tardives_sans_secret(base, tmp_
 def test_tout_en_un_passage_avec_constat_puis_rien(base, tmp_path, script, s3, capsys):
     _poser_archive(base, s3, E, F)
     slug, dossier = base[E]["slug"], str(tmp_path / "passage")
+    with psycopg.connect(base["dsn"], autocommit=True, row_factory=dict_row) as c:
+        joints, voisins = (fichiers_de_ligne(c, base[m], m) for m in (E, F))
+    for cle in joints | voisins:
+        s3.poser(cle, b"v1")
+        s3.poser(cle, b"v2")
     # Sans compte à blanc sur ce dossier, pas de passage.
     assert script.main(["tout", "--tenant", slug, "--dossier", dossier, "--appliquer"]) == 2
     ancienne = s3.versions[CLE][0][0]
@@ -420,6 +425,8 @@ def test_tout_en_un_passage_avec_constat_puis_rien(base, tmp_path, script, s3, c
     assert f"project-files/{E}/abc/f.txt" in s3.versions               # hors préfixe
     assert not any(k in s3.versions for k in base[E]["objets"] if not k.startswith("project"))
     assert all(k in s3.versions for k in base[F]["objets"])            # le voisin
+    # Joints à ses lignes par une app supprimée depuis : partis, clé par clé.
+    assert not joints & set(s3.versions) and voisins <= set(s3.versions)
     # Rejoué sur le même dossier : tout est fait, rien n'est rejoué, le constat tient.
     assert script.main(["tout", "--tenant", slug, "--dossier", dossier, "--appliquer"]) == 0
     # Le tenant parti, un nouveau compte à blanc ne devine pas son périmètre.

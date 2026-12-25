@@ -459,6 +459,15 @@ def objets(conn, lu: Lecture, base_publique: str) -> tuple[set[str], set[str]]:
     return prefixes, {c for c in cles if not any(c.startswith(p) for p in prefixes)}
 
 
+def cles_de_fichiers_de_ligne(conn, lu: Lecture) -> set[str]:
+    """Les clés des fichiers joints aux lignes de tableau du tenant. Elles se retirent une
+    à une : leur préfixe est celui de l'app par laquelle ils sont arrivés, et elle a pu
+    être supprimée depuis."""
+    return {r["v"] for r in conn.execute(
+        f"SELECT DISTINCT s3_key AS v FROM app_row_files WHERE {lu.pred('app_row_files')}",
+        lu.params)}
+
+
 def hors_base(conn, lu: Lecture) -> dict[str, list[str]]:
     """Ce que le tenant tient chez un tiers et que seule la base désigne : ses sièges de
     messagerie sur la clé PLATEFORME, et les bacs à sable de ses abonnements de modèle.
