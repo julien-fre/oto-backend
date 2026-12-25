@@ -1114,6 +1114,12 @@ _REGLAGES: tuple[Variable, ...] = (
     Variable("OTO_FORMULA_BACKFILL_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : recalcul des colonnes formule (oto-backend#1008 v2).",
              ("oto_mcp/boucles_de_fond.py:166",)),
+    Variable("OTO_EMAILS_PLANIFIES_ANCIENS", Classe.REGLAGE, "",
+             "Étend la durée de conservation des emails planifiés (travail de maintenance "
+             "`emails-planifies`) aux emails finis AVANT cette règle. Absente : ils sont "
+             "comptés chaque jour, jamais touchés. À lire d'abord : `oto-mcp maintenance "
+             "emails-planifies --dry-run`.",
+             ("oto_mcp/maintenance.py",)),
     Variable("OTO_TRANSCRIPTIONS_ANCIENNES", Classe.REGLAGE, "",
              "Étend la durée de conservation des travaux de transcription (travaux de "
              "maintenance `transcriptions` et `transcriptions-audio`) aux travaux finis "
