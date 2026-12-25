@@ -1048,9 +1048,10 @@ def transcriptions_audio(*, dry_run: bool = False) -> dict:
     appel, purge refusée par le stockage) : retiré, toutes versions. Un travail en file ou
     en cours garde le sien. Celui d'un travail d'avant la règle attend
     `OTO_TRANSCRIPTIONS_ANCIENNES` ; un objet qu'aucun travail ne désigne est compté,
-    jamais retiré : rien ne dit ici à qui il est."""
-    from . import media_store
-    from .db import conservation_transcriptions as c
+    jamais retiré : rien ne dit ici à qui il est. Un effacement refusé est compté, gardé dans
+    la file des objets à retirer, et n'arrête pas les suivants."""
+    from . import media_store, objets_a_retirer
+    from .db import conservation_transcriptions as c, objets_a_retirer as file_de_retrait
     if not c.un_travail_existe():
         return {"objets": 0}
     cles = media_store.cles_sous("transcription-jobs")
@@ -1061,9 +1062,9 @@ def transcriptions_audio(*, dry_run: bool = False) -> dict:
            **{nom: len(v) for nom, v in sort.items()}}
     if dry_run:
         return {**out, "a_retirer": len(a_retirer)}
-    for cle in a_retirer:
-        media_store.supprimer_toutes_versions(cle)
-    return {**out, "retires": len(a_retirer)}
+    file_de_retrait.noter(a_retirer, toutes_versions=True)
+    bilan = objets_a_retirer.reprendre(a_retirer)
+    return {**out, "retires": bilan.retires, **bilan.comptes()}
 
 
 #: Ce que l'agent intégré garde d'une conversation sans vie, et de sa dépense d'un jour.

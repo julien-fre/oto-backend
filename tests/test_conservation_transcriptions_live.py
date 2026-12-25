@@ -213,6 +213,17 @@ def test_l_audio_reste_apres_la_fin_est_retire_sauf_l_ancien_et_le_vivant(
     maintenance.transcriptions_audio()
     assert sorted(retires) == ["transcription-jobs/1/f/a", "transcription-jobs/1/o/a"]
 
+    # Un refus est compté et gardé dans la file ; il n'arrête pas le suivant.
+    def refuse_le_premier(cle):
+        if cle.endswith("f/a"):
+            raise media_store.MediaError(500, "delete_failed", "AccessDenied")
+        return 1
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", refuse_le_premier)
+    out = maintenance.transcriptions_audio()
+    assert (out["retires"], out["refuses"], out["non_essayes"]) == (1, 1, 0)
+    from oto_mcp import db
+    assert db.objets_a_retirer.compter()["deja_refuses"] == 1
+
 
 def test_sans_travail_le_stockage_n_est_pas_interroge(projet, monkeypatch):
     from oto_mcp import maintenance, media_store
