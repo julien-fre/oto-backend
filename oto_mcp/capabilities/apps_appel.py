@@ -107,6 +107,7 @@ import hashlib
 import json
 import re
 import logging
+import math
 import secrets
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -838,6 +839,9 @@ def _params_de_l_app(r: dict, params: Optional[dict]) -> dict:
                          f"“{k}”: a param from an app is a text, a number, true/false or null.")
         if isinstance(v, str) and len(v) > MAX_PARAM_TEXT:
             raise _refus(400, "invalid_params", f"“{k}” is at most {MAX_PARAM_TEXT} characters.")
+        # Ce que JSONB ne range pas : refusé ici, avant de brûler l'accord.
+        if (isinstance(v, str) and "\x00" in v) or (isinstance(v, float) and not math.isfinite(v)):
+            raise _refus(400, "invalid_params", f"“{k}” isn't a value that can be stored.")
     return params
 
 
