@@ -473,7 +473,8 @@ def _au_role(sub: str, app: dict, as_role: Optional[str]) -> dict:
     lignes = ({} if choix["editeur"] else apps_roles.lignes_du_lecteur(
         manifest, role, choix["portees"], lambda: _email_verifie(sub)))
     return {**app, "manifest": apps_roles.resserrer(manifest, role), "app_role": role,
-            "row_scope": lignes, "partages_retenus": choix["partages"]}
+            "row_scope": lignes, "partages_retenus": choix["partages"],
+            "recettes_nommees": apps_roles.recettes_nommees(manifest, role)}
 
 
 def _email_verifie(sub: str) -> Optional[str]:
@@ -866,6 +867,26 @@ def _recette_ecrit(app: dict, viewer: str, org: int, ns: str, nom: str) -> None:
         DR._tableau_ecrivable(ns, viewer, org)
 
 
+def _role_ouvre_l_ecriture(app: dict, alias: str, ns: str, nom: str) -> None:
+    """Une recette écrit un tableau entier, hors de `set` et d'un périmètre de lignes : le
+    rôle qui la nomme (`roles.<r>.recipes`) l'ouvre, sinon ce lecteur doit écrire ce
+    tableau par l'app, sans borne de lignes. Le manifeste resserré en retire déjà une
+    recette dont le `table` n'est pas écrit par le rôle ; reste ce qu'il ne sait pas : le
+    tableau parent (dans le corps de la recette) et le périmètre posé sur un partage. Qui
+    modifie l'app n'a ni rôle ni périmètre."""
+    from . import apps_roles
+
+    if alias in app["recettes_nommees"]:
+        return
+    bornes = app["row_scope"]
+    if ns in bornes or (app["app_role"] is not None
+                        and not apps_roles.ecrit_librement(app["manifest"], bornes, ns)):
+        raise _refus(403, "recipe_not_open_to_role",
+                     f"This recipe writes table “{nom}”, which you don't write freely in "
+                     "this app: its owner opens the recipe to your role by naming it in "
+                     "the role's `recipes`.")
+
+
 def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     """`start_recipe` : lancer une recette PUBLIÉE que l'app déclare, à la version que le
     manifeste ÉPINGLE, avec les seuls paramètres qu'il liste. Le run est un travail
@@ -904,6 +925,7 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     if r.get("table"):
         t = (app["manifest"].get("tables") or {}).get(r["table"]) or {}
         ns = str(t.get("table") or "")
+        _role_ouvre_l_ecriture(app, inp.recipe, ns, r["table"])
         _recette_ecrit(app, ctx.sub, org, ns, r["table"])
         datastore = int(ns)
     elif not code_recette.est_code(corps):
@@ -912,6 +934,7 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     parent = DR.tableau_parent(corps)
     if parent is not None:
         # Il ne vient pas du manifeste mais de la version épinglée : même jugement.
+        _role_ouvre_l_ecriture(app, inp.recipe, parent, parent)
         _recette_ecrit(app, ctx.sub, org, parent, parent)
     DR.exiger_un_worker(org)
     deja_en_vol = _refus(409, "run_already_queued",

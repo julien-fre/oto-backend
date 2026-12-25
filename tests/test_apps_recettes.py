@@ -384,7 +384,7 @@ def test_un_role_resserre_les_recettes():
 def test_un_role_sans_le_tableau_n_a_pas_la_recette():
     """Le lecteur de manifeste du front refuse l'app ENTIÈRE quand une recette nomme un
     tableau absent du manifeste servi : resserrer les tableaux emporte ces recettes."""
-    raw = {"tables": {"factures": {"table": "12"}, "clients": {"table": "13"}},
+    raw = {"tables": {"factures": {"table": "12", "add": ["mois"]}, "clients": {"table": "13"}},
            "recipes": {"ecrit": {"slug": "a", "table": "factures"}, "libre": "b"},
            "roles": {"partiel": {"tables": {"clients": True}}, "tout": {}},
            "default_role": "tout"}
@@ -400,6 +400,84 @@ def test_un_role_sans_le_tableau_n_a_pas_la_recette():
     _, problems = M.forme({**raw, "roles": {"x": {"tables": {"clients": True},
                                                   "recipes": ["ecrit"]}}, "default_role": "x"})
     assert any("roles.x.recipes" in p and "factures" in p for p in problems)
+
+
+LIT = {"factures": {"set": {}, "add": []}}
+
+
+@pytest.mark.parametrize("role, ouverte", [
+    ({}, True),                                         # écrit comme le manifeste
+    ({"tables": LIT}, False),                           # lit seulement
+    ({"tables": LIT, "recipes": ["ecrit"]}, True),      # lit, mais la nomme
+    ({"recipes": []}, False),
+    ({"rows": {"factures": {"mail": "$email"}}}, False),  # n'écrit que ses lignes
+    ({"rows": {"factures": {"mail": "$email"}}, "recipes": ["ecrit"]}, True),
+    # Le même tableau sous un autre alias, que le rôle écrit.
+    ({"tables": {**LIT, "saisie": True}}, True),
+    ({"tables": {**LIT, "saisie": True}, "rows": {"saisie": {"mail": "$email"}}}, False),
+])
+def test_une_recette_ne_s_ouvre_par_defaut_qu_a_qui_ecrit_son_tableau(role, ouverte):
+    clean, _ = M.forme({"tables": {"factures": {"table": "12", "add": ["mois"]},
+                                   "saisie": {"table": "12", "add": ["mois"]}},
+                        "recipes": {"ecrit": {"slug": "a", "table": "factures"}, "libre": "b"},
+                        "roles": {"r": role}, "default_role": "r"})
+    servies = apps_roles.resserrer(clean, "r").get("recipes") or {}
+    assert ("ecrit" in servies) is ouverte
+    assert ("libre" in servies) is (role.get("recipes") is None)
+    assert "ecrit" in apps_roles.resserrer(clean, None)["recipes"], "un éditeur garde tout"
+
+
+def test_une_recette_qu_aucun_role_n_ouvre_se_signale():
+    from oto_mcp.capabilities import apps_garde_fous as G
+    raw = {"tables": {"factures": {"table": "12"}},
+           "recipes": {"ecrit": {"slug": "a", "table": "factures"}},
+           "roles": {"r": {}}, "default_role": "r"}
+    assert any("“ecrit”" in w for w in G.a_surveiller(M.forme(raw)[0]))
+    raw["roles"]["r"] = {"recipes": ["ecrit"]}
+    assert G.a_surveiller(M.forme(raw)[0]) == []
+
+
+def test_sans_role_rien_ne_change():
+    clean, problems = M.forme({"tables": {"f": {"table": "12"}},
+                               "recipes": {"a": {"slug": "a", "table": "f"}}})
+    assert problems == [] and "a" in apps_roles.resserrer(clean, None)["recipes"]
+
+
+def _app_a_role(monkeypatch, role, portees=()):
+    """L'app vue par un lecteur qui tient `role` : son manifeste, et le périmètre de son
+    partage."""
+    m = {**MANIFEST, "tables": {"factures": {"table": "12", "add": ["mois"]},
+                                "clients": {"table": "13", "fields": None}},
+         "roles": {"r": role}, "role_order": ["r"], "default_role": "r"}
+    monkeypatch.setattr(db.apps, "get_for_call", lambda i: {**APP, "manifest": m})
+    monkeypatch.setattr(apps_roles, "choix_du_lecteur", lambda sub, app: {
+        "editeur": False, "role": "r", "portees": list(portees), "partages": []})
+
+
+def test_un_role_en_lecture_seule_ne_lance_pas(s, monkeypatch):
+    _app_a_role(monkeypatch, {"tables": LIT})
+    assert refus(consent, **LANCER).code == "undeclared_recipe"
+    _app_a_role(monkeypatch, {"tables": LIT, "recipes": ["brouillons"]})
+    assert consent(**LANCER)["consent"]
+    # L'ouvrir au rôle ne donne aucun droit sur le tableau.
+    s["ecrivent"].discard((LECTEUR, "12"))
+    assert refus(consent, **LANCER).code == "datastore_read_only"
+
+
+def test_ce_que_le_manifeste_ne_dit_pas_se_juge_a_l_appel(s, monkeypatch):
+    # Le périmètre posé sur le partage.
+    _app_a_role(monkeypatch, {}, [{"12": {"client": "acme"}}])
+    assert refus(consent, **LANCER).code == "recipe_not_open_to_role"
+    _app_a_role(monkeypatch, {"recipes": ["brouillons"]}, [{"12": {"client": "acme"}}])
+    assert consent(**LANCER)["consent"]
+    # Le tableau parent, que le rôle lit sans l'écrire.
+    s["ecrivent"] |= {(LECTEUR, "13"), (AUTEUR, "13")}
+    s["versions"][("brouillons-factures", 3)] = {
+        **CORPS_DECLARATIF, "for_each": {"datastore": 13, "status_column": "etat"}}
+    _app_a_role(monkeypatch, {})
+    assert refus(consent, **LANCER).code == "recipe_not_open_to_role"
+    _app_a_role(monkeypatch, {"recipes": ["brouillons"]})
+    assert consent(**LANCER)["consent"]
 
 
 def test_une_recette_retiree_du_role_ne_se_lance_pas(s, monkeypatch):

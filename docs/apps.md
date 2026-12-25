@@ -1224,12 +1224,23 @@ manifeste la déclare :
   la recette déclare, dont chaque requis sans défaut ; les autres gardent leur défaut.
   `table` : le nom d'un tableau DU MANIFESTE, celui où le run écrit — exigé d'une recette
   déclarative, écrivable par l'auteur. L'auteur est membre de l'org.
-- **Les rôles** la resserrent : `roles.<r>.recipes: [noms]` (absent = toutes, `[]` =
-  aucune) ; `recipes` compte dans ce qui OUVRE (`apps._CE_QUI_OUVRE`). Une recette dont
+- **Les rôles** la resserrent : `roles.<r>.recipes: [noms]` (absent = celles qui
+  n'écrivent rien que le rôle n'écrive, `[]` = aucune) ; `recipes` compte dans ce qui OUVRE (`apps._CE_QUI_OUVRE`). Une recette dont
   le `table` n'est pas ouvert au rôle ne lui est jamais servie ; la nommer dans
-  `roles.<r>.recipes` est refusé à l'écriture. ⚠️ Un rôle qui ouvre ce tableau en lecture
-  seule garde la recette tant que `roles.<r>.recipes` ne la retire pas : c'est le partage
-  du tableau, pas le rôle, qui juge l'écriture du run.
+  `roles.<r>.recipes` est refusé à l'écriture. **Par défaut, une recette ne s'ouvre qu'au
+  rôle qui écrit son `table`** (`set`, `add` ou `remove`, sous n'importe quel alias) sans
+  périmètre de lignes (`rows`) dessus : elle écrit le tableau entier, hors de ce que
+  l'app borne. Pour un rôle en lecture seule, la NOMMER dans `roles.<r>.recipes` l'ouvre
+  — un tableau que seule la recette remplit se lit alors dans l'app et ne s'y modifie
+  pas. Le partage du tableau reste jugé en plus : l'ouvrir au rôle ne donne aucun droit
+  dessus. Non ouverte, la recette n'est pas dans le manifeste servi (`op=get`,
+  `oto.manifest()`) : l'app cache son bouton en lisant `recipes`, et l'appel répond 400
+  `undeclared_recipe`. Ce que le manifeste ne dit pas se juge à l'appel, 403
+  `recipe_not_open_to_role` : le tableau parent d'un `for_each`, un périmètre posé sur un
+  partage (`op=set_scope`). L'écriture de l'app avertit d'une recette qu'aucun rôle
+  n'ouvre (`warnings`). ⚠️ La règle porte sur les tableaux : une recette-code qui n'écrit
+  que chez un tiers (`writes`, sans `table`) reste ouverte à chaque rôle qui ne la retire
+  pas par sa liste.
 - **Le run est le LECTEUR** — le modèle d'identité de `start_agent` : un travail hébergé
   de la famille `recette` (la charge EXACTE de `_declencheur_recette.charge`, que la
   garde REST du jeton délégué compare), sans `trigger_id`, marqué `app_id` /
