@@ -48,3 +48,28 @@ def test_le_travail_d_une_recette_d_app(live):
     assert lu["result"]["recipe_receipt"] == {"ok": True}
     assert db.apps.app_recipe_job(ORG + 1, j) is None, "une autre org"
     assert db.apps.app_recipe_job(ORG, _travail(db, marque=False)) is None, "pas d'une app"
+
+
+def test_deux_accords_simultanes_n_enfilent_qu_un_travail(live):
+    """Chaque accord est jugé avant le premier lancement : c'est l'enfilage qui tranche."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from oto_mcp import db
+    n = 6
+    depart = Barrier(n)
+    charge = {"recipe": {"slug": "s", "version": 1, "scope": "org", "params": {}},
+              "model_family": "recette", "app_id": 9, "app_recipe": "calcul"}
+
+    def lancer(i):
+        depart.wait()
+        return db.apps.enqueue_recipe_job(ORG, 9, "calcul", "lecteur", charge, 10_000 + i)
+
+    with ThreadPoolExecutor(n) as pool:
+        ids = list(pool.map(lancer, range(n)))
+    assert len([i for i in ids if i is not None]) == 1
+    assert db.apps.recipe_jobs_in_flight(ORG, 9, "calcul", "lecteur") == 1
+    # Un autre lecteur, une autre recette : leur propre file.
+    assert db.apps.enqueue_recipe_job(ORG, 9, "calcul", "autre", {**charge}, 1)
+    assert db.apps.enqueue_recipe_job(ORG, 9, "export", "lecteur",
+                                      {**charge, "app_recipe": "export"}, 1)

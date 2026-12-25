@@ -164,6 +164,22 @@ def test_lance_au_nom_du_lecteur_puis_sert_son_recu(monde):
     assert _refus(_call, m, m["auteur"], action="run_result", job_id=job).code == "unknown_run"
 
 
+def test_deux_accords_donnes_d_avance_ne_lancent_qu_un_run(monde, monkeypatch):
+    m = monde
+    _partager(m, "datastore_namespace", m["ns"], m["lecteur"], "editor")
+    a, b = (_consent(m, m["lecteur"])["consent"] for _ in range(2))
+    from oto_mcp import db
+    # Les deux appels jugés avant l'enfilage de l'un.
+    monkeypatch.setattr(db.apps, "recipe_jobs_in_flight", lambda *k: 0)
+    job = _call(m, m["lecteur"], consent=a, confirmed=True, **LANCER)["job_id"]
+    assert _refus(_call, m, m["lecteur"], consent=b, confirmed=True,
+                  **LANCER).code == "run_already_queued"
+    with db._connect() as conn:
+        lies = conn.execute("SELECT job_id FROM app_consents WHERE app_id = %s AND "
+                            "job_id IS NOT NULL", (m["app"],)).fetchall()
+    assert [r["job_id"] for r in lies] == [job]
+
+
 def test_le_tableau_tenu_par_l_app_seule_ne_suffit_pas(monde):
     """`grant_through_app` écrit par les gestes de l'app ; le run, lui, écrit hors de
     l'appel : refusé AVANT de brûler un jeton, jamais un travail voué à l'échec."""

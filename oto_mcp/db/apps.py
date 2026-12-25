@@ -705,17 +705,44 @@ def job_of_org(org_id: int, job_id: int) -> Optional[dict]:
         ).fetchone()
 
 
+_RECETTES_EN_VOL = (
+    "SELECT COUNT(*)::int AS n FROM runner_jobs WHERE org_id = %s "
+    "AND status IN ('pending', 'held', 'claimed') AND sub = %s "
+    "AND payload->>'app_id' = %s AND payload->>'app_recipe' = %s")
+
+
 def recipe_jobs_in_flight(org_id: int, app_id: int, alias: str, sub: str) -> int:
     """Les lancements d'une recette d'app par CE lecteur qui attendent ou tournent encore
-    (`pending`, `held`, `claimed`) — un second clic ne double pas le run."""
+    (`pending`, `held`, `claimed`) — un second clic ne double pas le run. Un AVIS, lu avant
+    l'accord : ce qui fait foi est `enqueue_recipe_job`."""
     with _connect() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*)::int AS n FROM runner_jobs WHERE org_id = %s "
-            "AND status IN ('pending', 'held', 'claimed') AND sub = %s "
-            "AND payload->>'app_id' = %s AND payload->>'app_recipe' = %s",
-            (org_id, sub, str(int(app_id)), alias),
-        ).fetchone()
+        row = conn.execute(_RECETTES_EN_VOL,
+                           (org_id, sub, str(int(app_id)), alias)).fetchone()
     return int(row["n"]) if row else 0
+
+
+def enqueue_recipe_job(org_id: int, app_id: int, alias: str, sub: str, payload: dict,
+                       consent_id: int) -> Optional[int]:
+    """Enfile le travail d'une recette d'app et le note sur son consentement, SI aucun
+    autre lancement de cette recette par ce lecteur n'attend ni ne tourne — compte et
+    insertion dans la même transaction, sous un verrou consultatif propre au (lecteur,
+    app, recette) : deux accords brûlés au même instant n'enfilent qu'un travail. Rend son
+    id, ou None sans rien enfiler."""
+    from .runner_jobs import enqueue_job
+
+    with _connect() as conn:
+        with conn.transaction():
+            # Le verrou dans une instruction À PART : le compte doit voir ce que la
+            # transaction qui le tenait vient de valider.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                         (f"app_recipe:{int(app_id)}:{alias}:{sub}",))
+            if conn.execute(_RECETTES_EN_VOL,
+                            (org_id, sub, str(int(app_id)), alias)).fetchone()["n"]:
+                return None
+            job_id = int(enqueue_job(org_id, "start", payload=payload, sub=sub, conn=conn)["id"])
+            conn.execute("UPDATE app_consents SET job_id = %s WHERE id = %s",
+                         (job_id, consent_id))
+    return job_id
 
 
 def app_recipe_job(org_id: int, job_id: int) -> Optional[dict]:

@@ -899,10 +899,11 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         raise _refus(409, "recipe_unavailable",
                      f"The recipe “{inp.recipe}” writes into a table the app doesn't name.")
     DR.exiger_un_worker(org)
+    deja_en_vol = _refus(409, "run_already_queued",
+                         "A run of this recipe you started is still waiting or running: "
+                         "follow it, then start another.")
     if db.apps.recipe_jobs_in_flight(org, int(app["id"]), inp.recipe, ctx.sub):
-        raise _refus(409, "run_already_queued",
-                     "A run of this recipe you started is still waiting or running: follow "
-                     "it, then start another.")
+        raise deja_en_vol
     spec = {"slug": r["slug"], "version": int(v["version"])}
 
     def faire(consent_id: int) -> dict:
@@ -918,9 +919,12 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             "app_id": int(app["id"]),
             "app_recipe": inp.recipe,
         }
-        res = db.enqueue_job(org, "start", payload=charge, sub=ctx.sub)
-        job_id = int(res["id"])
-        db.apps.consent_job(consent_id, job_id)
+        # Rejugé à l'enfilage, sous verrou : deux accords peuvent avoir été donnés avant
+        # le premier lancement.
+        job_id = db.apps.enqueue_recipe_job(org, int(app["id"]), inp.recipe, ctx.sub,
+                                            charge, consent_id)
+        if job_id is None:
+            raise deja_en_vol
         return {"job_id": job_id}
 
     titre = fiche.get("title") or r["slug"]
