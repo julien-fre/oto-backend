@@ -163,8 +163,7 @@ def test_le_resume_montre_les_parametres_et_les_credits(s):
     assert r["action"] == "start_recipe"
     assert r["target"] == {"recipe": "brouillons", "slug": "brouillons-factures", "version": 3,
                            "recipe_title": "Titre brouillons-factures", "table": "factures",
-                           "table_id": "12", "published_by": "Auteur (auteur@example.test)",
-                           "published_by_you": False}
+                           "table_id": "12", "published_by": "Auteur (auteur@example.test)"}
     assert r["content"] == {"params": {"mois": "2026-12"}, "tools": ["data_write"],
                             "writes": [], "sends": False, "sending_tools": [],
                             "reaches_beyond_app": True}
@@ -337,21 +336,38 @@ def test_une_recette_declarative_ou_qui_ecrit_dehors_demande_l_accord(s):
     assert consent(action="start_recipe", recipe="export")["confirm"] is True
 
 
-def test_sa_propre_version_se_lance_d_un_clic(s):
+@pytest.mark.parametrize("publieur, auteur_de_l_app", [
+    (LECTEUR, AUTEUR), (LECTEUR, LECTEUR), (AUTEUR, LECTEUR)])
+def test_l_accord_ne_depend_pas_de_qui_a_publie(s, monkeypatch, publieur, auteur_de_l_app):
+    """Le lecteur publieur de la version, auteur de l'app, ou les deux : même accord, au
+    consentement et à l'appel."""
     _code(s, "gmail")
-    s["publieur"] = LECTEUR
+    s["publieur"] = publieur
+    s["admins"].add(LECTEUR)
+    monkeypatch.setattr(db.apps, "get_for_call",
+                        lambda i: {**APP, "updated_by": auteur_de_l_app})
     accord = consent(**LANCER)
-    assert accord["confirm"] is False and accord["summary"]["target"]["published_by_you"]
-    assert "published by you" in accord["summary"]["text"]
-    assert call(consent=accord["consent"], **LANCER) == {"job_id": 88}
+    assert accord["confirm"] is True
+    assert refus(call, consent=accord["consent"], **LANCER).code == "confirmation_required"
+    assert not next(iter(s["consents"].values()))["used"] and s["enfiles"] == []
+    assert call(consent=accord["consent"], confirmed=True, **LANCER) == {"job_id": 88}
 
 
-def test_republiee_par_un_autre_apres_le_jeton_l_accord_est_exige(s):
-    _code(s, "gmail")
+@pytest.mark.parametrize("outils", [(), ("gmail",)])
+def test_l_app_reecrite_par_un_autre_apres_le_jeton(s, monkeypatch, outils):
+    _code(s, *outils)
     s["publieur"] = LECTEUR
+    s["admins"].add(LECTEUR)
     jeton = consent(**LANCER)["consent"]
-    s["publieur"] = AUTEUR
+    monkeypatch.setattr(db.apps, "get_for_call", lambda i: {**APP, "edited_by": AUTRE})
     assert refus(call, consent=jeton, **LANCER).code == "confirmation_required"
+    # Réécrite sur une autre version : l'accord ne vaut plus, confirmé ou non.
+    s["versions"][("brouillons-factures", 4)] = s["versions"][("brouillons-factures", 3)]
+    recettes = {"brouillons": {**MANIFEST["recipes"]["brouillons"], "version": 4}}
+    monkeypatch.setattr(db.apps, "get_for_call", lambda i: {
+        **APP, "edited_by": AUTRE, "manifest": {**MANIFEST, "recipes": recettes}})
+    assert refus(call, consent=jeton, confirmed=True, **LANCER).code == "consent_invalid"
+    assert s["enfiles"] == []
 
 
 def test_le_resume_nomme_les_outils_le_publieur_et_les_envois(s):
