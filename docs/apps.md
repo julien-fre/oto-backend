@@ -1131,7 +1131,9 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
 - **Il faut le droit de retirer** : la clé de stockage de l'instance doit pouvoir lister et
   supprimer les versions sous `app-files/`. Sans lui, joindre et lire marchent ; chaque
   `delete_file` échoue comme ci-dessus, et la purge compte ses refus (`refused`), une
-  ligne d'erreur au journal du serveur par passage.
+  ligne d'erreur au journal du serveur par passage. `OTO_APPS_ROW_FILES_DELETE=0` ferme
+  alors le geste d'avance : 403 `file_delete_unavailable` dès la demande de consentement,
+  `can_delete: false` dans `list_files`.
 - **Aucune rétention.** La purge des fichiers d'app (`app-files`, 30 jours) ne lit pas
   cette table. `oto-mcp maintenance app-row-files` (timer quotidien) marque `orphaned_at`
   sur un fichier dont la ligne — ou le tableau — n'existe plus, le démarque si la ligne

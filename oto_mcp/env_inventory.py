@@ -466,6 +466,11 @@ _REGLAGES: tuple[Variable, ...] = (
              "journal. La description d'`oto_apps` se lit au démarrage, le reste à chaque "
              "appel.",
              ("oto_mcp/capabilities/apps_recettes_ouvertes.py:57",)),
+    Variable("OTO_APPS_ROW_FILES_DELETE", Classe.REGLAGE, "1",
+             "À 0 : les fichiers joints aux lignes d'un tableau (docs/apps.md) se joignent "
+             "et se lisent, mais ne se retirent pas (403 `file_delete_unavailable`, "
+             "`can_delete: false`). Pour une instance dont la clé de stockage n'a pas le "
+             "droit de supprimer.", ("oto_mcp/capabilities/apps_appel.py:1781",)),
     Variable("OTO_APPS_ACT_AS_DEFAULT", Classe.REGLAGE, "",
              "Le défaut de CETTE instance pour les orgs qui n'ont rien choisi : leurs apps "
              "peuvent-elles prêter l'accès d'une personne nommée à qui elles sont "
