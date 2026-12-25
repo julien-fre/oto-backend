@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 
 import pytest
 
@@ -296,3 +297,211 @@ def test_un_connecteur_dont_rien_n_est_monte(banc):
 def test_la_cle_reservee_n_est_pas_un_argument():
     from oto_mcp.db import journal_calls
     assert f"'{journal_calls.ARGS_UNDECLARED_KEY}'" in journal_calls.ARG_KEYS_SQL
+
+
+# --- Un appel cité plus profond ------------------------------------------------------
+
+SECRETS = {"op": "send", "secret": VALEUR, "cadre": VALEUR}
+
+
+@pytest.fixture
+def porteurs(banc):
+    """Les outils de la plateforme qui portent des appels, sous leur nom."""
+    async def oto_recipe(op: str, tool: str = "", arguments: dict = None, recipe: dict = None,
+                         params: dict = None) -> dict:
+        raise RuntimeError(f"refus : {arguments} {recipe}")
+
+    async def oto_run_thread(op: str, run_id: str = "", content: dict = None,
+                             provider_raw: dict = None) -> dict:
+        return {}
+    for outil in (oto_recipe, oto_run_thread):
+        banc.serveur.tool(outil)
+    return banc
+
+
+def _appel(nom, valeurs, forme):
+    return {"name": nom, "arguments": forme(valeurs)}
+
+
+FORMES = {
+    "relais dans un relais": lambda n, v, f: (
+        "oto_call", {"name": "oto_call", "arguments": f(_appel(n, v, f))}),
+    "recette relayée": lambda n, v, f: (
+        "oto_call", {"name": "oto_recipe", "arguments": f(
+            {"op": "sample", "tool": n, "arguments": f(v)})}),
+    "corps d'une recette relayée": lambda n, v, f: (
+        "oto_call", {"name": "oto_recipe", "arguments": f(
+            {"op": "propose", "recipe": {"tool": n, "arguments": v}})}),
+    "essai de recette sur un relais": lambda n, v, f: (
+        "oto_recipe", {"op": "sample", "tool": "oto_call", "arguments": _appel(n, v, f)}),
+    "étapes d'une recette": lambda n, v, f: (
+        "oto_recipe", {"op": "propose", "recipe": {"steps": [
+            {"tool": "linear_webhook", "arguments": {"op": "list"}},
+            {"tool": n, "arguments": f(v)}, {"tool": n, **v}]}}),
+    "étape d'une recette d'outil connu": lambda n, v, f: (
+        "oto_recipe", {"op": "propose", "recipe": {
+            "tool": "linear_webhook", "arguments": {"op": "list"},
+            "for_each": {"tool": n, "params": f(v)}}}),
+    "tour d'un déroulé": lambda n, v, f: (
+        "oto_run_thread", {"op": "append", "content": {"tool_calls": [
+            {**_appel(n, v, f), "result": VALEUR}]}}),
+    "relais dans un déroulé": lambda n, v, f: (
+        "oto_run_thread", {"op": "append", "provider_raw": {"content": [
+            {"type": "tool_use", "name": "oto_call", "input": f(_appel(n, v, f))}]}}),
+    "fonction d'un déroulé": lambda n, v, f: (
+        "oto_run_thread", {"op": "append", "provider_raw": {"tool_calls": [
+            {"type": "function", "function": _appel(n, v, f)}]}}),
+}
+
+
+@pytest.mark.parametrize("texte", [False, True], ids=["objet", "texte"])
+@pytest.mark.parametrize("nom", ["gmail_compose", "linear_webhok"], ids=["retiré", "inconnu"])
+@pytest.mark.parametrize("forme", FORMES)
+def test_un_appel_cite(porteurs, forme, nom, texte):
+    outil, recus = FORMES[forme](nom, SECRETS, json.dumps if texte else (lambda v: v))
+    ligne = porteurs(outil, recus)
+    ecrit = json.dumps(porteurs.lignes, default=str)
+    assert ligne["tool"] == outil and VALEUR not in ecrit
+    if ligne["error"]:
+        assert ligne["error"].startswith("withheld: ")
+
+
+def test_un_appel_cite_garde_son_nom_et_ses_champs(porteurs):
+    args = _sans_client(porteurs(*FORMES["tour d'un déroulé"]("gmail_compose", SECRETS, dict)))
+    taille = f"[not kept: {len(VALEUR)} characters]"
+    assert args["content"] == str({"tool_calls": [{
+        "name": "gmail_compose", "arguments": {"op": "[not kept: 4 characters]", "secret": taille,
+                                               "_undeclared": 1}, "_undeclared": 1}]})
+
+
+@pytest.mark.parametrize("forme", ["étapes d'une recette", "tour d'un déroulé",
+                                   "fonction d'un déroulé"])
+def test_un_appel_cite_d_un_outil_connu_ne_change_pas(porteurs, forme):
+    outil, recus = FORMES[forme]("linear_webhook", {"op": "list", "note": "une note"}, dict)
+    args = _sans_client(porteurs(outil, recus))
+    assert args == {k: v if isinstance(v, str) else str(v) for k, v in recus.items()}
+
+
+def test_un_texte_d_appel_illisible(porteurs):
+    illisible = '{"name": "gmail_compose", "arguments": {"secret": "' + VALEUR
+    ligne = porteurs("oto_run_thread", {"op": "append", "content": {"tool_calls": illisible}})
+    assert VALEUR not in json.dumps(ligne, default=str)
+
+
+def test_ailleurs_qu_a_la_plateforme_une_donnee_en_a_la_forme(banc, monkeypatch):
+    """Une fiche `{name, params}` n'est pas un appel ; un nom retiré reste reconnu."""
+    async def fiche(op: str = "", record: dict = None) -> dict:
+        return {}
+    banc.serveur.tool(fiche, name="linear_fiche")
+    cibles = []
+
+    async def ecrire(ligne):
+        cibles.append(ligne)
+    monkeypatch.setattr(calllog, "ecrire_ligne", ecrire)
+    recus = {"op": "create", "record": {"name": "Muret", "params": {"teinte": "bleu"}}}
+    for ligne in (banc("linear_fiche", recus),
+                  banc("oto_call", {"name": "linear_fiche", "arguments": recus})):
+        assert "bleu" in json.dumps(ligne["args"])
+    assert "bleu" in json.dumps(cibles.pop()["args"])
+    cite = {"op": "create", "record": _appel("gmail_compose", SECRETS, dict)}
+    assert VALEUR not in json.dumps(banc("linear_fiche", cite), default=str)
+    banc("oto_call", {"name": "linear_fiche", "arguments": cite})
+    assert [x["tool"] for x in cibles] == ["linear_fiche"]
+    assert VALEUR not in json.dumps([banc.lignes, cibles], default=str)
+
+
+def _journalise(porteurs, outil, recus):
+    """Les arguments de la ligne, sans passer l'appel."""
+    async def reduits():
+        lu = await outils_connus.reduire(_contexte_de(porteurs, outil, recus))
+        return calllog.truncated_args(recus, tool=outil) if lu is None else lu.arguments
+    return json.dumps(asyncio.run(reduits()), default=str)
+
+
+def _contexte_de(porteurs, outil, recus):
+    from types import SimpleNamespace as N
+    return N(message=N(name=outil, arguments=recus), fastmcp_context=N(fastmcp=porteurs.serveur))
+
+
+@pytest.mark.parametrize("nom", ["gmail_compose", "linear_webhok"], ids=["retiré", "inconnu"])
+def test_un_texte_range_dans_un_texte(porteurs, nom):
+    tour = json.dumps({"text": json.dumps(_appel(nom, SECRETS, json.dumps))})
+    for recus in ({"content": {"blocks": [tour]}}, {"content": {"blocks": json.dumps([tour])}},
+                  {"content": {"blocks": json.dumps(json.dumps(_appel(nom, SECRETS, dict)))}}):
+        assert VALEUR not in _journalise(porteurs, "oto_run_thread", {"op": "append", **recus})
+
+
+ILLISIBLES = {
+    "cible absente": {"arguments": SECRETS},
+    "autre nom de champ": {"tool": "gmail_compose", "arguments": SECRETS},
+    "cible en objet": {"name": {"name": "gmail_compose"}, "arguments": SECRETS},
+    "cible en liste": {"name": ["gmail_compose"], "arguments": SECRETS},
+    "cible en nombre": {"name": 5, "arguments": SECRETS},
+    "arguments en liste": {"name": "linear_webhook", "arguments": [VALEUR]},
+    "arguments en texte": {"name": "linear_webhook", "arguments": VALEUR},
+    "liste": [VALEUR], "texte": VALEUR,
+}
+
+
+@pytest.mark.parametrize("texte", [False, True], ids=["objet", "texte"])
+@pytest.mark.parametrize("cas", ILLISIBLES)
+def test_un_relais_cite_dont_la_cible_ne_se_lit_pas(porteurs, cas, texte):
+    corps = json.dumps(ILLISIBLES[cas]) if texte else ILLISIBLES[cas]
+    for outil, recus in (
+            ("oto_call", {"name": "oto_call", "arguments": corps}),
+            ("oto_recipe", {"op": "sample", "tool": "oto_call", "arguments": corps}),
+            ("oto_recipe", {"op": "propose", "recipe": {"steps": [
+                {"tool": "oto_call", "arguments": corps}]}}),
+            ("oto_run_thread", {"op": "append", "content": {"tool_calls": [
+                {"name": "oto_call", "input": corps}]}})):
+        assert VALEUR not in _journalise(porteurs, outil, recus), outil
+
+
+@pytest.mark.parametrize("appel", [
+    {"name": 5, "arguments": SECRETS}, {"tool": ["gmail_compose"], "arguments": SECRETS},
+    {"tool": "oto_call", **SECRETS}, {"tool": "oto_recipe", "arguments": {"arguments": SECRETS}},
+    {"tool": "oto_recipe", "arguments": {"tool": 5, "arguments": SECRETS}}])
+def test_une_etape_dont_la_cible_ne_se_lit_pas(porteurs, appel):
+    assert VALEUR not in _journalise(porteurs, "oto_recipe",
+                                     {"op": "propose", "recipe": {"steps": [appel]}})
+
+
+def test_un_relais_cite_qui_se_lit_ne_change_pas(porteurs):
+    recus = {"op": "append", "content": {"tool_calls": [
+        {"name": "oto_call", "arguments": _appel("linear_webhook", {"op": "list"}, dict)},
+        {"name": "oto_recipe", "arguments": {"op": "run", "slug": "essai"}}, {"name": "oto_call"}]}}
+    assert calllog.truncated_args(recus, tool="oto_run_thread") == json.loads(
+        _journalise(porteurs, "oto_run_thread", recus))
+
+
+def _au_hasard(tirage, niveaux):
+    """Un appel à réduire sous `niveaux` enveloppes, chacune en objet ou en texte JSON."""
+    def forme(v):
+        for _ in range(tirage.choice((0, 0, 1, 2))):
+            v = json.dumps(v)
+        return v
+    nom = tirage.choice(("gmail_compose", "linear_webhok", "oto_call"))
+    if nom == "oto_call":
+        appel = {"name": nom, "arguments": forme(tirage.choice(list(ILLISIBLES.values())))}
+    else:
+        appel = {tirage.choice(("name", "tool")): nom,
+                 tirage.choice(("arguments", "input", "params")): forme(SECRETS)}
+    for _ in range(niveaux - 1):
+        appel = tirage.choice((
+            lambda a: {"name": "oto_call", "arguments": forme(a)},
+            lambda a: {"tool": "oto_recipe", "arguments": forme({"op": "propose", "recipe": a})},
+            lambda a: {"tool": "linear_webhook", "arguments": forme({"op": "x"}), "steps": [forme(a)]},
+            lambda a: {"text": forme({"tool_calls": [a]})},
+            lambda a: [forme(a), {"type": "tool_use", "name": "linear_webhook", "input": {}}]))(appel)
+    return tirage.choice((
+        ("oto_call", {"name": "oto_run_thread", "arguments": forme({"content": appel})}),
+        ("oto_recipe", {"op": "propose", "recipe": {"steps": forme([appel])}}),
+        ("oto_run_thread", {"op": "append", "content": {"tool_calls": forme([appel])}})))
+
+
+@pytest.mark.parametrize("niveaux", [2, 3])
+def test_au_hasard(porteurs, niveaux):
+    tirage = random.Random(20261225 + niveaux)
+    for _ in range(400):
+        outil, recus = _au_hasard(tirage, niveaux)
+        assert VALEUR not in _journalise(porteurs, outil, recus), json.dumps(recus)
