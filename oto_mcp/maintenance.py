@@ -1071,19 +1071,31 @@ def app_row_files(*, dry_run: bool = False) -> dict:
     """Purge les fichiers joints à une ligne de tableau (`docs/apps.md`, « Des fichiers
     sur une ligne ») dont la ligne — ou le tableau — n'existe plus depuis
     `APP_ROW_FILES_GRACE_JOURS` jours : un passage marque les orphelins (`orphaned_at`)
-    et démarque ceux dont la ligne est revenue ; l'objet du stockage part d'abord, puis la
-    ligne. Un fichier dont la ligne existe ne part JAMAIS ici."""
+    et démarque ceux dont la ligne est revenue. Un fichier joint dont la ligne existe ne
+    part JAMAIS ici. S'y ajoutent les dépôts réservés que rien n'a confirmés
+    (`db.apps.RESERVATION`).
+
+    L'objet du stockage part d'abord, toutes ses versions, puis la ligne ; un objet que le
+    stockage refuse de retirer garde la sienne, qui porte sa clé : il est compté
+    (`refused`), n'arrête pas les autres, et le passage suivant le reprend."""
     from . import media_store
     from .db import apps as store
     jours = APP_ROW_FILES_GRACE_JOURS
     if dry_run:
-        return {"grace_days": jours, "purgeables": store.count_orphan_row_files(jours)}
+        return {"grace_days": jours, "purgeables": store.count_purgeable_row_files(jours)}
     marques, demarques = store.mark_orphan_row_files()
-    rows = store.orphan_row_files(jours, APP_FILES_PAR_PASSAGE)
-    for r in rows:
-        media_store.delete_by_key(r["s3_key"])
+    retires, refuses, dernier = [], 0, None
+    for r in store.purgeable_row_files(jours, APP_FILES_PAR_PASSAGE):
+        try:
+            media_store.supprimer_toutes_versions(r["s3_key"])
+            retires.append(r["id"])
+        except media_store.MediaError as e:
+            refuses, dernier = refuses + 1, e
+    if refuses:
+        logger.error("fichiers de ligne : %s objet(s) que le stockage refuse de retirer, "
+                     "gardés pour le passage suivant (dernier refus : %s)", refuses, dernier)
     return {"grace_days": jours, "marked": marques, "unmarked": demarques,
-            "purged": store.delete_row_files(r["id"] for r in rows)}
+            "purged": store.delete_row_files(retires), "refused": refuses}
 
 
 def app_reads(*, dry_run: bool = False) -> dict:

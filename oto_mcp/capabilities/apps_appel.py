@@ -1587,9 +1587,17 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
 
         def faire(_consent_id: int) -> dict:
             from .. import media_store
-            cle = db.apps.row_file_delete(int(f["id"]))
-            if cle is not None:
-                media_store.delete_by_key(cle)
+            # L'objet d'abord (toutes ses versions), la ligne ensuite : un refus du
+            # stockage laisse le fichier à sa ligne, et se dit.
+            try:
+                media_store.supprimer_toutes_versions(f["s3_key"])
+            except media_store.MediaError as e:
+                logger.error("fichier de ligne %s : retrait refusé par le stockage (%s)",
+                             f["id"], e)
+                raise _refus(503, "file_not_deleted",
+                             f"The file “{f['name']}” was not deleted: the file storage "
+                             "refused. It is still attached to the row.") from None
+            db.apps.delete_row_files([int(f["id"])])
             return {"files": [_fichier_de_ligne(f, inp.table, ctx.sub)]}
         return faire, _resume(
             app, inp.action,
@@ -1778,25 +1786,50 @@ def _place_sur_la_ligne(ns: str, row_id: str, size: int) -> None:
         raise _plein_de_ligne("table")
 
 
+def _abandonner(reserve: dict) -> None:
+    """Rend la place d'un dépôt qui n'a pas abouti. L'objet a pu être écrit malgré
+    l'erreur : la ligne ne part qu'une fois le stockage sans lui, sinon la purge
+    reprend."""
+    from .. import media_store
+    try:
+        media_store.supprimer_toutes_versions(reserve["s3_key"])
+    except media_store.MediaError as e:
+        logger.error("fichier de ligne %s : dépôt abandonné, objet non retiré (%s)",
+                     reserve["id"], e)
+        return
+    db.apps.delete_row_files([int(reserve["id"])])
+
+
 def _joindre(app: dict, ns: str, row_id: str, sub: str, name: str, media_type: str,
              data: bytes, origin: str) -> dict:
-    """Stocke un fichier JUGÉ et le joint à la ligne : l'objet sous `app-files/<app>/`
-    (l'app par laquelle il arrive), puis la ligne, sous les plafonds du tableau."""
+    """Stocke un fichier JUGÉ et le joint à la ligne : sa place réservée sous les plafonds
+    du tableau, puis l'objet sous `app-files/<app>/` (l'app par laquelle il arrive), puis
+    la confirmation. Un plafond atteint n'écrit donc aucun octet, et un dépôt coupé en
+    route laisse sa clé en base : la purge retire l'objet, s'il existe, puis la ligne."""
     from .. import media_store
 
+    reserve: list[dict] = []
+
+    def reserver(key: str) -> None:
+        reserve.append(db.apps.row_file_reserve(
+            int(ns), row_id, int(app["id"]), sub, key, name, media_type, len(data), origin,
+            max_row_files=MAX_ROW_FILES, max_table_bytes=MAX_ROW_FILES_BYTES_PER_TABLE))
+
     try:
-        key = media_store.upload_object("app-files", str(app["id"]), data, media_type, name,
-                                        max_bytes=MAX_FILE_BYTES, propre_au_depot=True)
-    except media_store.MediaError as e:
-        raise _refus(e.status, e.code, str(e)) from None
-    try:
-        return db.apps.row_file_add(int(ns), row_id, int(app["id"]), sub, key, name,
-                                    media_type, len(data), origin,
-                                    max_row_files=MAX_ROW_FILES,
-                                    max_table_bytes=MAX_ROW_FILES_BYTES_PER_TABLE)
+        media_store.upload_object("app-files", str(app["id"]), data, media_type, name,
+                                  max_bytes=MAX_FILE_BYTES, propre_au_depot=True,
+                                  avant=reserver)
     except db.apps.StorageFull as e:
-        media_store.delete_by_key(key)
         raise _plein_de_ligne(e.scope) from None
+    except media_store.MediaError as e:
+        for r in reserve:
+            _abandonner(r)
+        raise _refus(e.status, e.code, str(e)) from None
+    row = db.apps.row_file_ready(int(reserve[0]["id"]))
+    if row is None:
+        _abandonner(reserve[0])
+        raise _refus(503, "upload_failed", "The file could not be kept: send it again.")
+    return row
 
 
 def _fichiers_du_run(ctx: ResolvedCtx, app: dict, ids: Optional[list[int]]) -> list[dict]:
@@ -2597,6 +2630,9 @@ CAPABILITIES += [
                           "affiche le résumé, puis renvoie le geste après l'accord du "
                           "lecteur (le jeton n'est pas brûlé)"),
             apps_recettes_ouvertes.REFUS,
+            DeclaredError(503, "file_not_deleted",
+                          "delete_file : le stockage a refusé le retrait — le fichier est "
+                          "toujours joint à la ligne"),
             DeclaredError(429, "rate_limited",
                           "batch : les lectures du lot dépassent ce qui reste du débit par "
                           "jeton de la route (240/min), chaque lecture comptant un appel"),

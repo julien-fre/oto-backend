@@ -901,7 +901,8 @@ def cles_de_l_url(url: str | None) -> list[str]:
 
 def upload_object(prefix: str, owner_id: str, data: bytes, content_type: str,
                   filename: str | None = None, *, max_bytes: int | None = None,
-                  propre_au_depot: bool = False, servi: TypeServi | None = None) -> str:
+                  propre_au_depot: bool = False, servi: TypeServi | None = None,
+                  avant: Callable[[str], None] | None = None) -> str:
     """Stocke un blob DURABLE (hors `tmp/`, pas d'ACL public) et renvoie sa **clé**
     S3 (à persister). L'URL d'accès se génère à la lecture via `presign_get`. Clé
     par hash de contenu → ré-upload identique idempotent. `max_bytes` (optionnel)
@@ -917,7 +918,9 @@ def upload_object(prefix: str, owner_id: str, data: bytes, content_type: str,
     (#562), décidé sur le contenu — neutre et en téléchargement s'il est actif ou
     non reconnu. C'est ce que serviront son URL présignée et son URL publique.
     `servi` : le type servi déjà jugé par l'appelant (un fichier de projet,
-    `upload_fichier_projet`), écrit tel quel."""
+    `upload_fichier_projet`), écrit tel quel.
+    `avant(clé)` : appelé juste avant l'écriture, pour qui note la clé d'abord (un dépôt
+    coupé ne laisse alors aucun objet que rien ne désigne) ; s'il lève, rien n'est écrit."""
     if prefix not in PREFIXES_DURABLES:
         raise MediaError(500, "unknown_prefix", f"Préfixe de blob durable inconnu : {prefix!r}.")
     if not data:
@@ -932,6 +935,8 @@ def upload_object(prefix: str, owner_id: str, data: bytes, content_type: str,
     # Le nom ENCODÉ va dans l'en-tête (RFC 5987, c'est sa place), jamais dans la clé.
     entetes = _entetes_durables(data, content_type, quote(filename or "file", safe=""),
                                 servi)
+    if avant is not None:
+        avant(key)
     try:
         _get_client().put_object(Bucket=_bucket(), Key=key, Body=data, **entetes)
         return key

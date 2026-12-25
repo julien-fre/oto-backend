@@ -10,6 +10,7 @@ media_type TEXT NOT NULL,
 size BIGINT NOT NULL,
 origin TEXT NOT NULL DEFAULT 'upload',
 orphaned_at TIMESTAMPTZ,
+erase_after TIMESTAMPTZ,
 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS app_row_files_row_idx ON app_row_files (ns_id, row_id, id DESC);

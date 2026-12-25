@@ -844,12 +844,16 @@ def dossiers(monde, monkeypatch):
     m = monde
     objets = {}
 
-    def upload_object(prefix, owner, data, ct, name, *, max_bytes=None, propre_au_depot=False):
+    def upload_object(prefix, owner, data, ct, name, *, max_bytes=None, propre_au_depot=False,
+                      avant=None):
         cle = f"{prefix}/{owner}/{uuid.uuid4().hex}/{name}"
+        if avant is not None:
+            avant(cle)
         objets[cle] = data
         return cle
     monkeypatch.setattr(media_store, "upload_object", upload_object)
-    monkeypatch.setattr(media_store, "delete_by_key", lambda cle: objets.pop(cle, None))
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions",
+                        lambda cle: int(objets.pop(cle, None) is not None))
     monkeypatch.setattr(media_store, "presign_get",
                         lambda cle, expiry, download_as: f"https://objets.test/{cle}")
     manifeste = db.apps.get_for_call(m["app"])["manifest"]

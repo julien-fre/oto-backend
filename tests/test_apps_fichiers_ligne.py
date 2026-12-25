@@ -11,6 +11,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from _seau_versionne import FauxS3Versionne
 
 from oto_mcp import client_trace, db, geste, maintenance, media_store, ownership
 from oto_mcp.capabilities import apps_appel as C
@@ -20,6 +21,7 @@ from oto_mcp.capabilities.datastore import rows as R
 
 LECTEUR, AUTRE, AUTEUR = "lecteur", "collegue", "auteur"
 ORG = 42
+_VRAI_RETRAIT = media_store.supprimer_toutes_versions
 CTX = ResolvedCtx(sub=LECTEUR, org_id=ORG, channel="rest")
 AUTRE_CTX = ResolvedCtx(sub=AUTRE, org_id=ORG, channel="rest")
 PDF = b"%PDF-1.7\n" + b"x" * 200
@@ -100,18 +102,28 @@ def s(monkeypatch):
     monkeypatch.setattr(db.apps, "consent_issue", issue)
     monkeypatch.setattr(db.apps, "consent_burn", burn)
 
-    def upload_object(prefix, owner, data, ct, name, *, max_bytes=None, propre_au_depot=False):
+    def upload_object(prefix, owner, data, ct, name, *, max_bytes=None, propre_au_depot=False,
+                      avant=None):
         key = f"{prefix}/{owner}/{len(rec['objects'])}/{name}"
+        if avant is not None:
+            avant(key)
+        if rec.get("depot_refuse"):
+            raise media_store.MediaError(500, "upload_failed", "panne")
         rec["objects"][key] = data
         return key
+
+    def retirer(key):
+        if rec.get("retrait_refuse"):
+            raise media_store.MediaError(500, "delete_failed", "AccessDenied")
+        rec["deleted"].append(key)
+        return int(rec["objects"].pop(key, None) is not None)
     monkeypatch.setattr(media_store, "upload_object", upload_object)
-    monkeypatch.setattr(media_store, "delete_by_key",
-                        lambda key: rec["deleted"].append(key) or rec["objects"].pop(key, None))
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", retirer)
     monkeypatch.setattr(media_store, "presign_get",
                         lambda key, expiry, download_as: f"https://signe/{key}?dl={download_as}")
 
-    def row_file_add(ns, row_id, app_id, by, key, name, mt, size, origin="upload", *,
-                     max_row_files, max_table_bytes):
+    def row_file_reserve(ns, row_id, app_id, by, key, name, mt, size, origin="upload", *,
+                         max_row_files, max_table_bytes):
         du_tableau = [f for f in rec["files"].values() if f["ns_id"] == ns]
         if len([f for f in du_tableau if f["row_id"] == row_id]) + 1 > max_row_files:
             raise db.apps.StorageFull("row")
@@ -120,9 +132,11 @@ def s(monkeypatch):
         i = max(rec["files"], default=0) + 1
         rec["files"][i] = {"id": i, "ns_id": ns, "row_id": row_id, "app_id": app_id,
                            "uploaded_by": by, "s3_key": key, "name": name, "media_type": mt,
-                           "size": size, "origin": origin, "created_at": "t"}
+                           "size": size, "origin": origin, "created_at": "t", "pret": False}
         return rec["files"][i]
-    monkeypatch.setattr(db.apps, "row_file_add", row_file_add)
+    monkeypatch.setattr(db.apps, "row_file_reserve", row_file_reserve)
+    monkeypatch.setattr(db.apps, "row_file_ready",
+                        lambda i: rec["files"][i].update(pret=True) or rec["files"][i])
     # Le dépôt dans l'app (sans ligne) : ses plafonds par lecteur, vides ici.
     monkeypatch.setattr(db.apps, "bytes_of", lambda a, sub: 0)
     monkeypatch.setattr(db.apps, "bytes_of_viewer", lambda sub: 0)
@@ -132,11 +146,12 @@ def s(monkeypatch):
         f["size"] for f in rec["files"].values() if f["ns_id"] == ns))
     monkeypatch.setattr(db.apps, "row_files_of", lambda ns, row_id, limit: [
         f for f in reversed(list(rec["files"].values()))
-        if f["ns_id"] == ns and f["row_id"] == row_id][:limit])
+        if f["ns_id"] == ns and f["row_id"] == row_id and f["pret"]][:limit])
     monkeypatch.setattr(db.apps, "row_file_of", lambda ns, row_id, i: (
-        f if (f := rec["files"].get(i)) and f["ns_id"] == ns and f["row_id"] == row_id else None))
-    monkeypatch.setattr(db.apps, "row_file_delete", lambda i: (
-        rec["files"].pop(i)["s3_key"] if i in rec["files"] else None))
+        f if (f := rec["files"].get(i)) and f["ns_id"] == ns and f["row_id"] == row_id
+        and f["pret"] else None))
+    monkeypatch.setattr(db.apps, "delete_row_files", lambda ids: len(
+        [rec["files"].pop(i) for i in list(ids) if i in rec["files"]]))
     return rec
 
 
@@ -286,14 +301,33 @@ def test_plafonds_par_ligne_et_par_tableau(s, monkeypatch):
     assert (e.status, e.code) == (413, "table_storage_full")
 
 
-def test_le_plafond_tenu_a_l_insertion_retire_l_objet(s, monkeypatch):
+def test_le_plafond_tenu_a_l_insertion_n_ecrit_aucun_objet(s, monkeypatch):
     jeton = consentir(action="upload_file", table="dossiers", row_id="d1", file=ANNONCE)
     monkeypatch.setattr(C, "MAX_ROW_FILES", 0)
     monkeypatch.setattr(C, "_place_sur_la_ligne", lambda ns, row_id, size: None)
     e = refus(C.deposer, CTX, 5, jeton, "mandat.pdf", "application/pdf", PDF,
               table="dossiers", row_id="d1")
     assert e.code == "row_files_full"
-    assert s["objects"] == {} and len(s["deleted"]) == 1
+    assert s["objects"] == {} and s["files"] == {}
+
+
+def test_un_depot_que_le_stockage_refuse_rend_sa_place(s):
+    jeton = consentir(action="upload_file", table="dossiers", row_id="d1", file=ANNONCE)
+    s["depot_refuse"] = True
+    e = refus(C.deposer, CTX, 5, jeton, "mandat.pdf", "application/pdf", PDF,
+              table="dossiers", row_id="d1")
+    assert e.code == "upload_failed"
+    assert s["files"] == {} and lister()["files"] == []
+
+
+def test_un_depot_abandonne_garde_sa_cle_si_l_objet_ne_part_pas(s):
+    """Écriture en erreur ET retrait refusé : la clé reste en base, sans être servie."""
+    jeton = consentir(action="upload_file", table="dossiers", row_id="d1", file=ANNONCE)
+    s["depot_refuse"] = s["retrait_refuse"] = True
+    assert refus(C.deposer, CTX, 5, jeton, "mandat.pdf", "application/pdf", PDF,
+                 table="dossiers", row_id="d1").code == "upload_failed"
+    (f,) = s["files"].values()
+    assert f["s3_key"].startswith("app-files/5/") and lister()["files"] == []
 
 
 # ── Retirer ─────────────────────────────────────────────────────────────────────
@@ -316,6 +350,44 @@ def test_retirer_un_fichier_est_un_geste(s):
     out = supprimer(fid, ctx=AUTRE_CTX)
     assert out["files"][0]["id"] == fid
     assert s["files"] == {} and s["objects"] == {}
+
+
+def test_un_retrait_refuse_par_le_stockage_ne_s_annonce_pas(s):
+    """Le stockage refuse : l'appel échoue et le dit, le fichier reste joint, sa clé en
+    base ; le même geste aboutit une fois le refus levé."""
+    fid = joindre()["file"]["id"]
+    s["retrait_refuse"] = True
+    e = refus(supprimer, fid)
+    assert (e.status, e.code) == (503, "file_not_deleted")
+    assert "was not deleted" in str(e.message) and "still attached" in str(e.message)
+    assert [f["id"] for f in lister()["files"]] == [fid] and s["files"][fid]["s3_key"] in s["objects"]
+    s["retrait_refuse"] = False
+    assert supprimer(fid)["files"][0]["id"] == fid
+    assert s["files"] == {} and s["objects"] == {}
+
+
+def test_un_retrait_ne_laisse_aucune_version(s, monkeypatch):
+    """Contre un seau versionné : refus par version, rien n'est annoncé ; accordé, il ne
+    reste ni version ni marqueur."""
+    faux = FauxS3Versionne("Enabled")
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", _VRAI_RETRAIT)
+    monkeypatch.setattr(media_store, "_get_client", lambda: faux)
+    monkeypatch.setattr(media_store, "_bucket", lambda: "seau")
+    fid = joindre()["file"]["id"]
+    cle = s["files"][fid]["s3_key"]
+    faux.poser(cle, b"v1")
+    faux.poser(cle, b"v2")
+    faux.refus["DeleteObjectVersion"] = 1
+    assert refus(supprimer, fid).code == "file_not_deleted"
+    assert fid in s["files"] and faux.versions[cle]
+    supprimer(fid)
+    assert s["files"] == {} and cle not in faux.versions
+
+
+def test_un_objet_deja_absent_laisse_partir_la_ligne(s):
+    fid = joindre()["file"]["id"]
+    s["objects"].clear()
+    assert supprimer(fid)["files"][0]["id"] == fid and s["files"] == {}
 
 
 def test_le_jeton_d_un_retrait_vaut_pour_ce_fichier_seulement(s):
@@ -352,16 +424,23 @@ def test_la_purge_ne_retire_que_les_orphelins_apres_la_grace(monkeypatch):
 
     def orphelins(days, limit):
         vus["days"] = days
-        return [{"id": 7, "s3_key": "app-files/5/k"}]
+        return [{"id": 6, "s3_key": "app-files/5/refuse"}, {"id": 7, "s3_key": "app-files/5/k"}]
     monkeypatch.setattr(db.apps, "mark_orphan_row_files", lambda: (2, 1))
-    monkeypatch.setattr(db.apps, "orphan_row_files", orphelins)
-    retires = []
-    monkeypatch.setattr(media_store, "delete_by_key", retires.append)
-    monkeypatch.setattr(db.apps, "delete_row_files", lambda ids: len(list(ids)))
+    monkeypatch.setattr(db.apps, "purgeable_row_files", orphelins)
+    retires, oublies = [], []
+
+    def retirer(cle):
+        if cle.endswith("refuse"):
+            raise media_store.MediaError(500, "delete_failed", "AccessDenied")
+        retires.append(cle)
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", retirer)
+    monkeypatch.setattr(db.apps, "delete_row_files",
+                        lambda ids: oublies.extend(ids) or len(oublies))
     out = maintenance.app_row_files()
     assert vus["days"] == maintenance.APP_ROW_FILES_GRACE_JOURS == 30
-    assert out == {"grace_days": 30, "marked": 2, "unmarked": 1, "purged": 1}
-    assert retires == ["app-files/5/k"]
+    assert out == {"grace_days": 30, "marked": 2, "unmarked": 1, "purged": 1, "refused": 1}
+    # Un refus n'arrête pas les autres, et garde sa ligne : elle porte la clé.
+    assert retires == ["app-files/5/k"] and oublies == [7]
     assert "app-row-files" in maintenance._ALL
     # La purge des fichiers d'app (30 jours) ne lit que `app_files`.
     assert "app_row_files" not in db.apps._PURGEABLE

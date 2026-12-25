@@ -1114,8 +1114,18 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
 - **Mêmes types et même taille** que les fichiers d'app (20 Mo, jugés sur les octets).
   **Plafonds à l'org, pas au lecteur** : 200 fichiers par ligne (413 `row_files_full`),
   10 Go par tableau (413 `table_storage_full`), tenus à l'insertion sous un verrou
-  consultatif du tableau (`db.apps.row_file_add`) ; un refus là retire l'objet posé. Les
+  consultatif du tableau (`db.apps.row_file_reserve`), AVANT d'écrire l'objet : un refus
+  là n'écrit aucun octet. Les
   fichiers d'une ligne supprimée comptent dans les 10 Go jusqu'à leur purge.
+- **Retirer, c'est retirer du stockage.** `delete_file` retire l'objet, toutes ses
+  versions, puis la ligne ; un stockage qui refuse rend 503 `file_not_deleted` et le
+  fichier reste joint, lisible, sa clé en base. Un dépôt réserve sa ligne avant d'écrire
+  l'objet et la confirme après (`erase_after`) : coupé en route, il n'est servi à personne
+  et la purge le retire après une heure. La clé d'un objet encore là n'est jamais perdue.
+- **Il faut le droit de retirer** : la clé de stockage de l'instance doit pouvoir lister et
+  supprimer les versions sous `app-files/`. Sans lui, joindre et lire marchent ; chaque
+  `delete_file` échoue comme ci-dessus, et la purge compte ses refus (`refused`), une
+  ligne d'erreur au journal du serveur par passage.
 - **Aucune rétention.** La purge des fichiers d'app (`app-files`, 30 jours) ne lit pas
   cette table. `oto-mcp maintenance app-row-files` (timer quotidien) marque `orphaned_at`
   sur un fichier dont la ligne — ou le tableau — n'existe plus, le démarque si la ligne
