@@ -925,7 +925,8 @@ qu'une app demande :
    depuis le chrome de l'hôte (son origine déclarée, sa session). Un refus (403, 400,
    413…) se montre au lecteur et se rend à l'app ; aucun jeton n'existe.
 3. **Juger le clic** : si la réponse porte `confirm: true` (la version servie a été écrite
-   par une autre personne que son auteur, § Modifier une app sans ses tableaux), le clic
+   par une autre personne que son auteur, § Modifier une app sans ses tableaux ; ou une
+   recette qui touche autre chose que le tableau de l'app, § Lancer une recette), le clic
    ne vaut jamais accord : passer à 4. Sinon, le geste vaut accord si le navigateur montre une activation
    (`navigator.userActivation.isActive`), si le chrome de l'hôte n'a pas été touché
    depuis 5 secondes, et sous 20 gestes en 5 secondes. Sans activation (minuteur,
@@ -936,7 +937,7 @@ qu'une app demande :
 5. **Exécuter** l'appel (ou le dépôt) avec `consent`. Le jeton ne quitte pas l'hôte.
    Après une confirmation dans son chrome (4), l'hôte ajoute `confirmed: true` (champ
    `confirmed=true` du multipart pour un dépôt) — jamais recopié du message de l'app.
-   Le serveur l'exige quand la version servie a été écrite par un autre que son auteur,
+   Le serveur l'exige dans les cas du `confirm: true` (3),
    jugé au moment de l'appel (une app réécrite entre le jeton et son usage compte) :
    sans lui, 403 `confirmation_required`, AVANT de brûler le jeton — l'hôte peut alors
    afficher le résumé et renvoyer le même jeton après l'accord.
@@ -1002,9 +1003,11 @@ s'engage à avoir montré le résumé.
   `handoff`.
 - `start_recipe` : une recette déclarée (§ Lancer une recette), à sa version épinglée,
   avec les seuls `params` que le manifeste liste ; le résumé les montre entiers, ainsi
-  que le tableau écrit, les écritures que la recette-code déclare (`writes`) et qu'elle
-  consomme les crédits de l'org. Le jeton est lié à CES paramètres, à la version épinglée
-  et au tableau montrés : une app réécrite entre-temps le rend caduc (403
+  que le tableau écrit, qui a publié la version (`target.published_by`), les outils que
+  le run pourra appeler avec les comptes du lecteur (`content.tools`), les écritures que
+  la recette-code déclare (`writes`), ses envois (`sending_tools`) et qu'elle
+  consomme les crédits de l'org. Le jeton est lié à CES paramètres, à la version épinglée,
+  au tableau et aux outils montrés : une app réécrite entre-temps le rend caduc (403
   `consent_invalid`).
 - **Journal** : la ligne de `app_consents` reste une fois brûlée — qui, quelle app,
   quelle action, quand, le `geste_id` des révisions écrites
@@ -1260,6 +1263,13 @@ manifeste la déclare :
   n'écrit chez un tiers que ce qu'elle DÉCLARE (`writes`, `recipes/ecritures.py`), que le
   résumé montre. Une app ne déclare donc une recette que si tous ses lecteurs peuvent
   la jouer avec leurs propres droits.
+- **L'accord explicite** : `confirm: true` dès que la recette touche autre chose que le
+  tableau de l'app (`content.reaches_beyond_app`) — un outil de connecteur, lecture
+  comprise ; `data_rows`, dont le tableau ne se connaît qu'à l'exécution ; une écriture
+  déclarée ; toute recette déclarative. Le run n'appelle que les outils montrés
+  (`outils_du_travail`). Sans `confirmed: true`, 403 `confirmation_required`, le jeton
+  reste bon. Exception : la version que le lecteur a publiée lui-même
+  (`target.published_by_you`).
 - **Crédits** : ceux de l'org, comme tout run de recette (les appels d'outils qu'elle
   fait).
 
