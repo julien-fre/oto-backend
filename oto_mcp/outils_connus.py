@@ -11,11 +11,18 @@ d'un serveur monté sous celui-ci. Un ancien nom et un nom au préfixe d'un tena
 outil. S'il ne se lit pas (`Catalogue.illisible`), l'appel suit son cours : sa ligne ne garde
 que le nom de l'outil et le nombre de ses champs, et de l'erreur que sa nature.
 
+**Un appel cité** plus profond dans les arguments (relais dans un relais, corps et étapes d'une
+recette, tour d'un déroulé) suit la même règle s'il vise un outil inconnu : ses valeurs, et
+celles posées à côté du nom, se réduisent, et l'erreur se réduit à sa nature. Les outils de la
+plateforme (`oto_*`) portent des appels : tout objet qui en a la forme y est jugé. Ailleurs un
+tel objet est une donnée : seul un nom RETIRÉ (`outils_retires`) y est reconnu.
+
 **Inconnu** = tout le reste, même au nom d'un connecteur du registre dont aucun outil n'est
 monté (son module n'a pas pu se charger, ou l'instance ne le sert pas).
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import weakref
@@ -24,7 +31,8 @@ from typing import Any, NamedTuple, Optional
 
 from starlette.concurrency import run_in_threadpool
 
-from .appels_relayes import RELAIS, lire_json, taille_seule
+from .appels_relayes import (_CHARGES, _NOMS, _PROFONDEUR, RELAIS, lire_json, outil_vise,
+                             taille_seule)
 from .db.journal_calls import ARGS_UNDECLARED_KEY
 
 logger = logging.getLogger(__name__)
@@ -164,13 +172,14 @@ async def reduire(context: Any) -> Optional[Reduit]:
     if connus.inconnu(outil):
         return Reduit(connus.nom(outil), connus.arguments(recus) or None,
                       None if connus.illisible else ERREUR)
+    from .calllog import truncated_args
     vises = {c: v for c, v in vises.items() if connus.inconnu(v)}
     if not vises:
-        return None
-    from .calllog import truncated_args
+        lus = await sans_les_cites(connus, context, outil, recus)
+        return None if lus is recus else Reduit(outil, truncated_args(lus, tool=outil), None)
     relayes = {"arguments", *vises}
     reste = {k: v for k, v in recus.items() if k in connus.champs and k not in relayes}
-    out = truncated_args(reste, tool=outil) or {}
+    out = truncated_args(await sans_les_cites(connus, context, outil, reste), tool=outil) or {}
     if len(reste) + len(relayes & set(recus)) < len(recus):
         out[ARGS_UNDECLARED_KEY] = len(recus) - len(reste) - len(relayes & set(recus))
     if relais.cible in vises and vises[relais.cible] is not None:
@@ -183,6 +192,125 @@ async def reduire(context: Any) -> Optional[Reduit]:
         out["recipe"] = str({"tool": connus.nom(corps["tool"]),
                              "arguments": connus.arguments(corps.get("arguments"))})
     return Reduit(outil, out)
+
+
+async def sans_les_cites(connus: Catalogue, context: Any, outil: str, recus: dict) -> dict:
+    """`recus`, chaque appel cité vers un outil inconnu réduit ; `recus` lui-même s'il n'en
+    cite aucun."""
+    cites: set = set()
+    lus = _Cites(connus, cites).arguments(outil, recus)
+    if cites:
+        # Un nom absent du catalogue gardé peut être monté depuis, ou au préfixe du tenant.
+        connus = await catalogue(context, *cites) or connus
+        lus = _Cites(connus, set()).arguments(outil, recus)
+    return recus if lus == recus else lus
+
+
+async def arguments_de_la_cible(serveur: Any, outil: str, recus: dict) -> dict:
+    """Les arguments de la cible d'un relais, pour sa propre ligne."""
+    connus = _CATALOGUES.get(serveur)
+    if connus is None:
+        return recus
+    from types import SimpleNamespace
+    return await sans_les_cites(
+        connus, SimpleNamespace(fastmcp_context=SimpleNamespace(fastmcp=serveur)), outil, recus)
+
+
+_NOMME = re.compile(rf"""["'](?:{'|'.join(_NOMS)})\\*["']|\\u""")
+
+
+def _se_lit(relais: str, recus: Any) -> bool:
+    """Les arguments d'un relais sont un objet qui nomme sa cible par un texte. Une recette
+    peut n'en nommer aucune si elle ne porte pas d'arguments."""
+    lu = lire_json(recus) if isinstance(recus, str) else recus
+    if not isinstance(lu, dict):
+        return False
+    cible = lu.get(RELAIS[relais].cible)
+    if cible is None or cible == "":
+        return relais != "oto_call" and lu.get("arguments") is None
+    return isinstance(cible, str)
+
+
+class _Cites:
+    """Le parcours des arguments d'un appel. `vus` recueille les noms inconnus rencontrés."""
+
+    def __init__(self, connus: Catalogue, vus: set):
+        self.connus, self.vus = connus, vus
+
+    def arguments(self, outil: Optional[str], recus: Any, reste: int = _PROFONDEUR,
+                  cite: bool = False) -> Any:
+        """Les arguments de `outil`, connu : ceux d'un relais suivent la règle de sa cible."""
+        porteur = isinstance(outil, str) and outil.startswith("oto_")
+        lu = lire_json(recus) if isinstance(recus, str) else recus
+        if not isinstance(lu, dict) or reste <= 0:
+            return self.valeur(recus, porteur, reste)
+        cible = outil_vise(outil, lu) if outil in RELAIS else None
+        if cible and self._inconnu(cible, True):
+            nomme, portes = RELAIS[outil].cible, {"arguments"} & set(lu)
+            return {nomme: self.connus.nom(cible),
+                    **{k: self.connus.arguments(lu[k]) for k in portes},
+                    **self.connus.arguments(
+                        {k: v for k, v in lu.items() if k != nomme and k not in portes})}
+        out = {}
+        for k, v in lu.items():
+            if cite and outil in RELAIS and k in RELAIS[outil].portes and v is not None and not isinstance(
+                    lire_json(v) if isinstance(v, str) else v, dict):
+                out[k] = taille_seule(v)
+            elif k == "arguments" and cible:
+                out[k] = self.charge(cible, v, reste - 1)
+            else:
+                out[k] = self.valeur(v, porteur, reste - 1)
+        return recus if out == lu else out
+
+    def charge(self, outil: str, recus: Any, reste: int) -> Any:
+        if self._inconnu(outil, True) or (outil in RELAIS and not _se_lit(outil, recus)):
+            return self.connus.arguments(recus)
+        return self.arguments(outil, recus, reste, cite=True)
+
+    def _inconnu(self, nom: str, porteur: bool) -> bool:
+        from .outils_retires import RETIRES
+        if (porteur or nom in RETIRES) and self.connus.inconnu(nom):
+            self.vus.add(nom)
+            return True
+        return False
+
+    def valeur(self, valeur: Any, porteur: bool, reste: int) -> Any:
+        if isinstance(valeur, str):
+            return self._texte(valeur, porteur, reste)
+        if not isinstance(valeur, (dict, list)):
+            return valeur
+        if reste <= 0:
+            return taille_seule(valeur)
+        if isinstance(valeur, list):
+            return [self.valeur(v, porteur, reste - 1) for v in valeur]
+        noms = {c: valeur[c] for c in _NOMS if isinstance(valeur.get(c), str)}
+        charges = {c: valeur[c] for c in _CHARGES if valeur.get(c) is not None}
+        # `name` seul nomme bien autre chose qu'un outil ; `tool` non.
+        appel = noms if charges else {c: n for c, n in noms.items() if c.startswith("tool")}
+        cote = {k: v for k, v in valeur.items() if k not in noms and k not in charges}
+        illisible = porteur and (
+            any(n in RELAIS and not _se_lit(n, c)
+                for n in appel.values() for c in (charges.values() or [cote]))
+            or (charges and any(c in valeur and c not in noms and valeur[c] is not None
+                                for c in _NOMS)))
+        if any([self._inconnu(n, porteur) for n in appel.values()]) or illisible:
+            return {**{c: self.connus.nom(n) if n in self.vus else n for c, n in noms.items()},
+                    **{c: self.connus.arguments(v) for c, v in charges.items()},
+                    **self.connus.arguments(cote)}
+        vise = next(iter(appel.values()), None)
+        return {k: (self.charge(vise, v, reste - 1) if k in charges and porteur
+                    else self.valeur(v, porteur, reste - 1)) for k, v in valeur.items()}
+
+    def _texte(self, texte: str, porteur: bool, reste: int) -> str:
+        if not texte.lstrip().startswith(("{", "[", '"')) or not _NOMME.search(texte):
+            return texte
+        lu = lire_json(texte)
+        if lu is None:                     # illisible ou trop long
+            from .outils_retires import RETIRES
+            return (taille_seule(texte) if porteur or any(r in texte for r in RETIRES)
+                    else texte)
+        out = self.valeur(lu, porteur, reste - 1)
+        return texte if out == lu else json.dumps(out, ensure_ascii=False)
 
 
 def _cibles(relais: Any, recus: dict) -> dict:

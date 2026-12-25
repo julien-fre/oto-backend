@@ -23,9 +23,10 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .. import (access, call_axes, calllog, deprecations, error_taxonomy,
-                fin_d_appel, geste, guide_run, limite_refus_top, outils_du_travail,
-                outils_retires, output_projection, quota_dns, redaction, refused_identifier,
-                run_org, session_humaine, session_org, tool_alias, verrou_org)
+                fin_d_appel, geste, guide_run, limite_refus_top, outils_connus,
+                outils_du_travail, outils_retires, output_projection, quota_dns, redaction,
+                refused_identifier, run_org, session_humaine, session_org, tool_alias,
+                verrou_org)
 from ..access import credits as budget
 from ..auth.hooks import current_user_sub_from_token
 from ..connectors import access_level_gate, activation_gate
@@ -129,17 +130,20 @@ async def _trace_target_call(sub: Optional[str], name: str, args: dict, ok: bool
     with a value exceeding the announced bound. The TARGET name is the one that declares its
     secrets: that is the one we pass, never `oto_call`."""
     try:
-        session_id = None
+        session_id = serveur = None
         try:
             from fastmcp.server.dependencies import get_context
             c = get_context()
             session_id = c.session_id
+            serveur = getattr(c, "fastmcp", None)
             # Same source as the middleware sink: the `_run_id=` token first (read
             # by the caller BEFORE the axes reset), the session stack next.
             run_id = run_id or await guide_run.active_run_id(c)
         # noqa: SILENT — declared debt: the indirect call trace disappears (#424, verdict C)
         except Exception:
             pass
+        if serveur is not None:
+            args = await outils_connus.arguments_de_la_cible(serveur, name, args)
         row = {
             "server": "oto", "kind": "mcp", "sub": sub, "tool": name,
             "args": calllog.truncated_args(args, tool=name),
