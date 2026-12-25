@@ -1103,7 +1103,11 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
 - **Ils appartiennent à la ligne** (`app_row_files` : tableau, ligne, app de provenance,
   déposant, clé, nom, type, taille ; octets sous `app-files/<app_id>/…`). Toute app qui
   déclare le tableau avec `files: true` montre les mêmes fichiers ; supprimer l'app de
-  provenance ne les retire pas (`app_id ON DELETE SET NULL`).
+  provenance ne les retire pas (`app_id ON DELETE SET NULL`). Le tableau ou l'app changent
+  d'org et n'y sont plus ensemble : `app_id` se vide aussi, sans retour ; la clé garde son
+  dossier d'origine. Aucun droit, aucun plafond, aucune purge ne lit `app_id`.
+  L'org de rangement (`context_org_id`) d'un tableau ou d'une app passés à une autre org
+  s'oublie de même : l'org qui reçoit s'exporte, sans rien qui désigne l'ancienne.
 - **Lire = voir la ligne** : `list_files` et `file_url` avec `table` + `row_id`. Jugé
   comme une lecture de l'app (`_table` : auteur, lecteur, accès par l'app, prêt) puis la
   ligne cherchée par la MÊME requête qu'une lecture (périmètre de lignes du lecteur +

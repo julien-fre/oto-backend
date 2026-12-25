@@ -454,19 +454,24 @@ def rename_datastore_by_id(ns_id: int, new: str) -> bool:
     return True
 
 
-# L'org où vit un tableau : la règle d'`ownership.org_ou_vit`, en SQL pour se lire dans la
-# transaction qui change ou supprime le tableau. NULL : une personne sans aucune org.
-_ORG_DU_TABLEAU = """
-    SELECT CASE d.owner_type
-      WHEN 'org' THEN d.owner_id::bigint
-      WHEN 'group' THEN (SELECT g.org_id FROM org_groups g WHERE g.id::text = d.owner_id)
-      WHEN 'user' THEN COALESCE(d.context_org_id,
+def org_ou_vit_sql(t: str) -> str:
+    """L'org où vit la ligne `t` (un tableau, une app) : la règle d'`ownership.org_ou_vit`,
+    en SQL pour se lire dans la transaction qui change ou supprime son propriétaire. NULL :
+    une personne sans aucune org."""
+    return f"""CASE {t}.owner_type
+      WHEN 'org' THEN {t}.owner_id::bigint
+      WHEN 'group' THEN (SELECT g.org_id FROM org_groups g WHERE g.id::text = {t}.owner_id)
+      WHEN 'user' THEN COALESCE({t}.context_org_id,
         (SELECT m.org_id FROM org_members m JOIN orgs o ON o.id = m.org_id
-          WHERE m.sub = d.owner_id AND m.is_active AND o.archived_at IS NULL
+          WHERE m.sub = {t}.owner_id AND m.is_active AND o.archived_at IS NULL
          UNION ALL
          SELECT s.org_id FROM org_service_accounts s JOIN orgs o ON o.id = s.org_id
-          WHERE s.sub = d.owner_id AND o.archived_at IS NULL LIMIT 1))
-    END AS org_id FROM user_datastores d WHERE d.id = %(ns)s"""
+          WHERE s.sub = {t}.owner_id AND o.archived_at IS NULL LIMIT 1))
+    END"""
+
+
+_ORG_DU_TABLEAU = (f"SELECT {org_ou_vit_sql('d')} AS org_id "
+                   "FROM user_datastores d WHERE d.id = %(ns)s")
 
 
 def org_du_tableau(conn, ns_id: int) -> Optional[int]:
@@ -474,12 +479,25 @@ def org_du_tableau(conn, ns_id: int) -> Optional[int]:
     return r["org_id"] if r else None
 
 
+def oublier_le_rangement_d_ailleurs(conn, table: str, rid: int) -> None:
+    """Un tableau ou une app (`table`) passés à une org ou à une équipe : l'org où leur
+    ancien propriétaire les rangeait (`context_org_id`) n'est gardée que si c'est celle-là.
+    À appeler dans la transaction qui change le propriétaire."""
+    conn.execute(f"UPDATE {table} t SET context_org_id = NULL WHERE t.id = %s "
+                 f"AND t.owner_type <> 'user' AND t.context_org_id <> {org_ou_vit_sql('t')}",
+                 (int(rid),))
+
+
 def _les_fichiers_suivent(conn, ns_id: int) -> None:
     """Pose sur les fichiers joints aux lignes du tableau l'org où il vit : c'est elle qui
-    les exporte et les efface une fois le tableau supprimé. À appeler dans la transaction qui
-    change son propriétaire, et avant de le supprimer."""
-    conn.execute(f"UPDATE app_row_files SET org_id = ({_ORG_DU_TABLEAU}) WHERE ns_id = %(ns)s",
-                 {"ns": int(ns_id)})
+    les exporte et les efface une fois le tableau supprimé. L'app par laquelle un fichier est
+    arrivé n'est gardée que si elle vit dans cette org : ailleurs, elle ne serait qu'une
+    référence hors de ce que l'org possède. À appeler dans la transaction qui change son
+    propriétaire, et avant de le supprimer."""
+    conn.execute(
+        "UPDATE app_row_files f SET org_id = o.org_id, app_id = (SELECT a.id FROM apps a "
+        f"WHERE a.id = f.app_id AND {org_ou_vit_sql('a')} IS NOT DISTINCT FROM o.org_id) "
+        f"FROM ({_ORG_DU_TABLEAU}) o WHERE f.ns_id = %(ns)s", {"ns": int(ns_id)})
 
 
 def delete_datastore_by_id(ns_id: int) -> bool:
@@ -540,6 +558,7 @@ def reparent_datastore(ns_id: int, new_owner_type: str, new_owner_id: str) -> No
                 "UPDATE user_datastores SET owner_type = %s, owner_id = %s WHERE id = %s",
                 (new_owner_type, new_owner_id, ns_id),
             )
+            oublier_le_rangement_d_ailleurs(conn, "user_datastores", ns_id)
             _les_fichiers_suivent(conn, ns_id)
 
 

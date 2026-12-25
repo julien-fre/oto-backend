@@ -242,6 +242,38 @@ def test_un_tableau_cede_puis_supprime_ne_laisse_rien_a_l_ancienne_org(base):
             c.execute("DELETE FROM app_row_files WHERE s3_key = %s", (cle,))
 
 
+def test_l_org_d_arrivee_d_un_tableau_cede_s_efface_fichiers_compris(base):
+    """A cède son tableau à B, l'app par laquelle un fichier est arrivé reste chez A :
+    l'effacement de B prend la ligne et l'objet, et laisse l'app ; celui de A, l'inverse."""
+    from oto_mcp import db
+    a, b = base[A]["org"], base[B]["org"]
+    ns = db.create_datastore("org", str(a), "cede-vivant")
+    app = db.apps.create(("org", str(a)), a, title="Z", manifest={}, html="", thumbnail=None,
+                         by=base[A]["alice"])["id"]
+    cle = f"app-files/{app}/{uuid.uuid4().hex}/f.pdf"
+    try:
+        with _conn(base) as c:
+            c.execute("INSERT INTO app_row_files (ns_id, row_id, org_id, app_id, s3_key, name, "
+                      "media_type, size) VALUES (%s, 'l', %s, %s, %s, 'f.pdf', "
+                      "'application/pdf', 3)", (ns, a, app, cle))
+        db.reparent_datastore(ns, "org", str(b))
+        for efface, reste in ((a, {"fichier": 1, "app": 0}), (b, {"fichier": 0, "app": 1})):
+            with _conn(base, autocommit=False) as c:
+                inst = figer(c, efface)
+                assert (cle in purge.cles_d_objet(c, inst, None)) is (efface == b)
+                purge.purger(c, inst)
+                assert c.execute(
+                    "SELECT (SELECT count(*) FROM app_row_files WHERE s3_key = %s) AS fichier, "
+                    "(SELECT count(*) FROM apps WHERE id = %s) AS app",
+                    (cle, app)).fetchone() == reste
+                c.rollback()
+    finally:
+        db.delete_datastore_by_id(ns)
+        with _conn(base) as c:
+            c.execute("DELETE FROM app_row_files WHERE s3_key = %s", (cle,))
+            c.execute("DELETE FROM apps WHERE id = %s", (app,))
+
+
 def test_la_repetition_ne_laisse_aucune_trace(base):
     with _conn(base) as c:
         avant = _marquees(base["proprietaire"], A)

@@ -567,3 +567,91 @@ def test_l_org_du_fichier_se_fige_a_la_suppression_du_tableau(projet):
     assert _org_du_fichier(cle) == a
     db.delete_datastore_by_id(ns)
     assert _org_du_fichier(cle) == b
+
+
+def _app_du_fichier(cle: str):
+    from oto_mcp.db._conn import _connect
+    with _connect() as conn:
+        return conn.execute("SELECT app_id FROM app_row_files WHERE s3_key = %s",
+                            (cle,)).fetchone()["app_id"]
+
+
+def test_la_provenance_ne_survit_pas_a_un_changement_d_org(projet):
+    """Gardée tant que le tableau et l'app vivent dans la même org, vidée sinon — que ce
+    soit le tableau ou l'app qui parte —, et sans retour."""
+    from oto_mcp import group_store, org_store
+    from oto_mcp.db._conn import _connect
+    a, b = (int(org_store.create_org(n + uuid.uuid4().hex[:6], created_by=MOI)) for n in "ab")
+    equipe = group_store.create_group(a, "équipe", created_by=MOI)
+
+    ns, cle = _tableau_joint(a)
+    app = _app_du_fichier(cle)
+    _, cle_voisine = _tableau_joint(a)
+    assert app is not None
+    db.reparent_datastore(ns, "group", str(equipe))         # même org : rien ne bouge
+    db.apps.reparent(app, "group", str(equipe))
+    db.apps.reparent(app, "user", MOI, context_org_id=a)
+    assert _app_du_fichier(cle) == app
+    db.reparent_datastore(ns, "org", str(b))
+    assert (_org_du_fichier(cle), _app_du_fichier(cle)) == (b, None)
+    db.reparent_datastore(ns, "org", str(a))                # aller et retour
+    assert (_org_du_fichier(cle), _app_du_fichier(cle)) == (a, None)
+
+    app = _app_du_fichier(cle_voisine)
+    assert app is not None                                  # l'autre tableau n'a pas bougé
+    db.apps.reparent(app, "org", str(b))                    # c'est l'app qui part
+    assert (_org_du_fichier(cle_voisine), _app_du_fichier(cle_voisine)) == (a, None)
+
+    # Un tableau qui rejoint l'org où vit déjà l'app par laquelle un fichier est arrivé.
+    ns, cle = _tableau_joint(a)
+    app = _app_du_fichier(cle)
+    with _connect() as conn:
+        conn.execute("UPDATE apps SET owner_id = %s WHERE id = %s", (str(b), app))
+    db.reparent_datastore(ns, "org", str(b))
+    assert _app_du_fichier(cle) == app
+
+
+@pytest.mark.parametrize("part", ["tableau", "app"])
+def test_la_provenance_se_vide_avec_le_changement_ou_rien_ne_change(projet, part):
+    """Une seule transaction : les fichiers refusés par la base, le propriétaire reste."""
+    from oto_mcp import org_store
+    from oto_mcp.db._conn import _connect
+    a, b = (int(org_store.create_org(n + uuid.uuid4().hex[:6], created_by=MOI)) for n in "ab")
+    ns, cle = _tableau_joint(a)
+    app = _app_du_fichier(cle)
+    with _connect() as conn:
+        conn.execute("ALTER TABLE app_row_files ADD CONSTRAINT bloque CHECK "
+                     "(app_id IS NOT NULL) NOT VALID")
+    try:
+        with pytest.raises(Exception, match="bloque"):
+            if part == "tableau":
+                db.reparent_datastore(ns, "org", str(b))
+            else:
+                db.apps.reparent(app, "org", str(b))
+    finally:
+        with _connect() as conn:
+            conn.execute("ALTER TABLE app_row_files DROP CONSTRAINT bloque")
+    assert db.get_datastore_owner(ns)["owner_id"] == str(a)
+    assert db.apps.owner(app)["owner_id"] == str(a)
+    assert (_org_du_fichier(cle), _app_du_fichier(cle)) == (a, app)
+
+
+def test_le_rangement_d_ailleurs_ne_suit_pas_vers_une_org(projet):
+    """`context_org_id` est l'org où une PERSONNE range : gardé dans cette org, oublié vers
+    une autre, gardé d'une personne à l'autre."""
+    from oto_mcp import org_store
+    from oto_mcp.db._conn import _connect
+    a, b = (int(org_store.create_org(n + uuid.uuid4().hex[:6], created_by=MOI)) for n in "ab")
+    ns = db.create_datastore("user", MOI, "range-" + uuid.uuid4().hex[:6], context_org_id=a)
+    app = db.apps.create(("user", MOI), a, title="Z", manifest={}, html="", thumbnail=None,
+                         by=MOI)["id"]
+
+    def rangements():
+        with _connect() as conn:
+            return [conn.execute(f"SELECT context_org_id FROM {t} WHERE id = %s",
+                                 (i,)).fetchone()["context_org_id"]
+                    for t, i in (("user_datastores", ns), ("apps", app))]
+    for type_, qui, attendu in (("org", a, a), ("user", MOI, a), ("org", b, None)):
+        db.reparent_datastore(ns, type_, str(qui))
+        db.apps.reparent(app, type_, str(qui))
+        assert rangements() == [attendu, attendu], (type_, qui)
