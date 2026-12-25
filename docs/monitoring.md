@@ -228,6 +228,13 @@ texte JSON ; ce qui ne se lit pas ne laisse que sa taille (`[not kept: N charact
 Le détail d'une validation garde l'emplacement et le type de chaque erreur, sans la
 valeur reçue. `tests/test_appels_relayes.py` échoue sur un nouveau relais non couvert.
 
+**Un outil qui n'existe pas** (`outils_connus.py`, appel direct ou relayé) ne laisse ni valeur
+ni message : le nom visé s'il a la forme d'un nom d'outil, la taille des champs qu'un outil
+déclare, le nombre des autres (`args._undeclared`), et l'erreur `unknown_tool`. L'existence se
+juge au catalogue brut du serveur, donc un outil masqué, désactivé ou d'un connecteur non
+installé garde sa ligne. Un connecteur du registre dont aucun outil n'est monté n'a, lui, que
+des noms inconnus.
+
 **Et la facturation (corrigé le 2026-09-10).** La ligne du nom cible n'avait ni
 `key_mode` ni `quantity` ni `instance`, et son `org_id` était relu **après** le reset des
 axes — l'org maison de l'appelant, pas celle où la cible avait résolu ses credentials. Ce

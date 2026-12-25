@@ -802,6 +802,7 @@ class ToolCallLogger(Middleware):
             # de CETTE requête, sans dépendre d'un identifiant fourni par le client.
             "call_uid": uuid.uuid4().hex,
         }
+        # Un outil qui n'existe pas ne déclare rien : ni valeur, ni message (`outils_connus`).
         from . import outils_connus
         inconnu = await outils_connus.reduire(context)
         if inconnu is not None:
