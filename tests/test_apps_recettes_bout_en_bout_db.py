@@ -274,6 +274,27 @@ def test_le_role_retire_la_recette(monde):
         assert _refus(_consent, m, m["lecteur"]).code == "undeclared_recipe"
 
 
+def test_un_role_qui_lit_ne_lance_que_ce_qu_il_nomme(monde):
+    m = monde
+    _partager(m, "datastore_namespace", m["ns"], m["lecteur"], "editor")
+    _app(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["lecteur"],
+         role="viewer")
+
+    def role_viewer(**cles):
+        rev = _app(m, m["auteur"], op="get")["app"]["rev"]
+        roles = {**m["manifest"]["roles"],
+                 "viewer": {"tables": {"factures": {"set": {}, "add": []}}, **cles}}
+        _app(m, m["auteur"], op="update", expected_rev=rev,
+             manifest={**m["manifest"], "roles": roles})
+
+    role_viewer()
+    assert "recipes" not in _app(m, m["lecteur"], op="get")["app"]["manifest"]
+    assert _refus(_consent, m, m["lecteur"]).code == "undeclared_recipe"
+    role_viewer(recipes=["brouillons"])
+    assert "brouillons" in _app(m, m["lecteur"], op="get")["app"]["manifest"]["recipes"]
+    assert _lancer(m, m["lecteur"])
+
+
 def test_qui_a_quitte_l_org_ne_lance_plus(monde):
     from oto_mcp import org_store
     m = monde

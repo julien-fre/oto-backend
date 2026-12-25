@@ -12,8 +12,9 @@ manifeste pour qui le tient, jamais plus :
   `add: []`, `remove: false` : aucune écriture) ;
 - `agents` : absent = ceux du manifeste ; présent = une liste de noms, ou
   `{nom: true | {run?, input?}}` (`run: false` : lire ses runs sans le lancer) ;
-- `recipes` : absent = celles du manifeste ; présent = une liste de noms, celles-là
-  seules (`[]` : aucune) ;
+- `recipes` : absent = celles du manifeste, sauf une recette qui écrit dans un tableau que
+  ce rôle n'écrit pas (`ecrit_librement`) ; présent = une liste de noms, celles-là seules
+  (`[]` : aucune) — y nommer une recette l'ouvre, tableau en lecture seule ou non ;
 - `files` : absent = comme le manifeste ; `false` = ni dépôt ni liste de fichiers ;
 - `rows` : un PÉRIMÈTRE DE LIGNES, `{tableau: {champ: "$email" | "$share"}}` — ce
   lecteur ne voit, n'écrit et n'ajoute que les lignes dont le champ porte son adresse
@@ -370,18 +371,44 @@ def resserrer(manifest: dict, role: Optional[str]) -> dict:
                       "input": run and bool(agents[a].get("input")) and spec.get("input", True)}
         agents = out
     m["agents"] = agents
-    # Une liste de noms : celles-là SEULES (`[]` : aucune recette pour ce rôle). Et jamais
+    # Une liste de noms : celles-là SEULES (`[]` : aucune recette pour ce rôle). Sans
+    # liste, pas une recette qui écrit là où ce rôle n'écrit pas. Et jamais
     # une recette dont le tableau d'écriture n'est pas ouvert à ce rôle : le lecteur de
     # manifeste du front refuse l'app ENTIÈRE quand une recette nomme un tableau absent.
     recettes = {a: v for a, v in (manifest.get("recipes") or {}).items()
-                if ("recipes" not in r or a in r["recipes"])
-                and (not v.get("table") or v["table"] in tables)}
+                if (not v.get("table") or v["table"] in tables)
+                and (a in r["recipes"] if "recipes" in r else
+                     not v.get("table") or ecrit_librement(
+                         m, _bornes(manifest, r), str(tables[v["table"]].get("table"))))}
     if recettes:
         m["recipes"] = recettes
     else:
         m.pop("recipes", None)
     m["files"] = bool(manifest.get("files")) and r.get("files", True)
     return m
+
+
+def _bornes(manifest: dict, r: dict) -> set[str]:
+    """Les tableaux, par numéro, dont un rôle borne les lignes (`rows`)."""
+    tables = manifest.get("tables") or {}
+    return {str(tables[a].get("table")) for a, champs in (r.get("rows") or {}).items()
+            if champs and a in tables}
+
+
+def ecrit_librement(resserre: dict, bornes, ns: str) -> bool:
+    """Le manifeste RESSERRÉ écrit-il le tableau `ns` (son numéro, sous n'importe quel
+    alias : `set`, `add` ou `remove`), sans que ses lignes soient bornées ? C'est ce qui
+    ouvre par défaut une recette qui y écrit : elle n'écrit ni par `set`, ni dans un
+    périmètre de lignes."""
+    return str(ns) not in bornes and any(
+        t.get("set") or t.get("add") or t.get("remove")
+        for t in (resserre.get("tables") or {}).values() if str(t.get("table")) == str(ns))
+
+
+def recettes_nommees(manifest: dict, role: Optional[str]) -> list[str]:
+    """Les recettes que `role` nomme lui-même (`roles.<r>.recipes`)."""
+    r = (manifest.get("roles") or {}).get(role) if role else None
+    return list((r or {}).get("recipes") or [])
 
 
 def choix_du_lecteur(sub: str, app: dict) -> dict:

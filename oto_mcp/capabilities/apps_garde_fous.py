@@ -369,6 +369,12 @@ def a_surveiller(manifest: dict) -> list[str]:
             if secrets:
                 out.append(f"{qui} can write {', '.join(secrets)} on table “{alias}”: these "
                            "fields look like secrets. Keep them to an admin role.")
+    if roles:
+        ouvertes = {a for nom in roles for a in resserrer(m, nom).get("recipes") or {}}
+        out += [f"No role opens the recipe “{a}”: only the app's editors can run it. It "
+                "writes a table no role writes; name it in the `recipes` of a role "
+                "(roles.<role>.recipes) to open it."
+                for a in sorted(set(m.get("recipes") or {}) - ouvertes)]
     return out
 
 
