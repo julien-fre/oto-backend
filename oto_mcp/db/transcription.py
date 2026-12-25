@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Optional
 
 from ._conn import _connect
-from .conservation_transcriptions import CONSERVATION, ECHEC
+from .conservation_transcriptions import AUDIO_ECHOUE, CONSERVATION, ECHEC
 
 # Posée par la révision `0026_transcription_tours` et par le démarrage (même DDL).
 COLONNE_TRANSCRIPT = "transcript"
@@ -40,8 +40,8 @@ DDL_CLE_NULLABLE = f"ALTER TABLE transcription_jobs ALTER COLUMN {COLONNE_CLE} D
 STATUTS_FINIS = ("done", "failed")
 
 
-#: Un travail échoué n'a pas de résultat : seulement la marque de sa conservation.
-_RESULTAT_ECHEC = json.dumps({CONSERVATION: ECHEC})
+#: Un travail échoué n'a pas de résultat : seulement les marques de sa conservation.
+_RESULTAT_ECHEC = json.dumps({CONSERVATION: ECHEC, AUDIO_ECHOUE: True})
 
 
 def create_transcription_job(*, project_id: int, sub: str, audio_key: str,
