@@ -18,9 +18,10 @@ jamais par un contexte ambiant.
 **Une seule tentative.** Contrairement à `file_extract_worker` (gratuit, local),
 l'appel est PAYANT : un échec ne se retente pas tout seul (`attempts` sert
 l'observation, pas une boucle de reprise) — l'agent redemande une transcription
-s'il le veut. L'objet audio temporaire est purgé après le tour, succès ou échec :
-aucune copie ne traîne plus longtemps que nécessaire. La clé chiffrée et le vocabulaire
-non plus : chaque `mark_transcription_job_*` les vide dans la même écriture que le statut
+s'il le veut. L'audio d'une transcription réussie est retiré avec ses versions, une fois
+la page enregistrée et relue (`_conclure`) ; après un échec, il est effacé et son ancienne
+version suit la durée de vie du stockage (`_purger`). La clé chiffrée et le vocabulaire
+ne restent pas non plus : chaque `mark_transcription_job_*` les vide dans la même écriture que le statut
 final. Le texte, lui, n'est gardé sur le travail que si la page ne le porte pas en entier
 (`_a_garder` ; durées : `db/conservation_transcriptions.py`).
 
@@ -39,6 +40,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import db, media_store, transcript
 from .crypto import decrypt as _decrypt
+from .db._conn import transaction_d_ecriture
 from .db.conservation_transcriptions import CONSERVATION, COPIE, PAGE
 from .journal_erreurs import type_de
 
@@ -91,8 +93,8 @@ def _ecrire_page(sub: str, pid: int, titre: str, corps: str) -> dict:
 
 
 def _purger(audio_key: str, jid: int) -> None:
-    """L'objet audio temporaire ne survit à aucun tour, succès ou échec. Un effacement refusé
-    n'échoue pas le travail : l'objet entre dans la file des objets à retirer."""
+    """L'effacement ordinaire, sans transcription enregistrée : l'ancienne version suit la
+    durée de vie du stockage. Refusé, l'objet entre dans la file des objets à retirer."""
     from . import objets_a_retirer
     try:
         objets_a_retirer.retirer_ou_noter(audio_key)
@@ -108,6 +110,47 @@ def _a_garder(page_id: int, tours: list[dict]) -> tuple[str, list[dict]]:
     if page is not None and transcript.recomposer(page["body_md"] or "", tours) == tours:
         return PAGE, transcript.reperes(tours)
     return COPIE, tours
+
+
+def _se_relit(jid: int, tours: list[dict]) -> bool:
+    """La transcription, RELUE en base, est entière : le travail est fini, sa page existe, et
+    le texte est mot pour mot dans la page, ou sur le travail si elle ne le porte pas."""
+    lu = db.get_transcription_job(jid)
+    if lu is None or lu["status"] != "done":
+        return False
+    page = db.get_doc_by_id(int(lu["page_id"]))
+    if page is None or not (page["body_md"] or "").strip():
+        return False
+    texte = lu["transcript"] or []
+    if lu["result"][CONSERVATION] == PAGE:
+        texte = transcript.recomposer(page["body_md"], texte)
+    return texte == tours
+
+
+def _conclure(job: dict, page_id: int, result: dict, tours: list[dict]) -> None:
+    """Le travail aboutit, PUIS l'audio part. La fin du travail et la demande de retrait
+    s'écrivent d'une seule transaction : un arrêt juste après laisse l'audio dans la file des
+    objets à retirer. Rien n'est retiré avant qu'elle soit validée, et ce que répond le
+    stockage ne change pas le résultat. Une page changée ou supprimée entre-temps ne se relit
+    pas : effacement ordinaire."""
+    from . import objets_a_retirer
+    jid, cle = int(job["id"]), job["audio_key"]
+    result[CONSERVATION], gardes = _a_garder(page_id, tours)
+    with transaction_d_ecriture():
+        db.mark_transcription_job_done(jid, page_id=page_id, result=result, transcript=gardes)
+        relue = _se_relit(jid, tours)
+        if relue:
+            db.objets_a_retirer.noter([cle], toutes_versions=True, sub=job["sub"],
+                                      org_id=job.get("org_id"), project_id=job["project_id"])
+    if not relue:
+        logger.warning("transcription_worker: travail #%s, transcription non relue ; "
+                       "effacement ordinaire de l'audio.", jid)
+        _purger(cle, jid)
+        return
+    try:
+        objets_a_retirer.reprendre([cle])
+    except Exception as e:  # noqa: BLE001 — la clé est dans la file : la boucle horaire reprend
+        logger.warning("transcription_worker: audio #%s à retirer plus tard : %s", jid, type_de(e))
 
 
 def _facturer(job: dict, duree_s, debut: float) -> None:
@@ -141,9 +184,8 @@ def _facturer(job: dict, duree_s, debut: float) -> None:
 
 def _transcribe_one(job: dict) -> str:
     """Un travail : relire l'audio, appeler Mistral, écrire la page. Rend le
-    statut obtenu (`done`/`failed`). Ne lève jamais — le résultat, succès comme
-    échec, est PERSISTÉ sur le travail (sinon l'agent qui poll ne saurait
-    jamais qu'il est allé au bout)."""
+    statut obtenu (`done`/`failed`), PERSISTÉ sur le travail (sinon l'agent qui poll ne
+    saurait jamais qu'il est allé au bout). Sur `failed`, l'appelant efface l'audio."""
     jid = int(job["id"])
     from .capabilities.transcription import MAX_AUDIO_BYTES
     try:
@@ -153,7 +195,6 @@ def _transcribe_one(job: dict) -> str:
     except Exception as e:  # noqa: SILENT — stockage : l'échec est PERSISTÉ sur le travail
         code = getattr(e, "code", None) or type(e).__name__
         db.mark_transcription_job_failed(jid, error=f"lecture de l'audio impossible ({code}).")
-        _purger(job["audio_key"], jid)
         return "failed"
 
     import requests
@@ -177,14 +218,12 @@ def _transcribe_one(job: dict) -> str:
         db.mark_transcription_job_failed(jid, error=f"Mistral est injoignable ({type(e).__name__}). "
                            "Rien n'a été écrit.")
         return "failed"
-    finally:
-        _purger(job["audio_key"], jid)
 
     _facturer(job, brut.get("duration_s"), debut)
     tours = transcript.process(brut["segments"])
     if not tours and brut["text"].strip():
         tours = [{"speaker": None, "start": None, "end": None, "text": brut["text"].strip()}]
-    if not tours:
+    if not any(t["text"].strip() for t in tours):
         db.mark_transcription_job_failed(jid, error=f"Aucune parole reconnue dans « {job['filename']} ».")
         return "failed"
 
@@ -211,9 +250,7 @@ def _transcribe_one(job: dict) -> str:
         result["vocabulary_dropped"] = brut["context_bias_dropped"]
     # Les tours, à part du résumé : la face REST les rend en JSON (`GET
     # /api/me/transcriptions/{id}`), la face MCP jamais (l'agent lit la page).
-    result[CONSERVATION], gardes = _a_garder(int(page["id"]), tours)
-    db.mark_transcription_job_done(jid, page_id=int(page["id"]), result=result,
-                                   transcript=gardes)
+    _conclure(job, int(page["id"]), result, tours)
     return "done"
 
 
@@ -223,14 +260,17 @@ def _transcribe_batch() -> int:
     job = db.claim_next_transcription_job()
     if job is None:
         return 0
+    statut = "failed"
     try:
-        _transcribe_one(job)
+        statut = _transcribe_one(job)
     except Exception as e:  # noqa: BLE001 — ceinture : la boucle survit quoi qu'il arrive
         logger.warning("transcription_worker: travail #%s explosé : %s", job.get("id"), type_de(e))
         try:
             db.mark_transcription_job_failed(int(job["id"]), error=f"échec interne ({type(e).__name__}).")
         except Exception:  # noqa: SILENT — la base est injoignable, déjà journalisé au-dessus
             pass
+    if statut != "done":
+        _purger(job["audio_key"], int(job["id"]))
     return 1
 
 

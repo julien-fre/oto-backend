@@ -388,7 +388,8 @@ lanceur maintenance transcriptions-audio --dry-run
 part), `page_supprimee` (tout part), `copie_gardee` (page retouchée ou incomplète : la copie
 reste), `sans_texte`, `echecs`. Le réglage posé, le passage suivant du timer les traite, par
 lots ; ce qu'il vide ne revient que d'une sauvegarde de la base. L'audio dit `sans_travail`
-n'est jamais retiré.
+n'est jamais retiré. Les autres sont effacés, et leurs anciennes versions suivent la durée de
+vie du stockage, sauf quand la transcription a réussi : elles partent avec l'audio.
 
 ### Copier le coffre des connecteurs renommés — `oto-mcp maintenance copies-du-coffre`
 
