@@ -1250,7 +1250,7 @@ def abandonner_multipart(key: str, upload_id: str) -> bool:
     dernier filet."""
     try:
         _get_client().abort_multipart_upload(Bucket=_bucket(), Key=key, UploadId=upload_id)
-    except Exception as e:  # noqa: BLE001 — rendu à l'appelant ; la boucle réessaie
+    except Exception as e:  # noqa: BLE001, SILENT — rendu à l'appelant ; la boucle réessaie
         return retrait_seau.code_d_erreur(e) == "NoSuchUpload"
     return True
 
