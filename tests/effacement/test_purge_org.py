@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,35 @@ def test_les_fichiers_de_ligne_partent_sans_leur_app_ni_leur_tableau(base):
         assert len(a) == 2 and a <= cles and not b & cles
         assert purge.plan(c, inst)["tables"]["effacer"]["app_row_files"] == 2
         c.rollback()
+
+
+def test_un_tableau_cede_puis_supprime_ne_laisse_rien_a_l_ancienne_org(base):
+    """A cède son tableau à B, B le supprime : l'export de A n'a pas ses fichiers,
+    l'effacement de B les prend."""
+    from oto_mcp import db
+    from oto_mcp.export_perimetre import extraction
+    a, b, cle = base[A]["org"], base[B]["org"], f"app-files/9999/{uuid.uuid4().hex}"
+    ns = db.create_datastore("org", str(a), "cede")
+    with _conn(base) as c:
+        c.execute("INSERT INTO app_row_files (ns_id, row_id, org_id, s3_key, name, media_type, "
+                  "size) VALUES (%s, 'l', %s, %s, 'f.pdf', 'application/pdf', 3)", (ns, a, cle))
+        db.reparent_datastore(ns, "org", str(b))
+        db.delete_datastore_by_id(ns)
+        try:
+            assert cle not in purge.cles_d_objet(c, figer(c, a), None)
+            assert cle in purge.cles_d_objet(c, figer(c, b), None)
+            exportees = {}
+            for o in (a, b):
+                with c.transaction(force_rollback=True):
+                    # L'export refuse un compte membre des deux : hors de propos ici.
+                    c.execute("DELETE FROM org_members WHERE sub = %s", (f"partagee-{A}",))
+                    lu = extraction.ouvrir(c, [o])
+                    exportees[o] = {r["s3_key"] for r in c.execute(
+                        f"SELECT s3_key FROM app_row_files WHERE {lu.pred('app_row_files')}",
+                        lu.params)}
+            assert cle not in exportees[a] and cle in exportees[b]
+        finally:
+            c.execute("DELETE FROM app_row_files WHERE s3_key = %s", (cle,))
 
 
 def test_la_repetition_ne_laisse_aucune_trace(base):

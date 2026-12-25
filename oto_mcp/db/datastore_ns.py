@@ -454,6 +454,29 @@ def rename_datastore_by_id(ns_id: int, new: str) -> bool:
     return True
 
 
+# L'org où vit un tableau : la règle d'`ownership.org_ou_vit`, en SQL pour se lire dans la
+# transaction qui change ou supprime le tableau. NULL : une personne sans aucune org.
+_ORG_DU_TABLEAU = """
+    SELECT CASE d.owner_type
+      WHEN 'org' THEN d.owner_id::bigint
+      WHEN 'group' THEN (SELECT g.org_id FROM org_groups g WHERE g.id::text = d.owner_id)
+      WHEN 'user' THEN COALESCE(d.context_org_id,
+        (SELECT m.org_id FROM org_members m JOIN orgs o ON o.id = m.org_id
+          WHERE m.sub = d.owner_id AND m.is_active AND o.archived_at IS NULL
+         UNION ALL
+         SELECT s.org_id FROM org_service_accounts s JOIN orgs o ON o.id = s.org_id
+          WHERE s.sub = d.owner_id AND o.archived_at IS NULL LIMIT 1))
+    END FROM user_datastores d WHERE d.id = %(ns)s"""
+
+
+def _les_fichiers_suivent(conn, ns_id: int) -> None:
+    """Pose sur les fichiers joints aux lignes du tableau l'org où il vit : c'est elle qui
+    les exporte et les efface une fois le tableau supprimé. À appeler dans la transaction qui
+    change son propriétaire, et avant de le supprimer."""
+    conn.execute(f"UPDATE app_row_files SET org_id = ({_ORG_DU_TABLEAU}) WHERE ns_id = %(ns)s",
+                 {"ns": int(ns_id)})
+
+
 def delete_datastore_by_id(ns_id: int) -> bool:
     """Supprime un namespace par id (CASCADE sur `datastore_rows`) + ses grants
     (`resource_grants` n'a pas de FK car `resource_id` est générique). La clé métier
@@ -465,6 +488,9 @@ def delete_datastore_by_id(ns_id: int) -> bool:
                 "DELETE FROM resource_grants WHERE resource_type = 'datastore_namespace' AND resource_id = %s",
                 (str(ns_id),),
             )
+            # Figée ici, d'où que le tableau vienne : après, plus rien ne dit à qui il était.
+            conn.execute("SELECT 1 FROM user_datastores WHERE id = %s FOR UPDATE", (ns_id,))
+            _les_fichiers_suivent(conn, ns_id)
             cur = conn.execute("DELETE FROM user_datastores WHERE id = %s", (ns_id,))
             purger_favoris(conn, "table", [ns_id])   # ses favoris d'org, toutes portées
     return cur.rowcount > 0
@@ -483,10 +509,11 @@ def datastore_name_taken(owner_type: str, owner_id: str, namespace: str) -> bool
 def ranger_tableau(ns_id: int, org_id: int) -> None:
     """Pose l'org de RANGEMENT (`context_org_id`) d'un tableau devenu personnel : celle
     où il vit (oto#160). Sans effet sur un tableau qui n'est pas à une personne."""
-    with _connect() as conn:
+    with _connect() as conn, conn.transaction():
         conn.execute(
             "UPDATE user_datastores SET context_org_id = %s "
             "WHERE id = %s AND owner_type = 'user'", (int(org_id), int(ns_id)))
+        _les_fichiers_suivent(conn, ns_id)
 
 
 def reparent_datastore(ns_id: int, new_owner_type: str, new_owner_id: str) -> None:
@@ -508,6 +535,7 @@ def reparent_datastore(ns_id: int, new_owner_type: str, new_owner_id: str) -> No
                 "UPDATE user_datastores SET owner_type = %s, owner_id = %s WHERE id = %s",
                 (new_owner_type, new_owner_id, ns_id),
             )
+            _les_fichiers_suivent(conn, ns_id)
 
 
 def list_all_datastores() -> list[dict]:
