@@ -254,6 +254,14 @@ def test_une_ligne_absente_404(s):
     assert (e.status, e.code) == (404, "row_not_found")
 
 
+def test_une_ligne_se_nomme_avec_son_tableau(s):
+    for kw in ({"row_id": "d1"}, {"table": "dossiers"}):
+        e = refus(C._call, CTX, C.AppCallInput(app_id=5, action="list_files", **kw))
+        assert (e.status, e.code) == (400, "missing_row_id")
+        e = refus(C.deposer, CTX, 5, None, "mandat.pdf", "application/pdf", PDF, **kw)
+        assert (e.status, e.code) == (400, "missing_row_id")
+
+
 def test_le_perimetre_de_lignes_borne_les_fichiers(s):
     """Une ligne hors du périmètre du lecteur : le même 404 qu'une ligne absente — pour
     la liste, le lien (même avec un `file_id` valide) et le dépôt."""
