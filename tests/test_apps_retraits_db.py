@@ -246,3 +246,62 @@ def test_le_retrait_et_sa_trace_vont_ensemble(monde, monkeypatch):
         assert conn.execute("SELECT count(*) AS n FROM app_row_files WHERE ns_id = %s",
                             (m["ns"],)).fetchone()["n"] == 1
     assert _brut(m) == []
+
+
+def test_un_tableau_cede_garde_ses_fichiers_pour_une_app_d_arrivee(monde, monkeypatch):
+    """Joint chez l'une, cédé à l'autre : l'app d'origine ne lit plus le fichier ; une app de
+    l'org d'arrivée le liste, le sert et le retire, sous sa clé d'origine."""
+    from oto_mcp import client_trace, geste, media_store, org_store
+    from oto_mcp.capabilities import apps_appel as C
+    from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx
+    from oto_mcp.datastore.core import make_store
+    retires = []
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions",
+                        lambda cle: retires.append(cle) or 1)
+    monkeypatch.setattr(media_store, "presign_get", lambda cle, **kw: f"https://signe/{cle}")
+    m, dest = monde, "dest_" + uuid.uuid4().hex[:8]
+    db.upsert_user(dest, email=f"{dest}@example.test")
+    arrivee = org_store.create_org(f"o_{dest}", created_by=dest)
+    org_store.add_org_member(arrivee, dest, "org_admin")
+    store = make_store(m["chef"])
+    store.set_schema(str(m["ns"]), {"fields": [{"key": "name", "type": "text"}]})
+    ligne = store.append_row(str(m["ns"]), {"name": "Alpha"})["_id"]
+    manifeste = {"tables": {"t": {"table": str(m["ns"]), "fields": ["name"], "set": {}, "add": [],
+                                  "files": True}}}
+
+    def app(qui, org):
+        return int(db.apps.create(("org", str(org)), org, title="Z", manifest=manifeste, html="",
+                                  thumbnail=None, by=qui)["id"])
+
+    def appel(qui, org, n, action, **kw):
+        ctx = ResolvedCtx(sub=qui, org_id=org, channel="rest")
+        corps = {"app_id": n, "action": action, "table": "t", "row_id": ligne, **kw}
+        if action != "delete_file":
+            return C._call(ctx, C.AppCallInput(**corps))
+        jeton = client_trace.set_current(ip=None, user_agent=None,
+                                         origin="https://manage.oto.cx", fetch_dest="empty")
+        try:
+            with geste.portee(geste.CONSOLE, qui, "g-" + uuid.uuid4().hex[:6]):
+                accord = C._consent(ctx, C.AppCallInput(**corps))
+                return C._call(ctx, C.AppCallInput(consent=accord["consent"], **corps))
+        finally:
+            client_trace.reset(jeton)
+
+    de_depart = app(m["chef"], m["org"])
+    cle = f"app-files/{de_depart}/x/f.pdf"
+    fid = db.apps.row_file_ready(db.apps.row_file_reserve(
+        m["ns"], ligne, m["org"], de_depart, m["ana"], cle, "f.pdf", "application/pdf", 3,
+        max_row_files=9, max_table_bytes=99)["id"])["id"]
+    assert [f["id"] for f in appel(m["chef"], m["org"], de_depart, "list_files")["files"]] == [fid]
+    db.reparent_datastore(m["ns"], "org", str(arrivee))
+    d_arrivee = app(dest, arrivee)
+    for action, kw in (("list_files", {}), ("file_url", {"file_id": fid}),
+                       ("delete_file", {"file_id": fid})):
+        with pytest.raises(AuthzDenied) as e:
+            appel(m["chef"], m["org"], de_depart, action, **kw)
+        assert e.value.code == "table_outside_project_org", action
+    assert [f["id"] for f in appel(dest, arrivee, d_arrivee, "list_files")["files"]] == [fid]
+    assert appel(dest, arrivee, d_arrivee, "file_url", file_id=fid)["url"].endswith(cle)
+    assert retires == []
+    appel(dest, arrivee, d_arrivee, "delete_file", file_id=fid)
+    assert retires == [cle] and _fichiers(m) == []

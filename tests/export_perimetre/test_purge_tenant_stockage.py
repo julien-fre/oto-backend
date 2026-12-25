@@ -502,6 +502,9 @@ def test_un_fichier_joint_suit_son_tableau_a_la_purge(pg_module_dsn, base, tmp_p
         c.execute("UPDATE app_row_files SET ns_id = NULL, org_id = NULL WHERE ns_id = %s", (seul,))
         _ceder(c, cede, h["org"])
         _ceder(c, recu, g["org"])
+        # L'un porte encore sa provenance (un dépôt arrivé pendant la cession), l'autre,
+        # cédé plus bas, l'a perdue avec la cession : gardés tous les deux.
+        c.execute("UPDATE app_row_files SET app_id = %s WHERE ns_id = %s", (app_g, cede))
         appel = ["tout", "--tenant", g["slug"], "--dossier", dossier]
         assert script.main(appel) == 0
         etat = json.loads((tmp_path / "passage" / "etat.json").read_text())
@@ -509,6 +512,9 @@ def test_un_fichier_joint_suit_son_tableau_a_la_purge(pg_module_dsn, base, tmp_p
         # Cédés APRÈS le compte à blanc, dans les deux sens.
         _ceder(c, tard, h["org"])
         _ceder(c, recu_tard, g["org"])
+        assert [r["app_id"] for r in c.execute(
+            "SELECT app_id FROM app_row_files WHERE ns_id IN (%s, %s) ORDER BY ns_id",
+            (cede, tard))] == [app_g, None]
         assert script.main([*appel, "--appliquer"]) == 0
         lignes = {r["s3_key"]: r for r in c.execute("SELECT * FROM app_row_files")}
     constat = json.loads((tmp_path / "passage" / "constat.json").read_text())

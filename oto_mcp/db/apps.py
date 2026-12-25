@@ -313,11 +313,17 @@ def owner(app_id: int) -> Optional[dict]:
 def reparent(app_id: int, owner_type: str, owner_id: str,
              context_org_id: Optional[int] = None) -> None:
     """Change le propriétaire ; `context_org_id` (donné pour un propriétaire personne)
-    dit dans quelle org l'app vit désormais."""
-    with _connect() as conn:
+    dit dans quelle org l'app vit désormais. Les fichiers joints par elle aux lignes d'un
+    tableau d'une autre org restent à ce tableau, et ne la désignent plus."""
+    from .datastore_ns import org_ou_vit_sql, oublier_le_rangement_d_ailleurs
+    with _connect() as conn, conn.transaction():
         conn.execute("UPDATE apps SET owner_type = %s, owner_id = %s, "
                      "context_org_id = COALESCE(%s, context_org_id) WHERE id = %s",
                      (owner_type, str(owner_id), context_org_id, app_id))
+        oublier_le_rangement_d_ailleurs(conn, "apps", app_id)
+        conn.execute("UPDATE app_row_files f SET app_id = NULL FROM apps a WHERE a.id = %s "
+                     f"AND f.app_id = a.id AND f.org_id IS DISTINCT FROM {org_ou_vit_sql('a')}",
+                     (app_id,))
 
 
 def projects_of(app_ids: Iterable[int]) -> dict[int, list[int]]:
