@@ -336,6 +336,20 @@ def _file_delete(ctx: ResolvedCtx, inp: ProjectFileInput) -> dict:
     return {"ok": True}
 
 
+def _acces_refuse(e) -> AuthzDenied:
+    """Le refus rendu quand le stockage n'a pas changé l'accès d'un fichier."""
+    from .. import media_store
+    if not isinstance(e, media_store.RefermetureRefusee):
+        return AuthzDenied(e.status, e.code, str(e))
+    return AuthzDenied(
+        e.status, e.code,
+        "The storage did not close every version of this file "
+        f"({e}): " + ("it can STILL BE READ without signing in"
+                      if e.encore_public else "whether it is private could not be checked")
+        + ", so it is still shown as public. Try again later; if it keeps failing, tell the "
+          "administrator of this instance.")
+
+
 def _file_public(ctx: ResolvedCtx, inp: ProjectFilePublicInput) -> dict:
     """Bascule le partage public d'un fichier (ADR 0032 §3, B4b) : ACL S3 public-read ↔
     private, URL publique permanente persistée."""
@@ -371,17 +385,18 @@ def _file_public(ctx: ResolvedCtx, inp: ProjectFilePublicInput) -> dict:
         else:
             public_url = None
             media_store.make_private(existing["s3_key"])
-    except media_store.RefermetureRefusee as e:
-        raise AuthzDenied(
-            e.status, e.code,
-            "The storage did not close every version of this file "
-            f"({e}): " + ("it can STILL BE READ without signing in"
-                          if e.encore_public else "whether it is private could not be checked")
-            + ", so it is still shown as public. Try again later; if it keeps failing, tell the "
-              "administrator of this instance.") from None
     except media_store.MediaError as e:
-        raise AuthzDenied(e.status, e.code, str(e))
+        raise _acces_refuse(e) from None
     row = db.set_project_file_public(inp.file_id, make_public, public_url)
+    if row is not None and not make_public:
+        # Un partage croisé a pu rouvrir l'objet entre la fermeture et l'écriture : refermé une
+        # fois la ligne privée, il l'est pour de bon, ou la ligne redit « public ».
+        try:
+            media_store.make_private(existing["s3_key"])
+        except media_store.MediaError as e:
+            db.set_project_file_public(inp.file_id, True,
+                                       media_store.public_url(existing["s3_key"]))
+            raise _acces_refuse(e) from None
     if row is None:
         # Supprimé pendant le geste : l'objet qu'on vient d'ouvrir repart dans la file.
         from .. import objets_a_retirer

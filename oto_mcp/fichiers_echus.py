@@ -55,9 +55,10 @@ def reprendre() -> None:
     """Un passage sur la file des objets à retirer ; dit ce qui y reste, et ce qui attend
     `OTO_EFFACEMENTS_ANCIENS`."""
     from . import db, large_uploads, objets_a_retirer
-    anciens = large_uploads.anciens()
+    anciens = {**large_uploads.anciens(),
+               "copies_d_images": db.images_connues.sans_org()["anciennes"]}
     if any(anciens.values()):
-        logger.warning("fichiers_echus: gros fichiers échus avant la file des objets à retirer, "
+        logger.warning("fichiers_echus: objets échus avant la file des objets à retirer, "
                        "laissés en place (OTO_EFFACEMENTS_ANCIENS) : %s", anciens)
     objets_a_retirer.reprendre()
     reste = db.objets_a_retirer.compter()

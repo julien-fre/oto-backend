@@ -1004,11 +1004,12 @@ def copilot(*, dry_run: bool = False) -> dict:
     if dry_run:
         return {"retention_days": COPILOT_RETENTION_JOURS,
                 **store.compter_purgeables(COPILOT_RETENTION_JOURS),
-                "attachments": len(pieces), "attachments_anciens": anciens}
+                "attachments": len(pieces), "attachments_anciens": anciens,
+                "depuis": file_de_retrait.depuis()}
     out = {"retention_days": COPILOT_RETENTION_JOURS, **store.purger(COPILOT_RETENTION_JOURS)}
     cles = store.oublier_pieces([p["id"] for p in pieces])
     return {**out, "attachments": len(cles), "attachments_anciens": anciens,
-            **objets_a_retirer.reprendre(cles).comptes()}
+            "depuis": file_de_retrait.depuis(), **objets_a_retirer.reprendre(cles).comptes()}
 
 
 #: Le retard d'une purge jouée chaque nuit (`db/objets_a_retirer.pas_avant`).
@@ -1030,14 +1031,20 @@ def app_files(*, dry_run: bool = False) -> dict:
     Un run déjà lancé a reçu leur texte ; un `read_file` après la purge rend `unknown_file`.
 
     Joue ensuite un passage sur toute la file, celle de toutes les suppressions
-    (`objets_a_retirer.py`), et dit ce qui y reste (`file`)."""
+    (`objets_a_retirer.py`), et dit ce qui y reste (`file`). À blanc, compte aussi tout ce qui
+    partira de soi-même d'ici un jour, quel que soit le travail qui l'efface (`dans_24_h`)."""
     from . import large_uploads, objets_a_retirer
-    from .db import apps as store, objets_a_retirer as file_de_retrait
+    from .db import apps as store, images_connues, objets_a_retirer as file_de_retrait
     seuil = file_de_retrait.pas_avant(MARGE_DES_PURGES, a_blanc=dry_run)
     comptes = store.count_files_older_than(APP_FILES_RETENTION_JOURS, seuil)
     if dry_run:
         return {"retention_days": APP_FILES_RETENTION_JOURS, **comptes,
+                "depuis": file_de_retrait.depuis(),
                 "gros_fichiers_anciens": large_uploads.anciens(a_blanc=True),
+                "copies_d_images": images_connues.sans_org(),
+                "dans_24_h": large_uploads.dans_24_h(
+                    purges=seuil, jours_apps=APP_FILES_RETENTION_JOURS,
+                    jours_pieces=COPILOT_RETENTION_JOURS),
                 "file": file_de_retrait.compter()}
     rows = store.files_older_than(APP_FILES_RETENTION_JOURS, APP_FILES_PAR_PASSAGE, seuil)
     cles = store.delete_files(r["id"] for r in rows)
@@ -1045,7 +1052,9 @@ def app_files(*, dry_run: bool = False) -> dict:
     reprise = objets_a_retirer.reprendre()
     return {"retention_days": APP_FILES_RETENTION_JOURS, "purged": len(cles),
             "anciens": comptes["anciens"], **bilan.comptes(),
+            "depuis": file_de_retrait.depuis(),
             "gros_fichiers_anciens": large_uploads.anciens(),
+            "copies_d_images": images_connues.sans_org(),
             "repris": {"retires": reprise.retires, **reprise.comptes()},
             "file": file_de_retrait.compter()}
 

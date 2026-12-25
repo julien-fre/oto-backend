@@ -532,6 +532,14 @@ def anciens(*, a_blanc: bool = False) -> dict[str, int]:
         _vie_d_un_depot(), db.objets_a_retirer.pas_avant(MARGE_DES_ECHUS, a_blanc=a_blanc))
 
 
+def dans_24_h(*, purges, jours_apps: int, jours_pieces: int) -> dict[str, int]:
+    """`db.objets_a_retirer.dans_24_h`, avec les échéances des gros fichiers."""
+    from . import db
+    return db.objets_a_retirer.dans_24_h(
+        echus=db.objets_a_retirer.pas_avant(MARGE_DES_ECHUS, a_blanc=True), purges=purges,
+        vie_depot_s=_vie_d_un_depot(), jours_apps=jours_apps, jours_pieces=jours_pieces)
+
+
 def libelle(target: dict, lang: str = "en") -> str:
     """Libellé de la page d'upload (servie sans authentification) : le nom seul."""
     gio = max_bytes() / (1024 * _MIB)

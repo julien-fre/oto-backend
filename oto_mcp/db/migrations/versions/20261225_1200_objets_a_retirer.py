@@ -6,8 +6,11 @@ qui dit depuis quand la file existe — le DDL est
 
 **Verrous.** Aucun sur une table existante (aucune clé étrangère).
 
-**Ordre avec le code : indifférent.** Le démarrage pose les mêmes tables ; l'ancien code
-les ignore, et la file attend.
+**Ordre avec le code : indifférent, sauf pour l'export et l'effacement d'un périmètre.** Le
+démarrage pose les mêmes tables et l'ancien code ne les lit pas. Mais elles manquent à son
+classement (`export_perimetre/classement.py`) : tant qu'il tourne sur cette base (avant la
+montée du code, ou après son retour), exporter ou effacer une org est refusé avant toute
+écriture (`ClassementIncomplet`), et l'effacement reprend avec le nouveau code.
 
 Retour arrière : retire les tables, et avec elle la clé des objets que le stockage a refusé
 d'effacer. La vider d'abord (`oto-mcp maintenance app-files`).
