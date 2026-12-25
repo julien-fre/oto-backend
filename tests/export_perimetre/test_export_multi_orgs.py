@@ -257,3 +257,21 @@ def test_l_export_se_fait_en_lecture_seule(base, tmp_path):
                       "VALUES ('x', 'y', CURRENT_DATE, 1)")
     texte = (tmp_path / "a.jsonl").read_text(encoding="utf-8")
     assert A in texte and B not in texte
+
+
+def test_un_depot_de_fichier_interrompu_refuse_et_dit_quand_reessayer(base, tmp_path):
+    from oto_mcp.export_perimetre.objets import DepotInterrompu
+    with psycopg.connect(base["dsn"], autocommit=True, row_factory=dict_row) as c:
+        fin = c.execute(
+            "INSERT INTO app_row_files (ns_id, row_id, org_id, s3_key, name, media_type, size, "
+            "erase_after) VALUES (NULL, 'l', %s, 'app-files/1/coupe/f.pdf', 'f.pdf', "
+            "'application/pdf', 3, now() + interval '1 hour') RETURNING erase_after",
+            (base[A]["org"],)).fetchone()["erase_after"]
+        try:
+            with pytest.raises(DepotInterrompu, match="app-files/1/coupe") as e:
+                _exporter(base, [base[A]["org"]], tmp_path / "a.jsonl")
+            assert e.value.reessayer_apres == fin
+        finally:
+            c.execute("DELETE FROM app_row_files WHERE s3_key = 'app-files/1/coupe/f.pdf'")
+    assert not list(tmp_path.iterdir())
+    _exporter(base, [base[A]["org"]], tmp_path / "a.jsonl")
