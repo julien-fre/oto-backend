@@ -188,6 +188,13 @@ def test_seuls_les_parametres_listes_passent(s):
     assert s["consents"] == {}
 
 
+@pytest.mark.parametrize("valeur", [float("nan"), float("inf"), "a\x00b"])
+def test_un_parametre_que_la_base_ne_range_pas_est_refuse(s, valeur):
+    e = refus(consent, **{**LANCER, "params": {"mois": valeur}})
+    assert (e.status, e.code) == (400, "invalid_params")
+    assert s["consents"] == {}
+
+
 def test_membres_de_l_org_seulement(s):
     s["membres"].discard(LECTEUR)
     assert refus(consent, **LANCER).code == "recipe_members_only"
