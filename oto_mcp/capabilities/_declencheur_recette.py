@@ -158,6 +158,11 @@ def tourne_pour(org_id: int, version: dict, sub: str) -> bool:
         publieur == sub or org_store.get_org_role(int(org_id), publieur) == "org_admin")
 
 
+def ecritures_dehors(corps: dict) -> list[str]:
+    """Les écritures chez un tiers que cette version déclare (`writes`)."""
+    return [w for w in (corps.get("writes") or []) if isinstance(w, str)]
+
+
 def nom_du_compte(sub: Optional[str]) -> Optional[str]:
     """Le nom d'un compte et son adresse (un nom se choisit) ; `None` : inconnu."""
     from .. import db

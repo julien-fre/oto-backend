@@ -126,8 +126,9 @@ def monde(live, monkeypatch):
         "tables": {"factures": {"table": str(ns), "fields": ["name", "status"],
                                 "set": {"status": ["won"]}, "add": ["name"]}},
         "recipes": {"brouillons": {"slug": SLUG, "params": ["mois"], "table": "factures"}},
-        # Au standard (`_apps_standard`) : le défaut lit, `member` garde tout.
-        "roles": {"member": {},
+        # Au standard (`_apps_standard`) : le défaut lit, `member` garde tout et nomme la
+        # recette, qui écrit chez un tiers.
+        "roles": {"member": {"recipes": ["brouillons"]},
                   "viewer": {"tables": {"factures": {"set": {}, "add": []}}, "recipes": []},
                   "externe": {"tables": {}}},
         "default_role": "viewer"}
@@ -319,6 +320,19 @@ def test_un_role_qui_lit_ne_lance_que_ce_qu_il_nomme(monde):
     role_viewer(recipes=["brouillons"])
     assert "brouillons" in _app(m, m["lecteur"], op="get")["app"]["manifest"]["recipes"]
     assert _lancer(m, m["lecteur"])
+
+
+def test_un_role_ne_recoit_une_recette_qui_ecrit_dehors_que_nommee(monde):
+    m = monde
+    _partager(m, "datastore_namespace", m["ns"], m["lecteur"], "editor")
+    assert "brouillons" in _app(m, m["lecteur"], op="get")["app"]["manifest"]["recipes"]
+    rev = _app(m, m["auteur"], op="get")["app"]["rev"]
+    ecrite = _app(m, m["auteur"], op="update", expected_rev=rev, manifest={
+        **m["manifest"], "roles": {**m["manifest"]["roles"], "member": {}}})
+    assert any("writes outside the app" in w and "`member`" in w for w in ecrite["warnings"])
+    assert "recipes" not in _app(m, m["lecteur"], op="get")["app"]["manifest"]
+    assert "brouillons" in _app(m, m["auteur"], op="get")["app"]["manifest"]["recipes"]
+    assert _refus(_consent, m, m["lecteur"]).code == "recipe_not_open_to_role"
 
 
 def test_qui_a_quitte_l_org_ne_lance_plus(monde):

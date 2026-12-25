@@ -383,15 +383,42 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
     return problems
 
 
+def recettes_du_role(org: Optional[int], manifest: dict, nommees: list[str]) -> dict:
+    """Le manifeste servi à un rôle (`apps_roles.resserrer`), sans les recettes qui
+    écrivent chez un tiers et que le rôle ne nomme pas : l'appel les lui refuserait
+    (`recipe_not_open_to_role`)."""
+    gardees = {a: r for a, r in (manifest.get("recipes") or {}).items()
+               if a in nommees or not _ecrit_dehors(org, r)}
+    sans = {k: v for k, v in manifest.items() if k != "recipes"}
+    return {**sans, "recipes": gardees} if gardees else sans
+
+
+def _ecrit_dehors(org: Optional[int], r: dict) -> bool:
+    """La version épinglée déclare-t-elle des écritures ? Introuvable : non, l'appel dit
+    alors ce qui manque."""
+    from . import _declencheur_recette as R
+    from ._types import AuthzDenied
+    if org is None:
+        return False
+    try:
+        _, v = R._fiche_et_version(int(org), r["slug"], r.get("version"))
+    except AuthzDenied:  # noqa: SILENT — la recette n'est plus là : dit au lancement
+        return False
+    return bool(R.ecritures_dehors(v.get("body") or {}))
+
+
 def recettes_a_signaler(org: Optional[int], manifest: Optional[dict]) -> list[str]:
     """Les avertissements d'une écriture sur ses recettes, lus dans la version ÉPINGLÉE :
-    celle qui ne tourne que pour qui l'a publiée. Un refus de l'écriture se dit ailleurs
+    celle qui ne tourne que pour qui l'a publiée, celle qui écrit chez un tiers et qu'un
+    rôle ne reçoit pas faute de la nommer. Un refus de l'écriture se dit ailleurs
     (`_recettes_de_l_auteur`)."""
     from . import _declencheur_recette as R
+    from . import apps_roles
     from ._types import AuthzDenied
 
     out: list[str] = []
-    recettes = (manifest or {}).get("recipes") or {}
+    m = manifest or {}
+    recettes = m.get("recipes") or {}
     if org is None:
         return out
     for alias, r in recettes.items():
@@ -399,6 +426,12 @@ def recettes_a_signaler(org: Optional[int], manifest: Optional[dict]) -> list[st
             _, v = R._fiche_et_version(int(org), r["slug"], r.get("version"))
         except AuthzDenied:  # noqa: SILENT — la recette n'est plus là : dit au lancement
             continue
+        sans = [n for n, role in (m.get("roles") or {}).items() if "recipes" not in role
+                and alias in (apps_roles.resserrer(m, n).get("recipes") or {})]
+        if sans and R.ecritures_dehors(v.get("body") or {}):
+            out.append(f"Recipe “{alias}” writes outside the app: role(s) "
+                       f"{', '.join(f'`{n}`' for n in sans)} don't get it. Name it in "
+                       "their `recipes` to open it.")
         publieur = v.get("decided_by")
         # Un compte vide ne publie rien : seule reste la règle « pour tous ».
         if not R.tourne_pour(int(org), v, ""):

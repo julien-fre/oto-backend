@@ -599,6 +599,26 @@ def test_ce_que_le_manifeste_ne_dit_pas_se_juge_a_l_appel(s, monkeypatch):
     assert consent(**LANCER)["consent"]
 
 
+def test_un_role_ne_recoit_que_nommee_une_recette_qui_ecrit_dehors(s, monkeypatch):
+    """Même sans `table` : `export` déclare une écriture chez un tiers."""
+    export = dict(action="start_recipe", recipe="export")
+    _app_a_role(monkeypatch, {})
+    e = refus(consent, **export)
+    assert (e.status, e.code) == (403, "recipe_not_open_to_role") and "slack_act:send" in e.message
+    m = {**MANIFEST, "tables": {"factures": {"table": "12", "add": ["mois"]}},
+         "roles": {"r": {}}, "role_order": ["r"], "default_role": "r"}
+    servi = apps_roles.resserrer(m, "r")
+    assert set(M.recettes_du_role(ORG, servi, [])["recipes"]) == {"brouillons"}
+    assert set(M.recettes_du_role(ORG, servi, ["export"])["recipes"]) == {"brouillons", "export"}
+    assert any("“export” writes outside" in w and "`r`" in w for w in M.recettes_a_signaler(ORG, m))
+    _app_a_role(monkeypatch, {"recipes": ["export"]})
+    assert consent(**export)["consent"]
+    # Pour qui modifie l'app, ou sans rôle déclaré : rien ne change.
+    monkeypatch.setattr(apps_roles, "choix_du_lecteur", lambda sub, app: {
+        "editeur": True, "role": None, "portees": [], "partages": []})
+    assert consent(**export)["consent"]
+
+
 def test_une_recette_retiree_du_role_ne_se_lance_pas(s, monkeypatch):
     monkeypatch.setattr(db.apps, "get_for_call", lambda i: {
         **APP, "manifest": {**MANIFEST, "roles": {"r": {"recipes": []}}, "role_order": ["r"],
