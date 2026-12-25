@@ -18,6 +18,9 @@ sont `ON DELETE SET NULL` — la ligne de fichier reste, et la purge de maintena
 (`oto-mcp maintenance app-row-files`) retire son objet puis la ligne après le délai de
 grâce, comme pour une ligne de tableau supprimée.
 
+**Un compte effacé ne laisse pas son identifiant** : `uploaded_by` et `deleted_by`
+désignent `users` en `ON DELETE SET NULL`.
+
 Retour arrière : refusé tant que la table porte une ligne — elle garde la seule trace de
 la clé de chaque objet, que le stockage garderait sans que rien ne le désigne. Vide, elle
 part.

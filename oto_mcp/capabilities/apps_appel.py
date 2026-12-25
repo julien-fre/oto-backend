@@ -1276,6 +1276,13 @@ def _ajout_neutre(ctx: ResolvedCtx, app: dict, alias: Optional[str],
                        "This row can't be added: it collides with an existing row.")
 
 
+# Obligatoire avant l'accord d'un retrait : l'écran hôte la montre (`docs/apps.md`, « La
+# trace des retraits »).
+_TRACE_DU_RETRAIT = (f" This deletion is recorded under your name for "
+                     f"{db.apps.SUPPRESSIONS_MOIS} months. The organization's administrators "
+                     "can view it.")
+
+
 def _comme(preteur: Optional[str]) -> str:
     """Sous quels droits un geste écrit, tel que le résumé de l'hôte le dit."""
     return ("with the access this app lends (recorded as your change)" if preteur
@@ -1611,8 +1618,7 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             {"table": inp.table, "table_id": ns, "row_id": inp.row_id, "file_id": int(f["id"])},
             {"file": {"name": f["name"], "size": int(f["size"]), "media_type": f["media_type"]}},
             f"Delete the file “{f['name']}” from row {inp.row_id} of table “{inp.table}”, "
-            f"{_comme(preteur)}. File deletions are recorded with who made them for "
-            f"{db.apps.SUPPRESSIONS_MOIS} months.")
+            f"{_comme(preteur)}." + _TRACE_DU_RETRAIT * db.apps.row_file_traced(int(ns)))
 
     if inp.action == "upload_file":
         name, size, media_type = _annonce(app, inp.file)

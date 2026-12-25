@@ -380,7 +380,9 @@ CREATE TABLE IF NOT EXISTS app_row_files (
     -- L'app par laquelle il est arrivé : une provenance, pas un propriétaire — l'app
     -- supprimée, le fichier reste à sa ligne.
     app_id BIGINT REFERENCES apps(id) ON DELETE SET NULL,
-    uploaded_by TEXT,
+    -- Qui l'a déposé. Son compte effacé, la colonne se vide : le fichier reste à sa ligne,
+    -- sans rien qui désigne la personne.
+    uploaded_by TEXT REFERENCES users(sub) ON DELETE SET NULL,
     s3_key TEXT NOT NULL,
     name TEXT NOT NULL,
     media_type TEXT NOT NULL,

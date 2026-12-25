@@ -153,6 +153,7 @@ def s(monkeypatch):
     monkeypatch.setattr(db.apps, "delete_row_files", lambda ids: len(
         [rec["files"].pop(i) for i in list(ids) if i in rec["files"]]))
     monkeypatch.setattr(db.apps, "row_file_forget", lambda i, by: rec["files"].pop(i))
+    monkeypatch.setattr(db.apps, "row_file_traced", lambda ns: rec.get("trace", True))
     return rec
 
 
@@ -370,8 +371,14 @@ def test_retirer_un_fichier_est_un_geste(s):
     assert "mandat.pdf" in resume["text"] and resume["action"] == "delete_file"
     # Obligatoire avant l'accord : la durée dite est celle de la purge.
     assert resume["text"].endswith(
-        " File deletions are recorded with who made them for 12 months.")
+        " This deletion is recorded under your name for 12 months. "
+        "The organization's administrators can view it.")
     assert db.apps.SUPPRESSIONS_MOIS == 12
+    # Un tableau sans aucune org ne garde pas de trace : rien à annoncer.
+    s["trace"] = False
+    muet = C._consent(CTX, C.AppCallInput(app_id=5, action="delete_file", table="dossiers",
+                                          row_id="d1", file_id=fid))["summary"]["text"]
+    assert "recorded" not in muet and "administrators" not in muet and muet.endswith(".")
     # Un collègue qui écrit la ligne peut retirer ce que le lecteur a déposé.
     out = supprimer(fid, ctx=AUTRE_CTX)
     assert out["files"][0]["id"] == fid
