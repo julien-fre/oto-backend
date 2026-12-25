@@ -245,6 +245,15 @@ def monde(monkeypatch):
     monkeypatch.setattr(db, "get_transcription_job", _get_job)
     monkeypatch.setattr(db, "mark_transcription_job_done", _mark_done)
     monkeypatch.setattr(db, "mark_transcription_job_failed", _mark_failed)
+    # La fin réussie demande le retrait de l'audio dans la file, qui vit en base : ici en
+    # mémoire (le vrai chemin : `test_transcription_audio_live.py`).
+    from contextlib import nullcontext
+
+    from oto_mcp import objets_a_retirer, transcription_worker
+    monkeypatch.setattr(transcription_worker, "transaction_d_ecriture", nullcontext)
+    monkeypatch.setattr(db.objets_a_retirer, "noter", lambda cles, **kw: None)
+    monkeypatch.setattr(objets_a_retirer, "reprendre",
+                        lambda cles: [media_store.delete_by_key(c) for c in cles])
     monkeypatch.setattr(db, "insert_tool_call", lambda row: etat["journal"].append(row))
     monkeypatch.setattr(session_org, "note_call_trace",
                         lambda **kw: etat["traces"].append(kw))

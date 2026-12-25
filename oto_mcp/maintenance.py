@@ -1045,7 +1045,8 @@ def transcriptions(*, dry_run: bool = False) -> dict:
 
 def transcriptions_audio(*, dry_run: bool = False) -> dict:
     """L'audio de travail qui a survécu à la fin de son travail (processus arrêté en plein
-    appel, purge refusée par le stockage) : retiré, toutes versions. Un travail en file ou
+    appel, purge refusée par le stockage) : effacé. Ses anciennes versions ne partent aussitôt
+    que si la fin réussie l'a demandé (`transcription_worker._conclure`). Un travail en file ou
     en cours garde le sien. Celui d'un travail d'avant la règle attend
     `OTO_TRANSCRIPTIONS_ANCIENNES` ; un objet qu'aucun travail ne désigne est compté,
     jamais retiré : rien ne dit ici à qui il est. Un effacement refusé est compté, gardé dans
@@ -1062,7 +1063,7 @@ def transcriptions_audio(*, dry_run: bool = False) -> dict:
            **{nom: len(v) for nom, v in sort.items()}}
     if dry_run:
         return {**out, "a_retirer": len(a_retirer)}
-    file_de_retrait.noter(a_retirer, toutes_versions=True)
+    file_de_retrait.noter(a_retirer)
     bilan = objets_a_retirer.reprendre(a_retirer)
     return {**out, "retires": bilan.retires, **bilan.comptes()}
 

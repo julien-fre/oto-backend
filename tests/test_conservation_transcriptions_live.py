@@ -201,8 +201,7 @@ def test_l_audio_reste_apres_la_fin_est_retire_sauf_l_ancien_et_le_vivant(
     objets = [f"transcription-jobs/1/{x}/a" for x in "fvos"]
     retires: list[str] = []
     monkeypatch.setattr(media_store, "cles_sous", lambda p: list(objets))
-    monkeypatch.setattr(media_store, "supprimer_toutes_versions",
-                        lambda k: retires.append(k) or 1)
+    monkeypatch.setattr(media_store, "delete_by_key", retires.append)
     a_blanc = maintenance.transcriptions_audio(dry_run=True)
     assert a_blanc["a_retirer"] == 1 and not retires
     assert (a_blanc["vivant"], a_blanc["ancien"], a_blanc["sans_travail"]) == (1, 1, 1)
@@ -217,8 +216,7 @@ def test_l_audio_reste_apres_la_fin_est_retire_sauf_l_ancien_et_le_vivant(
     def refuse_le_premier(cle):
         if cle.endswith("f/a"):
             raise media_store.MediaError(500, "delete_failed", "AccessDenied")
-        return 1
-    monkeypatch.setattr(media_store, "supprimer_toutes_versions", refuse_le_premier)
+    monkeypatch.setattr(media_store, "delete_by_key", refuse_le_premier)
     out = maintenance.transcriptions_audio()
     assert (out["retires"], out["refuses"], out["non_essayes"]) == (1, 1, 0)
     from oto_mcp import db
