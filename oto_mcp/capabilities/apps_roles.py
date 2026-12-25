@@ -9,8 +9,10 @@ manifeste pour qui le tient, jamais plus :
 - `tables` : absent = tous les tableaux du manifeste ; présent = ceux-là SEULS, chacun
   `true` (tel que déclaré) ou `{fields?, set?, add?, remove?, files?}`, dont chaque clé
   ABSENTE hérite du manifeste et chaque clé PRÉSENTE en est un sous-ensemble (`set: {}`,
-  `add: []`, `remove: false` : aucune écriture ; `files: false` : aucun fichier joint aux
-  lignes, ni lu ni déposé) ;
+  `add: []`, `remove: false` : aucune écriture). Les fichiers joints aux lignes : hérités,
+  ils se lisent, et se joignent ou se retirent si le rôle écrit déjà dans le tableau ;
+  `files: true` écrit dans le rôle les ouvre en écriture à lui seul, `files: false` les
+  ferme, lecture comprise ;
 - `agents` : absent = ceux du manifeste ; présent = une liste de noms, ou
   `{nom: true | {run?, input?}}` (`run: false` : lire ses runs sans le lancer) ;
 - `recipes` : absent = celles du manifeste, sauf une recette qui écrit dans un tableau que
@@ -356,6 +358,20 @@ def champs_de_perimetre(clean: dict) -> dict[str, set[str]]:
     return out
 
 
+def joint(t: dict) -> bool:
+    """Ce tableau, vu par un rôle, laisse-t-il joindre et retirer des fichiers ?"""
+    return bool(t.get("files")) and t.get("attach") is not False
+
+
+def _fichiers_du_role(t: dict, spec: dict) -> dict:
+    """`attach: false` sur un tableau à fichiers que le rôle lit sans les changer : il n'y
+    écrit rien d'autre (`set`, `add`, `remove`) et ne dit pas `files: true` lui-même."""
+    if not t.get("files") or spec.get("files") is True or any(
+            t.get(k) for k in ("set", "add", "remove")):
+        return t
+    return {**t, "attach": False}
+
+
 def resserrer(manifest: dict, role: Optional[str]) -> dict:
     """Le manifeste vu par qui tient `role` (None = le manifeste entier), SANS la
     définition des rôles. Ne fait que retirer."""
@@ -364,9 +380,11 @@ def resserrer(manifest: dict, role: Optional[str]) -> dict:
     if r is None:
         return m
     tables = manifest.get("tables") or {}
-    if "tables" in r:
-        tables = {a: {**tables[a], **spec} for a, spec in r["tables"].items() if a in tables}
-    m["tables"] = tables
+    du_role = r.get("tables")
+    if du_role is not None:
+        tables = {a: {**tables[a], **spec} for a, spec in du_role.items() if a in tables}
+    m["tables"] = {a: _fichiers_du_role(t, (du_role or {}).get(a) or {})
+                   for a, t in tables.items()}
     agents = manifest.get("agents") or {}
     if "agents" in r:
         out = {}

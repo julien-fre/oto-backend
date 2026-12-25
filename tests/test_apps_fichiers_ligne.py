@@ -199,6 +199,19 @@ def test_un_role_retire_les_fichiers_d_un_tableau_jamais_ne_les_ajoute():
     assert m["tables"]["a"]["files"] is False
 
 
+@pytest.mark.parametrize("spec, joint", [
+    (True, True), ({"set": {}}, False), ({"set": {}, "files": True}, True),
+    ({"files": False}, False)])
+def test_un_role_joint_s_il_ecrit_deja_ou_s_il_le_dit(spec, joint):
+    t = {"table": "12", "fields": None, "set": {"s": ["a"]}, "add": [], "files": True}
+    clean, problems = apps_manifeste.forme({
+        "tables": {"a": t}, "default_role": "r", "roles": {"r": {"tables": {"a": spec}}}})
+    assert not problems
+    assert apps_roles.joint(apps_roles.resserrer(clean, "r")["tables"]["a"]) is joint
+    # Sans rôle — un éditeur de l'app — le manifeste entier.
+    assert apps_roles.joint(apps_roles.resserrer(clean, None)["tables"]["a"]) is True
+
+
 # ── Joindre, lister, télécharger ───────────────────────────────────────────────
 
 def test_joindre_un_fichier_a_une_ligne(s):

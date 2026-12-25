@@ -61,7 +61,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from .apps_roles import resserrer
+from .apps_roles import joint, resserrer
 
 CODE = "app_security_standard"
 # Au plus ce nombre de violations détaillées dans le message (toutes dans `details`).
@@ -201,7 +201,8 @@ def gestes(t: dict) -> list[str]:
     t = t or {}
     out = [k for k in ("set", "add") if t.get(k)]
     out += sorted(k for k, v in t.items()
-                  if k not in _LECTURE and k not in ("set", "add") and v not in
+                  if k not in _LECTURE and k not in ("set", "add")
+                  and (k != "files" or joint(t)) and v not in
                   (None, False, [], {}, ""))
     return out
 
@@ -227,7 +228,7 @@ def _v(regle: str, table: Optional[str], ops: list[str], role: Optional[str], fi
 
 def _lecture_seule(role: str, alias: str) -> str:
     return (f'in roles.{role}.tables set "{alias}": {{"set": {{}}, "add": []'
-            + '} (and "remove": false, "files": false if declared). If roles.' + role + " has no `tables` "
+            + '} (and "remove": false if declared, and no "files": true). If roles.' + role + " has no `tables` "
             "key yet, add one listing EVERY table the role keeps (`true` keeps a table as "
             "declared): a `tables` key opens only the tables it names.")
 
@@ -388,10 +389,11 @@ def roles_a_declarer(manifest: dict) -> Optional[str]:
     if m.get("roles") or not ecrit(m):
         return None
     tables = m.get("tables") or {}
-    # `remove` et `files` s'héritent du manifeste : l'exemple les retire là où ils sont
-    # déclarés, sinon le rôle par défaut qu'il propose écrirait encore.
+    # `remove` s'hérite du manifeste : l'exemple le retire là où il est déclaré, sinon le
+    # rôle par défaut qu'il propose écrirait encore. Un rôle qui n'écrit rien lit les
+    # fichiers joints sans les changer : rien à retirer.
     vues = ", ".join(f'"{a}": {{"set": {{}}, "add": []'
-                     + "".join(f', "{k}": false' for k in ("remove", "files") if tables[a].get(k))
+                     + (', "remove": false' if tables[a].get("remove") else "")
                      + "}" if gestes(tables[a])
                      else f'"{a}": true' for a in sorted(tables))
     return ('"roles": {"viewer": {"label": "Viewer", "tables": {' + vues + '}}, '

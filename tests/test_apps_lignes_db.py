@@ -838,8 +838,8 @@ ANNONCE = {"name": "mandat.pdf", "size": len(PDF), "media_type": "application/pd
 
 @pytest.fixture
 def dossiers(monde, monkeypatch):
-    """Le même monde, où l'app garde des fichiers sur `fiches` et n'y écrit rien d'autre :
-    l'accès par l'app se rouvre (il vaut `write` par `files` seul). Stockage remplacé."""
+    """Le même monde, où l'app garde des fichiers sur `fiches` et n'y écrit rien d'autre,
+    sauf les rôles `partner` et `contact`, qui disent les joindre (`files: true`) : l'accès par l'app se rouvre (il vaut `write` par `files` seul). Stockage remplacé."""
     from oto_mcp import db, media_store
     m = monde
     objets = {}
@@ -859,6 +859,9 @@ def dossiers(monde, monkeypatch):
     manifeste = db.apps.get_for_call(m["app"])["manifest"]
     manifeste["tables"]["fiches"].update(set={}, add=[], files=True)
     manifeste["tables"]["fiches"].pop("remove")
+    for r in ("partner", "contact"):
+        manifeste["roles"][r]["tables"] = {"fiches": {"files": True}}
+    manifeste["roles"]["lit"] = {"rows": {"fiches": {"partner_id": "$share"}}}
     manifeste["roles"]["sans"] = {"tables": {"fiches": {"files": False}},
                                   "rows": {"fiches": {"partner_id": "$share"}}}
     _manifeste(m, manifeste)
@@ -983,6 +986,31 @@ def test_fichiers_un_role_les_ferme_et_l_editeur_l_essaie(dossiers):
     assert _apps(m, m["p2"], op="get")["app"]["manifest"]["tables"]["fiches"]["files"] is True
 
 
+def test_fichiers_un_role_qui_n_ecrit_pas_le_tableau_les_lit_seulement(dossiers):
+    """Hérités, les fichiers se lisent ; joindre et retirer sont refusés dès la demande de
+    consentement, et ce que l'API rend le dit d'avance à la page."""
+    m = dossiers
+    f = _joindre(m, m["p1"], m["a"])
+    ouvert = _appel(m, m["p1"], action="list_files", table="fiches", row_id=m["a"])
+    assert (ouvert["can_attach"], ouvert["can_delete"]) == (True, True)
+    _apps(m, m["auteur"], op="set_role", principal_type="user", principal_id=m["p1"], role="lit")
+    vu = _appel(m, m["p1"], action="list_files", table="fiches", row_id=m["a"])
+    assert [x["id"] for x in vu["files"]] == [f["id"]]
+    assert (vu["can_attach"], vu["can_delete"]) == (False, False)
+    assert _appel(m, m["p1"], action="file_url", table="fiches", row_id=m["a"],
+                  file_id=f["id"])["url"]
+    for corps in ({"action": "upload_file", "file": ANNONCE},
+                  {"action": "delete_file", "file_id": f["id"]}):
+        e = _refus(_consentir, m, m["p1"], table="fiches", row_id=m["a"], **corps)
+        assert (e.status, e.code) == (403, "files_read_only")
+    fiches = _apps(m, m["p1"], op="get")["app"]["manifest"]["tables"]["fiches"]
+    assert fiches["files"] is True and fiches["attach"] is False
+    assert "attach" not in _apps(m, m["p2"], op="get")["app"]["manifest"]["tables"]["fiches"]
+    # La ligne du voisin reste fermée, en lecture comme en écriture.
+    assert _refus(_appel, m, m["p1"], action="list_files", table="fiches",
+                  row_id=m["b"]).code == "row_not_found"
+
+
 def test_fichiers_un_partage_voir_les_lit_sans_en_joindre(dossiers):
     from oto_mcp import db
     m = dossiers
@@ -991,6 +1019,8 @@ def test_fichiers_un_partage_voir_les_lit_sans_en_joindre(dossiers):
     assert _fichiers(m, m["p1"], m["a"]) == [f["id"]]
     assert _appel(m, m["p1"], action="file_url", table="fiches", row_id=m["a"],
                   file_id=f["id"])["url"].startswith("https://objets.test/")
+    assert _appel(m, m["p1"], action="list_files", table="fiches",
+                  row_id=m["a"])["can_attach"] is False
     e = _refus(_consentir, m, m["p1"], action="delete_file", table="fiches", row_id=m["a"],
                file_id=f["id"])
     assert e.code == "app_view_only"

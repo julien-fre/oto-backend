@@ -90,8 +90,8 @@ qu'un rôle existe. Chaque rôle **resserre** le manifeste, jamais plus :
 
 - `tables` absent = tous les tableaux déclarés ; présent = ceux-là seuls, chacun `true`
   ou `{fields?, set?, add?, remove?, files?}` — une clé absente hérite du manifeste, une
-  clé présente en est un sous-ensemble (`set: {}`, `add: []`, `remove: false`, `files:
-  false` : aucune écriture ; ce dernier ferme aussi la lecture des fichiers joints). Jugé à l'écriture
+  clé présente en est un sous-ensemble (`set: {}`, `add: []`, `remove: false` : aucune
+  écriture ; `files` : voir « Des fichiers sur une ligne »). Jugé à l'écriture
   (`apps_manifeste.forme`) : un rôle qui nomme ce que le manifeste n'ouvre pas est
   refusé, 400 `invalid_manifest` ; ses champs sont jugés contre le schéma comme ceux
   du manifeste.
@@ -1086,14 +1086,20 @@ la ligne d'un tableau, gardés tant que la ligne existe, ouverts à quiconque vo
 ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à leur place.
 
 - **Le manifeste les déclare par tableau** : `tables: {dossiers: {table, fields, files:
-  true}}` (absent ou `false` : rien). Un rôle les retire d'un tableau par
-  `roles.<r>.tables.<t>.files: false`, jamais ne les ajoute — et c'est tout ou rien : ni
-  lus ni déposés. Le `files` d'un rôle (sans tableau) ne vaut que pour les fichiers d'app.
+  true}}` (absent ou `false` : rien). Un rôle qui écrit dans le tableau (`set`, `add` ou
+  `remove`) joint et retire ; un rôle qui n'y écrit rien les LIT seulement. Le rôle peut
+  dire le contraire : `roles.<r>.tables.<t>.files: true` lui ouvre l'écriture des fichiers
+  à elle seule, `files: false` les lui ferme, lecture comprise. Jamais il ne les ajoute à
+  un tableau qui n'en garde pas. Sans rôles, ou pour un éditeur de l'app : `files: true`
+  du manifeste ouvre tout. Le `files` d'un rôle (sans tableau) ne vaut que pour les fichiers d'app.
 - **Une écriture pour le standard de sécurité** (`apps_garde_fous.gestes`) : sur une app
-  exposée, un tableau `files: true` demande des `roles`, et le rôle par défaut l'écarte
-  (`files: false`) ou borne ses lignes (`rows`). Aucun rôle ne dit « lire les fichiers
-  sans en joindre » : c'est un partage VOIR auquel on pose un rôle qui garde `files`
-  (`op=set_role`) — Voir ne fait aucun geste.
+  exposée, un tableau `files: true` demande des `roles`, et le rôle par défaut les lit
+  sans en joindre (il n'écrit rien dans le tableau), ou borne ses lignes (`rows`).
+- **Ce que la page en sait** : le manifeste servi à un lecteur porte `attach: false` sur un
+  tableau dont son rôle lit les fichiers sans les changer ; `list_files` d'une ligne rend
+  `can_attach` et `can_delete`, jugés pour ce lecteur (rôle, partage Utiliser, droit
+  d'écrire le tableau). Un geste tenté quand même : 403 `files_read_only`, dès la demande
+  de consentement.
 - **Ils appartiennent à la ligne** (`app_row_files` : tableau, ligne, app de provenance,
   déposant, clé, nom, type, taille ; octets sous `app-files/<app_id>/…`). Toute app qui
   déclare le tableau avec `files: true` montre les mêmes fichiers ; supprimer l'app de
@@ -1109,7 +1115,7 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   parties du multipart) et `delete_file` (`table`, `row_id`, `file_id` — un geste, son
   jeton ne vaut que pour CE fichier). Use + consentement, comme `write_cell` ; le tableau
   en écriture pour le lecteur (ou l'accès par l'app, qui ouvre l'écriture dès que le
-  tableau déclare `set`, `add` ou `files`, ou le prêt). Qui peut écrire la ligne retire
+  tableau déclare `set`, `add` ou `files`, ou le prêt) ; et un rôle qui y joint (ci-dessus). Qui peut écrire la ligne retire
   n'importe lequel de ses fichiers, pas seulement les siens.
 - **Mêmes types et même taille** que les fichiers d'app (20 Mo, jugés sur les octets).
   **Plafonds à l'org, pas au lecteur** : 200 fichiers par ligne (413 `row_files_full`),

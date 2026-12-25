@@ -349,6 +349,9 @@ class AppCallOut(BaseModel):
     runs: Optional[list[AppRun]] = None
     run: Optional[AppRun] = None
     files: Optional[list[AppFile]] = None
+    # list_files d'une ligne : ce lecteur peut-il y joindre un fichier, en retirer un.
+    can_attach: Optional[bool] = None
+    can_delete: Optional[bool] = None
     # file_url : un lien signé, court, qui télécharge le fichier.
     url: Optional[str] = None
     name: Optional[str] = None
@@ -1741,6 +1744,7 @@ def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
     requête qu'une lecture de l'app (son périmètre de lignes + `_id`), sous les droits
     mêmes du geste (`_sous`). Toujours cherchée, périmètre ou non : une ligne absente et
     une ligne hors du périmètre rendent le même 404 `row_not_found`."""
+    from . import apps_roles
     from .datastore import rows as R
 
     if not alias:
@@ -1749,6 +1753,10 @@ def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
     if isinstance(t, dict) and not t.get("files"):
         raise _refus(403, "files_not_allowed",
                      f"This app keeps no files on the rows of “{alias}”.")
+    if want == "write" and isinstance(t, dict) and not apps_roles.joint(t):
+        raise _refus(403, "files_read_only",
+                     f"You can open the files on the rows of “{alias}”, not add or delete one: "
+                     "your role doesn't change this table.")
     if not isinstance(row_id, str) or not row_id or len(row_id) > 200:
         raise _refus(400, "missing_row_id", "Name the row: `row_id`, with its `table`.")
     ns, t, preteur = _table(app, alias, ctx.sub, want)
@@ -1761,6 +1769,20 @@ def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
     if not trouve.get("rows"):
         raise AuthzDenied(404, "row_not_found")
     return ns, t, preteur
+
+
+def _peut_joindre(ctx: ResolvedCtx, app: dict, alias: Optional[str]) -> bool:
+    """Ce lecteur peut-il joindre et retirer des fichiers sur les lignes de ce tableau :
+    de quoi montrer les boutons ou non. L'appel rejuge, comme tout geste."""
+    from . import apps_roles
+    if (not apps_roles.joint(app["manifest"]["tables"][alias])
+            or not peut_cliquer(ctx.sub, int(app["id"]))):
+        return False
+    try:
+        _table(app, alias, ctx.sub, "write")
+    except AuthzDenied:
+        return False
+    return True
 
 
 def _fichier_de_ligne(r: dict, alias: Optional[str], viewer: str) -> dict:
@@ -2305,6 +2327,7 @@ def _par_l_app(sub: str, app: dict):
     seulement si l'app y écrit (`set`, `add`, `remove` ou `files`). Lu une fois par
     tableau et par appel."""
     from ..datastore import par_l_app
+    from . import apps_roles
 
     tables = {str(t.get("table")): t for t in (app["manifest"].get("tables") or {}).values()
               if isinstance(t, dict)}
@@ -2332,7 +2355,7 @@ def _par_l_app(sub: str, app: dict):
                 d = None
             t = tables[ns]
             if d == "write" and not (t.get("set") or t.get("add") or t.get("remove")
-                                     or t.get("files")):
+                                     or apps_roles.joint(t)):
                 d = "read"
             vus[ns] = d
         return vus[ns]
@@ -2497,7 +2520,9 @@ def _fichiers_de_la_ligne(ctx: ResolvedCtx, app: dict, inp: AppCallInput, o: dic
     if inp.action == "list_files":
         rows = db.apps.row_files_of(int(ns), str(inp.row_id),
                                     min(max(_entier(o, "limit", 50), 1), MAX_ROW_FILES))
-        return {"files": [_fichier_de_ligne(r, inp.table, ctx.sub) for r in rows]}
+        change = _peut_joindre(ctx, app, inp.table)
+        return {"files": [_fichier_de_ligne(r, inp.table, ctx.sub) for r in rows],
+                "can_attach": change, "can_delete": change}
     if inp.file_id is None:
         raise _refus(400, "missing_file_id", "`file_id` is required.")
     f = db.apps.row_file_of(int(ns), str(inp.row_id), int(inp.file_id))
@@ -2633,6 +2658,9 @@ CAPABILITIES += [
                           "affiche le résumé, puis renvoie le geste après l'accord du "
                           "lecteur (le jeton n'est pas brûlé)"),
             apps_recettes_ouvertes.REFUS,
+            DeclaredError(403, "files_read_only",
+                          "delete_file : le rôle du lecteur lit les fichiers des lignes de "
+                          "ce tableau sans les changer (il n'y écrit rien)"),
             DeclaredError(503, "file_not_deleted",
                           "delete_file : le stockage a refusé le retrait — le fichier est "
                           "toujours joint à la ligne"),
@@ -2673,6 +2701,10 @@ CAPABILITIES += [
             DeclaredError(403, "app_view_only",
                           "le lecteur ne tient que View (`viewer`) : un geste exige Use "
                           "(`contributor`), Edit ou Manage"),
+            DeclaredError(403, "files_read_only",
+                          "upload_file ou delete_file sur une ligne : le rôle du lecteur "
+                          "lit ces fichiers sans les changer (il n'écrit rien dans le "
+                          "tableau)"),
             DeclaredError(413, "viewer_storage_full",
                           "upload_file : le lecteur garde déjà 5 Go de fichiers, toutes "
                           "apps confondues"),
