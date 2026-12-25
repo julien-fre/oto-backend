@@ -1010,9 +1010,15 @@ def _run(job: dict, viewer: str, resultats: dict) -> dict:
             "note": note[:MAX_NOTE] if isinstance(note, str) else None}
 
 
-def _empreinte(inp: AppCallInput) -> str:
+#: Ce qu'un lancement de recette vise, lu dans le manifeste SERVI : l'accord porte dessus.
+_CIBLE_DE_RECETTE = ("slug", "version", "table_id")
+
+
+def _empreinte(inp: AppCallInput, resume: Optional[dict] = None) -> str:
     """Les arguments du geste, tels que le serveur les lit — jamais une empreinte
-    envoyée par le client."""
+    envoyée par le client. `resume` : ce que le serveur vient de juger ; pour une recette
+    (il y est exigé), sa cible y entre : une app réécrite entre l'accord et l'appel lance
+    autre chose."""
     corps = {k: getattr(inp, k) for k in ("action", "table", "agent", "row_id", "field",
                                            "value", "expected_revision", "values", "input",
                                            "files", "file")}
@@ -1020,6 +1026,8 @@ def _empreinte(inp: AppCallInput) -> str:
         # Un jeton émis pour CES paramètres ne se brûle pas sur d'autres. Absentes hors
         # d'une recette, l'empreinte des autres gestes ne change pas.
         corps["recipe"], corps["params"] = inp.recipe, inp.params
+    if inp.action == "start_recipe":
+        corps["cible"] = {k: resume["target"].get(k) for k in _CIBLE_DE_RECETTE}
     if inp.as_role is not None:
         # Un jeton émis sous un rôle essayé ne se brûle que sous ce rôle.
         corps["as_role"] = inp.as_role
@@ -1751,7 +1759,7 @@ def _consent(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
         _, resume = _geste(ctx, app, inp)
     jeton = secrets.token_urlsafe(32)
     ttl = CONSENT_TTL_UPLOAD if inp.action == "upload_file" else CONSENT_TTL
-    db.apps.consent_issue(int(app["id"]), ctx.sub, inp.action, _empreinte(inp),
+    db.apps.consent_issue(int(app["id"]), ctx.sub, inp.action, _empreinte(inp, resume),
                           _hash_jeton(jeton), ttl)
     return {"consent": jeton, "expires_in": ttl, "gestures": GESTES_PAR_ACCORD,
             "summary": resume, "confirm": accord_exige(app)}
@@ -2088,7 +2096,7 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
                      "Files are sent to POST /api/me/apps/{app_id}/files, with the consent.")
 
     if inp.action in GESTES:
-        faire, _ = _geste(ctx, app, inp)
+        faire, resume = _geste(ctx, app, inp)
         if not inp.consent:
             raise _refus(403, "consent_required",
                          "This gesture needs the viewer's consent: ask "
@@ -2097,7 +2105,7 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
         exiger_confirmation(app, inp.confirmed)
         g = geste.courant()
         consent_id = db.apps.consent_burn(int(app["id"]), ctx.sub, inp.action,
-                                          _empreinte(inp), _hash_jeton(inp.consent),
+                                          _empreinte(inp, resume), _hash_jeton(inp.consent),
                                           g.geste_id if g else None)
         if consent_id is None:
             raise _refus(403, "consent_invalid",
