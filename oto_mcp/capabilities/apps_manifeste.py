@@ -383,6 +383,33 @@ def auteur(sub: str, project_org: Optional[int], clean: dict) -> list[str]:
     return problems
 
 
+def recettes_a_signaler(org: Optional[int], manifest: Optional[dict]) -> list[str]:
+    """Les avertissements d'une écriture sur ses recettes, lus dans la version ÉPINGLÉE :
+    celle qui ne tourne que pour qui l'a publiée. Un refus de l'écriture se dit ailleurs
+    (`_recettes_de_l_auteur`)."""
+    from . import _declencheur_recette as R
+    from ._types import AuthzDenied
+
+    out: list[str] = []
+    recettes = (manifest or {}).get("recipes") or {}
+    if org is None:
+        return out
+    for alias, r in recettes.items():
+        try:
+            _, v = R._fiche_et_version(int(org), r["slug"], r.get("version"))
+        except AuthzDenied:  # noqa: SILENT — la recette n'est plus là : dit au lancement
+            continue
+        publieur = v.get("decided_by")
+        # Un compte vide ne publie rien : seule reste la règle « pour tous ».
+        if not R.tourne_pour(int(org), v, ""):
+            out.append(f"Recipe “{alias}”: version {v['version']} of `{r['slug']}` was "
+                       f"published by {R.nom_du_compte(publieur) or 'an unknown account'}, "
+                       "who isn't an org admin: this app runs it for them only. To open it "
+                       "to every viewer, an org admin publishes it (`oto_recipe op=publish "
+                       f"slug={r['slug']} version={v['version']}`).")
+    return out
+
+
 def _recettes_de_l_auteur(sub: str, org: Optional[int], clean: dict) -> list[str]:
     """Chaque recette déclarée : une recette de l'org de l'app, à une version PUBLIÉE —
     épinglée ici dans `clean` (celle passée, sinon la publiée du moment) —, des `params`

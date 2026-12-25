@@ -54,7 +54,8 @@ def s(monkeypatch):
            "versions": {("brouillons-factures", 3): CORPS_DECLARATIF,
                         ("export-csv", 1): CORPS_CODE},
            "worker": True, "en_vol": 0, "jobs": [], "consents": {}, "results": {},
-           "enfiles": [], "publieur": AUTEUR, "outils": ["oto_recipe", "data_write"]}
+           "enfiles": [], "publieur": AUTEUR, "admins": {AUTEUR},
+           "outils": ["oto_recipe", "data_write"]}
 
     monkeypatch.setattr(ownership, "can_access", lambda sub, rtype, rid, want="read":
                         rtype == "app" and sub in (LECTEUR, AUTRE))
@@ -66,7 +67,8 @@ def s(monkeypatch):
     monkeypatch.setattr(C, "org_de_l_app", lambda app: ORG)
     monkeypatch.setattr(C, "tableau_de_l_org", lambda ns, org: org == ORG)
     monkeypatch.setattr(org_store, "get_org_role",
-                        lambda org, sub: "member" if org == ORG and sub in rec["membres"] else None)
+                        lambda org, sub: None if org != ORG or sub not in rec["membres"]
+                        else "org_admin" if sub in rec["admins"] else "org_member")
 
     def fiche_et_version(org, slug, version):
         corps = rec["versions"].get((slug, version))
@@ -258,6 +260,46 @@ def test_le_worker_rejoue_exactement_la_charge(s, monkeypatch):
         REC._exiger_la_recette_du_travail(
             REC.RecipeInput(op="run", slug=r["slug"], scope="org", version=r["version"],
                             params={"mois": "autre"}, datastore=r["datastore"]), 88)
+
+
+# ── Qui a publié la version ────────────────────────────────────────────────
+
+def test_la_version_d_un_membre_ne_tourne_que_pour_lui(s):
+    s["membres"].add(AUTRE)
+    s["publieur"] = AUTRE
+    e = refus(consent, **LANCER)
+    assert (e.status, e.code) == (403, "recipe_version_not_approved")
+    assert "collegue@example.test" in e.message
+    assert "op=publish slug=brouillons-factures version=3" in e.message
+    assert s["consents"] == {}
+    s["publieur"] = LECTEUR
+    assert consent(**LANCER)["consent"]
+
+
+@pytest.mark.parametrize("perdu", ["admins", "membres"])
+def test_un_administrateur_qui_ne_l_est_plus_n_ouvre_plus_a_tous(s, perdu):
+    """Jugé au consentement ET à l'appel ; le jeton n'est pas brûlé."""
+    s["publieur"] = "chef"
+    s["membres"].add("chef")
+    s["admins"].add("chef")
+    jeton = consent(**LANCER)["consent"]
+    s[perdu].discard("chef")
+    assert refus(call, consent=jeton, confirmed=True, **LANCER).code == "recipe_version_not_approved"
+    assert refus(consent, **LANCER).code == "recipe_version_not_approved"
+    assert not next(iter(s["consents"].values()))["used"] and s["enfiles"] == []
+
+
+def test_une_version_sans_publieur_connu_ne_tourne_pas(s):
+    s["publieur"] = None
+    assert refus(consent, **LANCER).code == "recipe_version_not_approved"
+
+
+def test_l_ecriture_de_l_app_signale_la_version_d_un_membre(s):
+    assert M.recettes_a_signaler(ORG, MANIFEST) == []
+    s["publieur"] = AUTRE
+    dits = M.recettes_a_signaler(ORG, MANIFEST)
+    assert len(dits) == 2 and "“brouillons”" in dits[0] and "for them only" in dits[0]
+    assert M.recettes_a_signaler(ORG, {"tables": {}}) == []
 
 
 # ── L'accord explicite ─────────────────────────────────────────────────────

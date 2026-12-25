@@ -88,12 +88,12 @@ def _charge(job_id):
                                  "WHERE id = %s", (job_id,)).fetchone())
 
 
-def _publier(m, n):
+def _publier(m, n, par=None):
     from oto_mcp.db import recipes as R
     f = R.get_recipe("org", str(m["org"]), SLUG)
     v = R.propose_version(f["id"], expected_version=f["latest_version"], body=_corps(n),
-                          note=None, proposed_by=m["auteur"])
-    R.decide_version(f["id"], v, status="publiee", decided_by=m["auteur"], test_report=None)
+                          note=None, proposed_by=par or m["auteur"])
+    R.decide_version(f["id"], v, status="publiee", decided_by=par or m["auteur"], test_report=None)
     return v
 
 
@@ -230,6 +230,28 @@ def test_un_accord_vaut_pour_la_version_montree(monde):
     assert _refus(_call, m, m["lecteur"], consent=accord["consent"], confirmed=True,
                   **LANCER).code == "consent_invalid"
     assert db.apps.recipe_jobs_in_flight(m["org"], m["app"], "brouillons", m["lecteur"]) == 0
+    assert _charge(_lancer(m, m["lecteur"]))["payload"]["recipe"]["version"] == 2
+
+
+def test_la_version_d_un_membre_attend_un_administrateur(monde):
+    """Épinglée par l'app, elle ne tourne que pour qui l'a publiée ; publiée par un
+    administrateur, le même numéro s'ouvre à tous sans réécrire l'app."""
+    from oto_mcp import db, org_store
+    from oto_mcp.db import recipes as R
+    m = monde
+    _partager(m, "datastore_namespace", m["ns"], m["lecteur"], "editor")
+    collegue = f"col_{uuid.uuid4().hex[:8]}"
+    db.upsert_user(collegue, email=f"{collegue}@example.test")
+    org_store.add_org_member(m["org"], collegue, "org_member")
+    assert _publier(m, 2, par=collegue) == 2
+    rev = _app(m, m["auteur"], op="get")["app"]["rev"]
+    ecrite = _app(m, m["auteur"], op="update", expected_rev=rev, manifest=m["manifest"])
+    assert any(f"{collegue}@example.test" in w for w in ecrite["warnings"])
+    assert any(f"{collegue}@example.test" in w for w in _app(
+        m, m["auteur"], op="validate", manifest=m["manifest"])["warnings"])
+    assert _refus(_consent, m, m["lecteur"]).code == "recipe_version_not_approved"
+    f = R.get_recipe("org", str(m["org"]), SLUG)
+    R.decide_version(f["id"], 2, status="publiee", decided_by=m["auteur"], test_report=None)
     assert _charge(_lancer(m, m["lecteur"]))["payload"]["recipe"]["version"] == 2
 
 

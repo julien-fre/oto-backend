@@ -1263,6 +1263,13 @@ manifeste la déclare :
   n'écrit chez un tiers que ce qu'elle DÉCLARE (`writes`, `recipes/ecritures.py`), que le
   résumé montre. Une app ne déclare donc une recette que si tous ses lecteurs peuvent
   la jouer avec leurs propres droits.
+- **Qui a publié la version** : celle qu'un administrateur ACTUEL de l'org a publiée se
+  lance par tous ; celle d'un simple membre, par lui seul. Jugé pour le lecteur, au
+  consentement et à l'appel : sinon 403 `recipe_version_not_approved`, qui nomme le
+  publieur, et jamais une autre version à la place. L'écriture de l'app en avertit
+  l'auteur (`warnings`). Pour ouvrir à tous la version d'un membre, un administrateur la
+  publie lui-même (`oto_recipe op=publish slug=… version=…`) : le numéro ne change pas,
+  l'app n'est pas à réécrire.
 - **L'accord explicite** : `confirm: true` dès que la recette touche autre chose que le
   tableau de l'app (`content.reaches_beyond_app`) — un outil de connecteur, lecture
   comprise ; `data_rows`, dont le tableau ne se connaît qu'à l'exécution ; une écriture
