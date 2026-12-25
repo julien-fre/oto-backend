@@ -216,6 +216,7 @@ def test_la_derniere_org_partie_l_adresse_et_sa_copie_suivent(monkeypatch, org):
     retirees = []
     monkeypatch.setattr(media_store, "supprimer_toutes_versions",
                         lambda key: retirees.append(key) or 1)
+    monkeypatch.setattr(media_store, "refermer", lambda key: 0)
     autre = _org()
     seule, partagee = _url("seule"), _url("partagee")
     with db._connect() as conn:
@@ -243,11 +244,20 @@ def test_un_stockage_qui_refuse_garde_l_adresse_pour_le_tour_suivant(monkeypatch
     with db._connect() as conn:
         conn.execute("DELETE FROM images_connues_orgs WHERE empreinte = %s",
                      (ic.empreinte(u),))
+    monkeypatch.setattr(media_store, "refermer", refuse)
     monkeypatch.setattr(media_store, "supprimer_toutes_versions", refuse)
-    with pytest.raises(media_store.MediaError):
-        while reg.balayer():
-            pass
-    assert reg.etat_de(u)["etat"] == reg.COPIEE
+    v = _url("refus-aussi")
+    with db._connect() as conn:
+        reg.retenir(conn, [v], "app", org)
+        conn.execute("DELETE FROM images_connues_orgs WHERE empreinte = %s", (ic.empreinte(v),))
+    assert reg.balayer() == 1, "l'adresse sans copie part, le refus de l'autre ne la retient pas"
+    assert reg.etat_de(u)["etat"] == reg.COPIEE and reg.etat_de(v) is None
+    # Au tour suivant, elle laisse passer les autres ; une heure après, elle repart.
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", lambda key: 1)
+    assert reg.balayer() == 0
+    with db._connect() as conn:
+        conn.execute("UPDATE images_connues SET reservee_jusqu_a = NOW() - INTERVAL '1 second'")
+    assert reg.balayer() == 1 and reg.etat_de(u) is None
 
 
 def test_la_reprise_apprend_les_apps_d_avant_le_lot(monkeypatch, projet, org):

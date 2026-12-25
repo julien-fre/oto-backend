@@ -1094,6 +1094,12 @@ _REGLAGES: tuple[Variable, ...] = (
              "d'unités passées leur échéance (`credits_echeances.py`). N'écrit qu'en "
              "base, tous environnements.",
              ("oto_mcp/boucles_de_fond.py:185",)),
+    Variable("OTO_EFFACEMENTS_ANCIENS", Classe.REGLAGE, "0",
+             "`1` rouvre la purge des fichiers échus AVANT que la base ait la file des "
+             "objets à retirer (gros fichiers, fichiers d'app, pièces jointes de l'agent "
+             "intégré) : effacement DÉFINITIF pour les gros fichiers. Éteinte par défaut : "
+             "ils sont comptés et laissés en place (docs/projects.md).",
+             ("oto_mcp/db/objets_a_retirer.py:69",)),
     Variable("OTO_ALERTE_AGENTS_ENABLED", Classe.REGLAGE, "0",
              "Boucle de fond : prévient l'admin d'une org quand un de ses agents "
              "programmés est bloqué (`alerte_agents_bloques.py`) — AGIT sur un tiers "

@@ -47,7 +47,10 @@ Ils sont ici, chacun nommé, chacun jouable seul :
     oto-mcp maintenance copilot       purge des conversations de l'agent intégré sans vie
                                           depuis 30 jours (leurs annulations avec) et de
                                           ses jours de dépense de plus de 30 jours
-    oto-mcp maintenance app-files     purge des fichiers déposés dans une app depuis
+    oto-mcp maintenance app-files     passage sur la file des objets à retirer du stockage
+                                          (ce qui était échu avant elle attend
+                                          OTO_EFFACEMENTS_ANCIENS), où entrent les
+                                          fichiers déposés dans une app depuis
                                           30 jours (l'objet d'abord, puis la ligne)
     oto-mcp maintenance app-reads     purge du journal des lectures d'app au-delà de
                                           180 jours (jours UTC)
@@ -989,22 +992,27 @@ def copilot(*, dry_run: bool = False) -> dict:
     """Purge l'état de l'agent intégré (`docs/copilot.md`) : les conversations sans vie
     depuis `COPILOT_RETENTION_JOURS` jours — leurs annulations partent avec elles — et
     les jours de dépense plus anciens (le plafond ne lit que le jour courant), et les
-    fichiers joints du même âge — l'objet stocké d'abord, la ligne ensuite. Rien du
+    fichiers joints du même âge — la ligne passe dans la file des objets à retirer, qui la
+    garde tant que le stockage n'a pas effacé l'objet (`objets_a_retirer.py`). Rien du
     journal : chaque appel d'outil reste dans `tool_calls`. Ici et pas au boot : son
     coût suit la taille des tables."""
-    from . import media_store
-    from .db import copilot as store
-    pieces = store.pieces_purgeables(COPILOT_RETENTION_JOURS)
+    from . import objets_a_retirer
+    from .db import copilot as store, objets_a_retirer as file_de_retrait
+    seuil = file_de_retrait.pas_avant(MARGE_DES_PURGES, a_blanc=dry_run)
+    pieces = store.pieces_purgeables(COPILOT_RETENTION_JOURS, seuil)
+    anciens = store.pieces_anciennes(COPILOT_RETENTION_JOURS, seuil)
     if dry_run:
         return {"retention_days": COPILOT_RETENTION_JOURS,
                 **store.compter_purgeables(COPILOT_RETENTION_JOURS),
-                "attachments": len(pieces)}
-    for p in pieces:
-        media_store.delete_by_key(p["s3_key"])     # best-effort : un orphelin ne bloque rien
-    return {"retention_days": COPILOT_RETENTION_JOURS,
-            **store.purger(COPILOT_RETENTION_JOURS),
-            "attachments": store.oublier_pieces([p["id"] for p in pieces])}
+                "attachments": len(pieces), "attachments_anciens": anciens}
+    out = {"retention_days": COPILOT_RETENTION_JOURS, **store.purger(COPILOT_RETENTION_JOURS)}
+    cles = store.oublier_pieces([p["id"] for p in pieces])
+    return {**out, "attachments": len(cles), "attachments_anciens": anciens,
+            **objets_a_retirer.reprendre(cles).comptes()}
 
+
+#: Le retard d'une purge jouée chaque nuit (`db/objets_a_retirer.pas_avant`).
+MARGE_DES_PURGES = timedelta(hours=48)
 
 #: Ce qu'une app garde d'un fichier déposé par un lecteur : comme les pièces jointes de
 #: l'agent intégré (oto-backend#1420), décision du 28/10/2026.
@@ -1018,18 +1026,28 @@ def app_files(*, dry_run: bool = False) -> dict:
     """Purge les fichiers déposés dans une app (`docs/apps.md`, « Des fichiers pour les
     agents ») depuis `APP_FILES_RETENTION_JOURS` jours, et SANS ATTENDRE ceux dont l'app
     a été supprimée (`app_files.app_id ON DELETE SET NULL` : la ligne reste pour que son
-    objet soit retiré) : l'objet du stockage d'abord, puis la ligne. Un run déjà lancé a
-    reçu leur texte ; un `read_file` après la purge rend `unknown_file`."""
-    from . import media_store
-    from .db import apps as store
+    objet soit retiré) : la ligne passe dans la file des objets à retirer, puis l'objet part.
+    Un run déjà lancé a reçu leur texte ; un `read_file` après la purge rend `unknown_file`.
+
+    Joue ensuite un passage sur toute la file, celle de toutes les suppressions
+    (`objets_a_retirer.py`), et dit ce qui y reste (`file`)."""
+    from . import large_uploads, objets_a_retirer
+    from .db import apps as store, objets_a_retirer as file_de_retrait
+    seuil = file_de_retrait.pas_avant(MARGE_DES_PURGES, a_blanc=dry_run)
+    comptes = store.count_files_older_than(APP_FILES_RETENTION_JOURS, seuil)
     if dry_run:
-        return {"retention_days": APP_FILES_RETENTION_JOURS,
-                "purgeables": store.count_files_older_than(APP_FILES_RETENTION_JOURS)}
-    rows = store.files_older_than(APP_FILES_RETENTION_JOURS, APP_FILES_PAR_PASSAGE)
-    for r in rows:
-        media_store.delete_by_key(r["s3_key"])
-    return {"retention_days": APP_FILES_RETENTION_JOURS,
-            "purged": store.delete_files(r["id"] for r in rows)}
+        return {"retention_days": APP_FILES_RETENTION_JOURS, **comptes,
+                "gros_fichiers_anciens": large_uploads.anciens(a_blanc=True),
+                "file": file_de_retrait.compter()}
+    rows = store.files_older_than(APP_FILES_RETENTION_JOURS, APP_FILES_PAR_PASSAGE, seuil)
+    cles = store.delete_files(r["id"] for r in rows)
+    bilan = objets_a_retirer.reprendre(cles)
+    reprise = objets_a_retirer.reprendre()
+    return {"retention_days": APP_FILES_RETENTION_JOURS, "purged": len(cles),
+            "anciens": comptes["anciens"], **bilan.comptes(),
+            "gros_fichiers_anciens": large_uploads.anciens(),
+            "repris": {"retires": reprise.retires, **reprise.comptes()},
+            "file": file_de_retrait.compter()}
 
 
 def app_reads(*, dry_run: bool = False) -> dict:

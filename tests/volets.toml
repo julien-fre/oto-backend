@@ -795,6 +795,9 @@ sources = [
   "oto_mcp/csv_*.py",
   "oto_mcp/media_store.py",
   "oto_mcp/retrait_seau.py",
+  "oto_mcp/objets_a_retirer.py",
+  "oto_mcp/db/objets_a_retirer.py",
+  "oto_mcp/db/schema/stockage.py",
   "oto_mcp/transit.py",
   "oto_mcp/upload_tokens.py",
   "oto_mcp/large_uploads.py",
@@ -814,7 +817,9 @@ tests = ["tests/**/test_file*.py", "tests/**/test_upload*.py", "tests/**/test_cs
          "tests/test_transit.py", "tests/test_large_uploads.py",
          "tests/**/test_liens_fichiers*.py",
          "tests/test_migration_20261202_file_expiry.py",
-         "tests/test_migration_20261202_large_upload_slots.py"]
+         "tests/test_migration_20261202_large_upload_slots.py",
+         "tests/test_objets_a_retirer*.py",
+         "tests/test_migration_20261225_objets_a_retirer.py"]
 
 [[volet]]
 nom = "recherche"

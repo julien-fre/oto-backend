@@ -32,10 +32,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any, Iterable, Optional
 
 from psycopg.types.json import Jsonb
 
+from . import objets_a_retirer
 from ._conn import _connect
 
 # Ce qu'une LISTE rend : de quoi dessiner une carte, jamais le HTML (une app pèse
@@ -800,30 +802,32 @@ def files_of(app_id: int, sub: str, limit: int) -> list[dict]:
 _PURGEABLE = "(app_id IS NULL OR created_at < now() - make_interval(days => %s))"
 
 
-def files_older_than(days: int, limit: int) -> list[dict]:
+def files_older_than(days: int, limit: int, pas_avant: datetime) -> list[dict]:
     """Les fichiers à purger — déposés il y a plus de `days` jours, ou dont l'app a été
     supprimée —, les plus anciens d'abord, `limit` au plus : de quoi purger par tranches
-    sans charger la table."""
+    sans charger la table. Ceux échus avant `pas_avant` (`objets_a_retirer.pas_avant`)
+    restent."""
     with _connect() as conn:
         return conn.execute(
-            f"SELECT id, s3_key FROM app_files WHERE {_PURGEABLE} ORDER BY id LIMIT %s",
-            (days, limit),
+            f"SELECT id, s3_key FROM app_files WHERE {_PURGEABLE} "
+            "AND created_at + make_interval(days => %s) >= %s ORDER BY id LIMIT %s",
+            (days, days, pas_avant, limit),
         ).fetchall()
 
 
-def count_files_older_than(days: int) -> int:
+def count_files_older_than(days: int, pas_avant: datetime) -> dict[str, int]:
+    """`purgeables`, et `anciens` : ceux que `pas_avant` écarte."""
     with _connect() as conn:
-        return int(conn.execute(
-            f"SELECT count(*) AS n FROM app_files WHERE {_PURGEABLE}", (days,),
-        ).fetchone()["n"])
+        return dict(conn.execute(
+            "SELECT count(*) FILTER (WHERE NOT ancien) AS purgeables, "
+            "  count(*) FILTER (WHERE ancien) AS anciens FROM ("
+            "  SELECT created_at + make_interval(days => %s) < %s AS ancien "
+            f"  FROM app_files WHERE {_PURGEABLE}) f", (days, pas_avant, days)).fetchone())
 
 
-def delete_files(file_ids: Iterable[int]) -> int:
-    ids = sorted({int(i) for i in file_ids})
-    if not ids:
-        return 0
-    with _connect() as conn:
-        return conn.execute("DELETE FROM app_files WHERE id = ANY(%s)", (ids,)).rowcount
+def delete_files(file_ids: Iterable[int]) -> list[str]:
+    """Supprime des fichiers et met leur objet dans la file de retrait ; rend les clés."""
+    return objets_a_retirer.deplacer("app_files", sorted({int(i) for i in file_ids}), sub="sub")
 
 
 def file_of(app_id: int, sub: str, file_id: int) -> Optional[dict]:

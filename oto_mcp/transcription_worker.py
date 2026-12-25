@@ -88,9 +88,11 @@ def _ecrire_page(sub: str, pid: int, titre: str, corps: str) -> dict:
 
 
 def _purger(audio_key: str, jid: int) -> None:
-    """L'objet audio temporaire ne survit à aucun tour, succès ou échec."""
+    """L'objet audio temporaire ne survit à aucun tour, succès ou échec. Un effacement refusé
+    n'échoue pas le travail : l'objet entre dans la file des objets à retirer."""
+    from . import objets_a_retirer
     try:
-        media_store.delete_by_key(audio_key)
+        objets_a_retirer.retirer_ou_noter(audio_key)
     except Exception:  # noqa: BLE001 — best-effort, ne masque jamais le résultat
         logger.warning("transcription_worker: purge de l'audio #%s échouée.", jid)
 

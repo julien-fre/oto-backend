@@ -1427,7 +1427,7 @@ def _ranger(app: dict, sub: str, name: str, media_type: str, data: bytes,
     """Stocke un fichier JUGÉ (type, taille, plafond) pour `sub` dans l'app : l'objet
     sous `app-files/`, son texte extrait UNE fois (borné : il ne nourrit que l'extrait
     remis à un run), la ligne. Commun au dépôt du lecteur et au rendu d'un agent."""
-    from .. import file_extract, media_store
+    from .. import file_extract, media_store, objets_a_retirer
 
     try:
         key = media_store.upload_object("app-files", str(app["id"]), data, media_type, name,
@@ -1445,7 +1445,7 @@ def _ranger(app: dict, sub: str, name: str, media_type: str, data: bytes,
                                max_viewer_bytes=MAX_FILES_BYTES_PER_VIEWER_TOTAL)
     except db.apps.StorageFull as e:
         # Refusé à l'insertion : l'objet posé juste avant ne reste pas orphelin.
-        media_store.delete_by_key(key)
+        objets_a_retirer.retirer_ou_noter(key, sub=sub)
         raise _plein(e.scope) from None
     return _fichier(row)
 
