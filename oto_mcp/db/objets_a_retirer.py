@@ -54,8 +54,44 @@ def deplacer(table: str, ids: Iterable, *, toutes_versions: str = "FALSE", sub: 
     return [r["s3_key"] for r in lignes]
 
 
+def image_en_place(quoi: str, de) -> Optional[str]:
+    """L'adresse de l'avatar d'un compte ou du logo d'une org, sa ligne VERROUILLÉE jusqu'à la
+    fin de la transaction : deux remplacements croisés se suivent, et le second voit l'image
+    que le premier vient de poser."""
+    requete = {"avatar": "SELECT avatar_url AS url FROM users WHERE sub = %s FOR UPDATE",
+               "logo": "SELECT logo_url AS url FROM orgs WHERE id = %s FOR UPDATE"}[quoi]
+    with _connect() as conn:
+        r = conn.execute(requete, (de,)).fetchone()
+    return r["url"] if r else None
+
+
 #: Avant tout : un seuil qui n'écarte rien.
 TOUJOURS = datetime(1, 1, 2, tzinfo=timezone.utc)
+
+
+def anciens_ouverts() -> bool:
+    """`OTO_EFFACEMENTS_ANCIENS` : l'ancien stock part lui aussi."""
+    from ..interrupteurs import oui_non
+    return bool(oui_non("OTO_EFFACEMENTS_ANCIENS", os.environ.get("OTO_EFFACEMENTS_ANCIENS")))
+
+
+def arriver() -> None:
+    """Date l'arrivée de la file sur cette base, une seule fois, et met de côté dans la même
+    transaction ce qu'aucune date ne dit ancien (`images_connues.mettre_de_cote`)."""
+    from . import images_connues
+    with _connect() as conn, conn.transaction():
+        if conn.execute("INSERT INTO objets_a_retirer_debut DEFAULT VALUES "
+                        "ON CONFLICT DO NOTHING").rowcount:
+            images_connues.mettre_de_cote(conn)
+
+
+def depuis() -> Optional[str]:
+    """La date d'arrivée de la file sur cette base (ISO, UTC) ; None tant qu'aucun passage ne
+    l'a écrite."""
+    with _connect() as conn:
+        r = conn.execute("SELECT EXTRACT(EPOCH FROM depuis)::float8 AS t "
+                         "FROM objets_a_retirer_debut").fetchone()
+    return r and datetime.fromtimestamp(r["t"], timezone.utc).isoformat(timespec="seconds")
 
 
 def pas_avant(marge: timedelta, *, a_blanc: bool = False) -> datetime:
@@ -66,13 +102,11 @@ def pas_avant(marge: timedelta, *, a_blanc: bool = False) -> datetime:
     qu'une purge à l'heure n'a pas encore traité entre deux passages : une base sans retard
     n'a rien d'ancien, et sa purge ordinaire ne demande aucun réglage. `a_blanc` : n'écrit pas
     la date d'arrivée si elle manque, et lit maintenant."""
-    from ..interrupteurs import oui_non
-    if oui_non("OTO_EFFACEMENTS_ANCIENS", os.environ.get("OTO_EFFACEMENTS_ANCIENS")):
+    if not a_blanc:
+        arriver()
+    if anciens_ouverts():
         return TOUJOURS
     with _connect() as conn:
-        if not a_blanc:
-            conn.execute(
-                "INSERT INTO objets_a_retirer_debut DEFAULT VALUES ON CONFLICT DO NOTHING")
         depuis = conn.execute(
             "SELECT EXTRACT(EPOCH FROM COALESCE((SELECT depuis FROM objets_a_retirer_debut), "
             "  clock_timestamp()))::float8 AS t").fetchone()["t"]
@@ -127,6 +161,35 @@ def compter() -> dict[str, int]:
             "  count(*) FILTER (WHERE refus IS NOT NULL) AS deja_refuses, "
             "  count(*) FILTER (WHERE encore_public) AS encore_publics "
             "FROM objets_a_retirer").fetchone())
+
+
+def dans_24_h(*, echus: datetime, purges: datetime, vie_depot_s: int, jours_apps: int,
+              jours_pieces: int) -> dict[str, int]:
+    """Ce qui partira de soi-même d'ici un jour, par origine, sans rien écrire. `echus` et
+    `purges` : les seuils (`pas_avant`) des boucles et des purges de nuit. Les refus de la
+    file y sont : ils sont réessayés au moins une fois par jour."""
+    from . import images_connues
+    with _connect() as conn:
+        r = conn.execute(
+            "SELECT "
+            "(SELECT count(*) FROM project_files WHERE expires_at >= %(e)s "
+            "   AND expires_at < now() + interval '1 day') AS gros_fichiers, "
+            "(SELECT count(*) FROM large_upload_slots "
+            "  WHERE opened_at + make_interval(secs => %(v)s) >= %(e)s "
+            "    AND opened_at + make_interval(secs => %(v)s) < now() + interval '1 day') "
+            "  AS depots_abandonnes, "
+            "(SELECT count(*) FROM app_files WHERE created_at + make_interval(days => %(a)s) "
+            "   >= %(p)s AND (app_id IS NULL OR created_at + make_interval(days => %(a)s) "
+            "                 < now() + interval '1 day')) AS fichiers_d_app, "
+            "(SELECT count(*) FROM copilot_attachments "
+            "  WHERE created_at + make_interval(days => %(c)s) >= %(p)s "
+            "    AND created_at + make_interval(days => %(c)s) < now() + interval '1 day') "
+            "  AS pieces_de_l_agent, "
+            "(SELECT count(*) FROM objets_a_retirer "
+            "  WHERE prochain_essai < now() + interval '1 day') AS file",
+            {"e": echus, "p": purges, "v": int(vie_depot_s), "a": int(jours_apps),
+             "c": int(jours_pieces)}).fetchone()
+    return {**r, "copies_d_images": images_connues.sans_org()["a_retirer"]}
 
 
 def references(cle: str) -> list[bool]:

@@ -119,18 +119,18 @@ def poser_avatar(sub: str, url: Optional[str]) -> list[str]:
     Rend ses clés, à passer à `reprendre`."""
     from . import db
     from .db._conn import transaction_d_ecriture
-    ancienne = (db.get_user(sub) or {}).get("avatar_url")
     with transaction_d_ecriture():
+        ancienne = db.objets_a_retirer.image_en_place("avatar", sub)
         db.set_avatar_url(sub, url)
         return _deposer_l_ancienne(ancienne, url, sub=sub)
 
 
 def poser_logo(org_id: int, url: Optional[str], *, par: str) -> list[str]:
     """`poser_avatar`, pour le logo d'une org."""
-    from . import org_store
+    from . import db, org_store
     from .db._conn import transaction_d_ecriture
-    ancienne = (org_store.get_org(org_id) or {}).get("logo_url")
     with transaction_d_ecriture():
+        ancienne = db.objets_a_retirer.image_en_place("logo", org_id)
         org_store.set_org_logo(org_id, url)
         return _deposer_l_ancienne(ancienne, url, sub=par, org_id=org_id)
 

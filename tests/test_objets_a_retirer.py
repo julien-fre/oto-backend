@@ -265,6 +265,20 @@ def test_couper_le_partage_referme_aussi_les_anciennes_versions(s3, pid):
     assert s3.lisibles_sans_compte(f["s3_key"]) == [] and _servi(s3, f["s3_key"])
 
 
+def test_un_partage_croise_ne_laisse_pas_ouvert_un_fichier_dit_prive(s3, pid, monkeypatch):
+    f = _fichier(s3, pid, public=True, publiques=(0,))
+    ecrire = db.set_project_file_public
+
+    def rouvert_juste_avant(file_id, public, url):
+        if not public:
+            media_store.make_public(f["s3_key"])
+        return ecrire(file_id, public, url)
+    monkeypatch.setattr(db, "set_project_file_public", rouvert_juste_avant)
+    _partager(pid, f, False)
+    assert s3.lisibles_sans_compte(f["s3_key"]) == []
+    assert db.get_project_file(f["id"])["public"] is False
+
+
 @pytest.mark.parametrize("droit, dit", [("PutObjectAcl", "STILL BE READ"),
                                         ("ListBucketVersions", "could not be checked")])
 def test_couper_le_partage_refuse_laisse_la_ligne_publique(s3, pid, droit, dit):
@@ -302,6 +316,42 @@ def test_un_logo_retire_est_referme(s3):
     org_store.set_org_logo(org, url)
     objets_a_retirer.reprendre(objets_a_retirer.poser_logo(org, None, par=SUB))
     assert s3.lisibles_sans_compte(cle) == [] and not _servi(s3, cle) and _file() == []
+
+
+@pytest.mark.parametrize("quoi", ["avatars", "org-logos"])
+def test_deux_remplacements_croises_ne_perdent_pas_l_image_du_milieu(s3, monkeypatch, quoi):
+    """Le second attend la fin du premier, et retire l'image que celui-ci vient de poser."""
+    import threading
+    images = [_image(s3, quoi) for _ in range(3)]
+    if quoi == "avatars":
+        db.set_avatar_url(SUB, images[0][1])
+        module, nom, poser = db, "set_avatar_url", lambda u: objets_a_retirer.poser_avatar(SUB, u)
+        lue = lambda: db.get_user(SUB)["avatar_url"]
+    else:
+        org = int(org_store.create_org("o " + uuid.uuid4().hex[:6], created_by=SUB))
+        org_store.set_org_logo(org, images[0][1])
+        module, nom = org_store, "set_org_logo"
+        poser = lambda u: objets_a_retirer.poser_logo(org, u, par=SUB)
+        lue = lambda: org_store.get_org(org)["logo_url"]
+    ecrire, dedans, continuer = getattr(module, nom), threading.Event(), threading.Event()
+
+    def ecrit_apres_l_autre(qui, url):
+        if url == images[1][1]:
+            dedans.set()
+            continuer.wait(5)
+        return ecrire(qui, url)
+    monkeypatch.setattr(module, nom, ecrit_apres_l_autre)
+    premier = threading.Thread(target=poser, args=(images[1][1],))
+    second = threading.Thread(target=poser, args=(images[2][1],))
+    premier.start()
+    assert dedans.wait(5)
+    second.start()
+    second.join(0.5)                    # sans verrou, il aurait déjà fini
+    continuer.set()
+    premier.join(10), second.join(10)
+    objets_a_retirer.reprendre()
+    assert lue() == images[2][1] and _file() == []
+    assert [_servi(s3, cle) for cle, _ in images] == [False, False, True]
 
 
 def test_une_image_reprise_par_un_autre_compte_reste(s3):
@@ -489,10 +539,51 @@ def test_un_fichier_echu_bien_avant_la_file_est_compte(s3, monkeypatch, poser, t
 def test_a_blanc_rien_n_est_ecrit(s3):
     _fichier_d_app(s3, 31)
     out = maintenance.app_files(dry_run=True)
-    maintenance.copilot(dry_run=True)
-    assert (out["purgeables"], out["anciens"]) == (1, 0)
+    assert (out["purgeables"], out["anciens"], out["depuis"]) == (1, 0, None)
+    assert maintenance.copilot(dry_run=True)["depuis"] is None
     with _connect() as conn:
         assert conn.execute("SELECT 1 FROM objets_a_retirer_debut").fetchone() is None
+
+
+def test_a_blanc_dit_tout_ce_qui_partira_dans_la_journee(s3, pid):
+    """La veille d'ouvrir le droit d'effacer : chaque origine, et l'ancien stock à part."""
+    _mise_en_service(3)
+    _fichier(s3, pid, jours=5)                                    # ancien
+    _fichier(s3, pid, jours=1)                                    # échu
+    demain, plus_tard = _fichier(s3, pid, jours=0), _fichier(s3, pid, jours=0)
+    _fichier_d_app(s3, 60), _piece(s3, 60)                        # anciens
+    _fichier_d_app(s3, 31), _piece(s3, 31)
+    sans_app = _fichier_d_app(s3, 1)
+    _fichier_d_app(s3, 1), _piece(s3, 1)                          # à garder
+    with _connect() as conn:
+        for f, h in ((demain, 23), (plus_tard, 25)):
+            conn.execute("UPDATE project_files SET expires_at = now() + make_interval(hours => "
+                         "%s) WHERE id = %s", (h, f["id"]))
+        conn.execute("UPDATE app_files SET app_id = NULL WHERE s3_key = %s", (sans_app,))
+        conn.execute("UPDATE app_files SET created_at = created_at + interval '26 hours' "
+                     "WHERE created_at < now() - interval '30 days' "
+                     "AND created_at > now() - interval '32 days'")
+    db.objets_a_retirer.noter(["app-files/1/x"])
+    avant = maintenance.app_files(dry_run=True)
+    assert (avant["purgeables"], avant["anciens"]) == (1, 1)
+    assert avant["gros_fichiers_anciens"] == {"fichiers": 1, "depots": 0}
+    assert avant["dans_24_h"] == {"gros_fichiers": 2, "depots_abandonnes": 0,
+                                  "fichiers_d_app": 2, "pieces_de_l_agent": 1, "file": 1,
+                                  "copies_d_images": 0}
+    assert len(_file()) == 1, "rien n'est écrit"
+
+
+@pytest.mark.parametrize("reglage", ["0", "1"])
+@pytest.mark.parametrize("travail", ["app_files", "copilot"])
+def test_la_date_qui_separe_l_ancien_du_neuf_se_lit_dans_le_resultat(
+        s3, monkeypatch, reglage, travail):
+    from datetime import datetime, timezone
+    monkeypatch.setenv("OTO_EFFACEMENTS_ANCIENS", reglage)
+    ecrite = getattr(maintenance, travail)()["depuis"]
+    lue = datetime.fromisoformat(ecrite)
+    assert lue.utcoffset() == timedelta(0)
+    assert abs(datetime.now(timezone.utc) - lue) < timedelta(minutes=1)
+    assert getattr(maintenance, travail)(dry_run=True)["depuis"] == ecrite
 
 
 def test_un_depot_par_parties_ancien_attend(s3, monkeypatch):

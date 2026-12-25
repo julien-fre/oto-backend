@@ -403,6 +403,9 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > gros fichiers, 48 h pour les fichiers d'app et les pièces jointes de l'agent intégré) n'est
 > pas purgé : il est compté (`anciens`, journaux) jusqu'à `OTO_EFFACEMENTS_ANCIENS=1`, posé par
 > instance. Une base sans retard n'en a pas, et sa purge ordinaire ne demande aucun réglage.
+> Les copies d'images d'apps qu'aucune organisation ne rattachait à l'arrivée de la file en
+> sont aussi, faute de date. `oto-mcp maintenance app-files --dry-run` compte ce qui partira de
+> soi-même d'ici un jour (`dans_24_h`).
 
 > **Désigner un fichier du projet au lieu de le transporter (ADR 0074, étape 1).**
 > `file_source.resolve` (le résolveur « fichier côté oto » des outils qui prennent une
