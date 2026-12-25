@@ -904,6 +904,11 @@ _FICHIER_DE_LIGNE = ("id, ns_id, row_id, app_id, uploaded_by, s3_key, name, medi
 RESERVATION = "1 hour"
 
 
+# Le compte, s'il existe encore : tenu jusqu'à la fin de la transaction, pour que son
+# effacement ne passe pas entre la lecture et l'écriture.
+_COMPTE_VIVANT = "(SELECT sub FROM users WHERE sub = %s FOR KEY SHARE)"
+
+
 def row_file_reserve(ns_id: int, row_id: str, org_id: int, app_id: int, by: str, s3_key: str,
                      name: str, media_type: str, size: int, origin: str = "upload", *,
                      max_row_files: int, max_table_bytes: int) -> dict:
@@ -913,7 +918,7 @@ def row_file_reserve(ns_id: int, row_id: str, org_id: int, app_id: int, by: str,
     dans la même transaction, sous un verrou consultatif propre au TABLEAU : deux dépôts
     concurrents ne passent pas tous deux sous la borne. Lève `StorageFull` (`row` : la
     ligne a déjà son nombre maximal de fichiers ; `table` : le tableau, ses octets) sans
-    rien insérer."""
+    rien insérer. Le compte de `by` effacé entre-temps : le fichier est gardé, sans déposant."""
     with _connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                      (f"app_row_files:{ns_id}",))
@@ -928,7 +933,8 @@ def row_file_reserve(ns_id: int, row_id: str, org_id: int, app_id: int, by: str,
         return conn.execute(
             f"INSERT INTO app_row_files (ns_id, row_id, org_id, app_id, uploaded_by, s3_key, name, "
             f"media_type, size, origin, erase_after) "
-            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now() + interval '{RESERVATION}') "
+            f"VALUES (%s, %s, %s, %s, {_COMPTE_VIVANT}, %s, %s, %s, %s, %s, "
+            f"now() + interval '{RESERVATION}') "
             f"RETURNING {_FICHIER_DE_LIGNE}",
             (ns_id, row_id, org_id, app_id, by, s3_key, name, media_type, size, origin),
         ).fetchone()
@@ -1051,8 +1057,16 @@ def row_file_forget(file_id: int, by: str) -> None:
         conn.execute(
             "INSERT INTO app_row_file_deletions (org_id, file_id, ns_id, row_id, uploaded_by, "
             "deleted_by) VALUES (%s, %s, %s, %s, "
-            "(SELECT sub FROM users WHERE sub = %s), (SELECT sub FROM users WHERE sub = %s))",
+            f"{_COMPTE_VIVANT}, {_COMPTE_VIVANT})",
             (org, f["id"], f["ns_id"], f["row_id"], f["uploaded_by"], by))
+
+
+def row_file_traced(ns_id: int) -> bool:
+    """Le retrait d'un fichier de ce tableau laissera-t-il une trace ? Non s'il est à une
+    personne sans aucune org (`row_file_forget`)."""
+    from .datastore_ns import org_du_tableau
+    with _connect() as conn:
+        return org_du_tableau(conn, ns_id) is not None
 
 
 def row_file_deletions(org_id: int, before: Optional[int], limit: int) -> list[dict]:

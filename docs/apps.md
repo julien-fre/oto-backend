@@ -1136,13 +1136,17 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   `can_delete: false` dans `list_files`.
 - **La trace des retraits.** Chaque `delete_file` abouti laisse une ligne
   (`app_row_file_deletions`) : numéro du fichier, tableau, ligne, qui l'avait joint, qui l'a
-  retiré, quand ; ni nom ni contenu. Lue par les seuls administrateurs de l'org
+  retiré, quand ; ni nom de fichier ni contenu, mais le nom de ces deux personnes. Lue par les seuls administrateurs de l'org
   (`GET /api/orgs/{id}/file-deletions`), sans compteur ni filtre par personne. Gardée
   **12 mois** depuis le retrait (`db.apps.SUPPRESSIONS_MOIS`), purgée par `app-row-files`. Un
   compte effacé y devient « compte supprimé », sans identifiant ; quitter l'org laisse le nom.
-  Elle part avec l'org effacée et ne s'exporte pas. Le consentement le dit (`summary.text`) :
-  **l'écran hôte doit montrer cette phrase** avant l'accord. Le retrait fait par la purge
-  (ligne ou tableau supprimés) n'y est pas : personne ne l'a demandé fichier par fichier.
+  Elle part avec l'org effacée et ne s'exporte pas. Un tableau **personnel** laisse la sienne
+  à l'org où il est rangé : ses administrateurs la lisent. À une personne sans aucune org,
+  aucune trace n'est écrite. Le consentement l'annonce (`summary.text`), sauf dans ce
+  dernier cas : « This deletion is recorded under your name for 12 months. The
+  organization's administrators can view it. » **L'écran hôte doit montrer cette phrase**
+  avant l'accord. La trace **n'est pas complète** : supprimer une ligne ou un tableau entier
+  fait partir ses fichiers sans trace.
 - **Aucune rétention.** La purge des fichiers d'app (`app-files`, 30 jours) ne lit pas
   cette table. `oto-mcp maintenance app-row-files` (timer quotidien) marque `orphaned_at`
   sur un fichier dont la ligne — ou le tableau — n'existe plus, le démarque si la ligne
@@ -1157,8 +1161,10 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   purge d'un tenant les prennent avec leur tableau, clé par clé, que l'app par laquelle ils
   sont arrivés existe encore ou non ; ceux d'un tableau supprimé restent à l'org où il
   vivait à sa suppression (`app_row_files.org_id`, qui suit un changement de propriétaire)
-  jusqu'à la purge. Le départ de qui a joint un fichier
-  ne le retire pas : il est à la ligne.
+  jusqu'à la purge. Cédé hors d'un tenant, un tableau garde ses fichiers quand ce tenant est
+  purgé (`docs/purge-de-tenant.md`). Le départ de qui a joint un fichier ne le retire pas : il
+  est à la ligne. Son compte effacé, `uploaded_by` se vide : le fichier n'est plus « le sien »
+  (`mine`) pour personne ; une fusion de comptes, elle, le suit.
 
 ### Ce que le cadre isolé laisse sortir
 
