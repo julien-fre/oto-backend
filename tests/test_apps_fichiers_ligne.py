@@ -405,6 +405,16 @@ def test_un_retrait_ne_laisse_aucune_version(s, monkeypatch):
     assert s["files"] == {} and cle not in faux.versions
 
 
+def test_une_instance_qui_ne_retire_pas_le_dit_avant_le_consentement(s, monkeypatch):
+    fid = joindre()["file"]["id"]
+    assert (lister()["can_attach"], lister()["can_delete"]) == (True, True)
+    monkeypatch.setenv("OTO_APPS_ROW_FILES_DELETE", "0")
+    assert (lister()["can_attach"], lister()["can_delete"]) == (True, False)
+    e = refus(consentir, action="delete_file", table="dossiers", row_id="d1", file_id=fid)
+    assert (e.status, e.code) == (403, "file_delete_unavailable")
+    assert fid in s["files"] and joindre()["file"]["id"] != fid
+
+
 def test_un_objet_deja_absent_laisse_partir_la_ligne(s):
     fid = joindre()["file"]["id"]
     s["objects"].clear()

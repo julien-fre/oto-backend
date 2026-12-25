@@ -106,6 +106,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import logging
 import math
@@ -1584,6 +1585,10 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         if inp.file_id is None:
             raise _refus(400, "missing_file_id", "`file_id` is required.")
         ns, _t, preteur = _ligne_aux_fichiers(ctx, app, inp.table, inp.row_id, "write")
+        if not _retrait_ouvert():
+            raise _refus(403, "file_delete_unavailable",
+                         "Files attached to a row can't be deleted on this installation: "
+                         "nothing was removed.")
         f = db.apps.row_file_of(int(ns), str(inp.row_id), int(inp.file_id))
         if f is None:
             raise _refus(404, "unknown_file", f"No file {inp.file_id} on this row.")
@@ -1769,6 +1774,13 @@ def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
     if not trouve.get("rows"):
         raise AuthzDenied(404, "row_not_found")
     return ns, t, preteur
+
+
+def _retrait_ouvert() -> bool:
+    """`OTO_APPS_ROW_FILES_DELETE=0` ferme `delete_file` : la clé de stockage de
+    l'instance n'a pas le droit de supprimer."""
+    return os.environ.get("OTO_APPS_ROW_FILES_DELETE", "1").strip().lower() not in (
+        "0", "false", "no", "off")
 
 
 def _peut_joindre(ctx: ResolvedCtx, app: dict, alias: Optional[str]) -> bool:
@@ -2522,7 +2534,7 @@ def _fichiers_de_la_ligne(ctx: ResolvedCtx, app: dict, inp: AppCallInput, o: dic
                                     min(max(_entier(o, "limit", 50), 1), MAX_ROW_FILES))
         change = _peut_joindre(ctx, app, inp.table)
         return {"files": [_fichier_de_ligne(r, inp.table, ctx.sub) for r in rows],
-                "can_attach": change, "can_delete": change}
+                "can_attach": change, "can_delete": change and _retrait_ouvert()}
     if inp.file_id is None:
         raise _refus(400, "missing_file_id", "`file_id` is required.")
     f = db.apps.row_file_of(int(ns), str(inp.row_id), int(inp.file_id))
@@ -2705,6 +2717,9 @@ CAPABILITIES += [
                           "upload_file ou delete_file sur une ligne : le rôle du lecteur "
                           "lit ces fichiers sans les changer (il n'écrit rien dans le "
                           "tableau)"),
+            DeclaredError(403, "file_delete_unavailable",
+                          "delete_file : l'instance ne retire pas les fichiers joints aux "
+                          "lignes (`OTO_APPS_ROW_FILES_DELETE=0`)"),
             DeclaredError(413, "viewer_storage_full",
                           "upload_file : le lecteur garde déjà 5 Go de fichiers, toutes "
                           "apps confondues"),
