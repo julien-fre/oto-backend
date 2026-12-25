@@ -466,7 +466,12 @@ _ORG_DU_TABLEAU = """
          UNION ALL
          SELECT s.org_id FROM org_service_accounts s JOIN orgs o ON o.id = s.org_id
           WHERE s.sub = d.owner_id AND o.archived_at IS NULL LIMIT 1))
-    END FROM user_datastores d WHERE d.id = %(ns)s"""
+    END AS org_id FROM user_datastores d WHERE d.id = %(ns)s"""
+
+
+def org_du_tableau(conn, ns_id: int) -> Optional[int]:
+    r = conn.execute(_ORG_DU_TABLEAU, {"ns": int(ns_id)}).fetchone()
+    return r["org_id"] if r else None
 
 
 def _les_fichiers_suivent(conn, ns_id: int) -> None:

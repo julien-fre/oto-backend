@@ -398,4 +398,22 @@ CREATE TABLE IF NOT EXISTS app_row_files (
 CREATE INDEX IF NOT EXISTS app_row_files_row_idx ON app_row_files (ns_id, row_id, id DESC);
 CREATE INDEX IF NOT EXISTS app_row_files_app_idx ON app_row_files (app_id);
 CREATE INDEX IF NOT EXISTS app_row_files_uploaded_by_idx ON app_row_files (uploaded_by);
+-- Qui a retiré un fichier joint (`delete_file`), lu par les seuls administrateurs de l'org :
+-- ni son nom ni son contenu. Gardée `db.apps.SUPPRESSIONS_MOIS` mois. Un compte effacé
+-- laisse la ligne sans rien qui le désigne ; quitter l'org n'y change rien.
+CREATE TABLE IF NOT EXISTS app_row_file_deletions (
+    id BIGSERIAL PRIMARY KEY,
+    -- L'org où vivait le tableau au retrait : la trace ne suit pas un tableau cédé.
+    org_id BIGINT NOT NULL,
+    file_id BIGINT NOT NULL,
+    ns_id BIGINT NOT NULL,
+    row_id TEXT NOT NULL,
+    uploaded_by TEXT REFERENCES users(sub) ON DELETE SET NULL,
+    deleted_by TEXT REFERENCES users(sub) ON DELETE SET NULL,
+    deleted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS app_row_file_deletions_org_idx ON app_row_file_deletions (org_id, id DESC);
+CREATE INDEX IF NOT EXISTS app_row_file_deletions_at_idx ON app_row_file_deletions (deleted_at);
+CREATE INDEX IF NOT EXISTS app_row_file_deletions_up_idx ON app_row_file_deletions (uploaded_by);
+CREATE INDEX IF NOT EXISTS app_row_file_deletions_by_idx ON app_row_file_deletions (deleted_by);
 """

@@ -198,6 +198,21 @@ def test_les_fichiers_de_ligne_partent_sans_leur_app_ni_leur_tableau(base):
         c.rollback()
 
 
+def test_la_trace_des_retraits_part_avec_l_org(base):
+    with _conn(base, autocommit=False) as c:
+        for m in (A, B):
+            c.execute("INSERT INTO app_row_file_deletions (org_id, file_id, ns_id, row_id, "
+                      "uploaded_by, deleted_by) VALUES (%s, 1, 1, 'l', %s, %s)",
+                      (base[m]["org"], base[m]["bob"], base[A]["bob"]))
+        purge.purger(c, figer(c, base[A]["org"]))
+        (l,) = c.execute("SELECT org_id, uploaded_by, deleted_by "
+                         "FROM app_row_file_deletions").fetchall()
+        # Celle du voisin reste, sans le compte parti avec l'org effacée.
+        assert (l["org_id"], l["uploaded_by"]) == (base[B]["org"], base[B]["bob"])
+        assert l["deleted_by"] is None
+        c.rollback()
+
+
 def test_un_tableau_cede_puis_supprime_ne_laisse_rien_a_l_ancienne_org(base):
     """A cède son tableau à B, B le supprime : l'export de A n'a pas ses fichiers,
     l'effacement de B les prend."""

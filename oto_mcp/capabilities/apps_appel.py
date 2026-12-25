@@ -1605,14 +1605,15 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
                 raise _refus(503, "file_not_deleted",
                              f"The file “{f['name']}” was not deleted: the file storage "
                              "refused. It is still attached to the row.") from None
-            db.apps.delete_row_files([int(f["id"])])
+            db.apps.row_file_forget(int(f["id"]), ctx.sub)
             return {"files": [_fichier_de_ligne(f, inp.table, ctx.sub)]}
         return faire, _resume(
             app, inp.action,
             {"table": inp.table, "table_id": ns, "row_id": inp.row_id, "file_id": int(f["id"])},
             {"file": {"name": f["name"], "size": int(f["size"]), "media_type": f["media_type"]}},
             f"Delete the file “{f['name']}” from row {inp.row_id} of table “{inp.table}”, "
-            f"{_comme(preteur)}.")
+            f"{_comme(preteur)}. File deletions are recorded with who made them for "
+            f"{db.apps.SUPPRESSIONS_MOIS} months.")
 
     if inp.action == "upload_file":
         name, size, media_type = _annonce(app, inp.file)

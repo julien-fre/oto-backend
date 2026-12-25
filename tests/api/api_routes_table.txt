@@ -732,6 +732,8 @@ DELETE /api/me/docs/{doc_id}/comments/{comment_id} -> _handler
 OPTIONS /api/me/docs/{doc_id}/comments/{comment_id} -> options_handler
 POST /api/me/docs/{doc_id}/comments/{comment_id}/resolve -> _handler
 OPTIONS /api/me/docs/{doc_id}/comments/{comment_id}/resolve -> options_handler
+GET,HEAD /api/orgs/{id}/file-deletions -> _handler
+OPTIONS /api/orgs/{id}/file-deletions -> options_handler
 GET,HEAD /api/orgs/{id}/audit-log/export -> _handler
 OPTIONS /api/orgs/{id}/audit-log/export -> options_handler
 GET,HEAD /api/orgs/{id}/monitoring/summary -> _handler

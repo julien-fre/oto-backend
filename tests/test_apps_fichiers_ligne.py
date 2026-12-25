@@ -152,6 +152,7 @@ def s(monkeypatch):
         and f["pret"] else None))
     monkeypatch.setattr(db.apps, "delete_row_files", lambda ids: len(
         [rec["files"].pop(i) for i in list(ids) if i in rec["files"]]))
+    monkeypatch.setattr(db.apps, "row_file_forget", lambda i, by: rec["files"].pop(i))
     return rec
 
 
@@ -367,6 +368,10 @@ def test_retirer_un_fichier_est_un_geste(s):
     resume = C._consent(CTX, C.AppCallInput(app_id=5, action="delete_file", table="dossiers",
                                             row_id="d1", file_id=fid))["summary"]
     assert "mandat.pdf" in resume["text"] and resume["action"] == "delete_file"
+    # Obligatoire avant l'accord : la durée dite est celle de la purge.
+    assert resume["text"].endswith(
+        " File deletions are recorded with who made them for 12 months.")
+    assert db.apps.SUPPRESSIONS_MOIS == 12
     # Un collègue qui écrit la ligne peut retirer ce que le lecteur a déposé.
     out = supprimer(fid, ctx=AUTRE_CTX)
     assert out["files"][0]["id"] == fid
@@ -467,9 +472,11 @@ def test_la_purge_ne_retire_que_les_orphelins_apres_la_grace(monkeypatch):
     monkeypatch.setattr(media_store, "supprimer_toutes_versions", retirer)
     monkeypatch.setattr(db.apps, "delete_row_files",
                         lambda ids: oublies.extend(ids) or len(oublies))
+    monkeypatch.setattr(db.apps, "purge_row_file_deletions", lambda: 4)
     out = maintenance.app_row_files()
     assert vus["days"] == maintenance.APP_ROW_FILES_GRACE_JOURS == 30
-    assert out == {"grace_days": 30, "marked": 2, "unmarked": 1, "purged": 1, "refused": 1}
+    assert out == {"grace_days": 30, "marked": 2, "unmarked": 1, "purged": 1, "refused": 1,
+                   "deletions_purged": 4}
     # Un refus n'arrête pas les autres, et garde sa ligne : elle porte la clé.
     assert retires == ["app-files/5/k"] and oublies == [7]
     assert "app-row-files" in maintenance._ALL

@@ -720,6 +720,9 @@ _SUB_COLUMNS = [
     ("objets_a_retirer", "sub"),
     # qui a joint un fichier à une ligne : attribution (`mine`), hors PK, UPDATE nu.
     ("app_row_files", "uploaded_by"),
+    # qui l'avait joint, et qui l'a retiré : la trace suit la personne (l'effacement de son
+    # compte, lui, vide la colonne : `ON DELETE SET NULL`).
+    ("app_row_file_deletions", "uploaded_by"), ("app_row_file_deletions", "deleted_by"),
     # qui a ouvert un tableau à travers une app : attribution, hors PK, UPDATE nu.
     ("app_table_access", "granted_by"),
     # - qui a écrit un commentaire de ligne : une signature d'auteur (`mine`, le droit
