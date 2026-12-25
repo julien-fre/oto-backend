@@ -389,7 +389,8 @@ part), `page_supprimee` (tout part), `copie_gardee` (page retouchée ou incompl�
 reste), `sans_texte`, `echecs`. Le réglage posé, le passage suivant du timer les traite, par
 lots ; ce qu'il vide ne revient que d'une sauvegarde de la base. L'audio dit `sans_travail`
 n'est jamais retiré. Les autres sont effacés, et leurs anciennes versions suivent la durée de
-vie du stockage, sauf quand la transcription a réussi : elles partent avec l'audio.
+vie du stockage, sauf quand la transcription a réussi : elles partent avec l'audio. Celle d'un
+échec part sept jours après (`echecs_a_terme`) ; un échec d'avant cette règle n'est pas compté.
 
 ### Copier le coffre des connecteurs renommés — `oto-mcp maintenance copies-du-coffre`
 

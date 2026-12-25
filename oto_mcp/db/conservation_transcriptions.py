@@ -10,6 +10,7 @@ Ce qu'il garde, et combien de temps :
   seul complet ;
 - **le nom du fichier, les mots de vocabulaire écartés, le détail d'un échec** :
   `RETENTION_JOURS` après la fin, le temps que l'appelant relise son travail ;
+- **l'ancienne version de l'audio d'un échec** : autant (`AUDIO_ECHOUE`) ;
 - **tout ce qui précède** : jusqu'à la suppression de la page au plus tard, dans la même
   transaction qu'elle.
 
@@ -27,7 +28,7 @@ import json
 from typing import Iterable
 
 from .. import transcript
-from ._conn import _connect
+from ._conn import _connect, transaction_d_ecriture
 
 #: Combien de jours un travail fini garde de quoi être relu en détail.
 RETENTION_JOURS = 7
@@ -35,6 +36,12 @@ RETENTION_JOURS = 7
 #: La clé de `result` qui dit où est le texte, et ses trois valeurs.
 CONSERVATION = "conservation"
 PAGE, COPIE, ECHEC = "page", "copie", "echec"
+
+#: Une seconde clé de `result`, posée par le seul échec d'un travail
+#: (`db/transcription._RESULTAT_ECHEC`) : l'audio effacé garde une ancienne version, à retirer
+#: au terme. `reprendre_anciens` ne la pose pas : l'audio d'un travail d'avant n'est jamais
+#: atteint. Elle part quand le retrait est demandé.
+AUDIO_ECHOUE = "audio_echoue"
 
 #: Ce que lit l'appelant d'un travail échoué dont le détail n'est plus gardé.
 ERREUR_ECHUE = "Échec ; son détail n'est plus gardé."
@@ -179,6 +186,36 @@ def reprendre_anciens(*, dry_run: bool = False) -> dict[str, int]:
 def un_travail_existe() -> bool:
     with _connect() as conn:
         return conn.execute("SELECT 1 FROM transcription_jobs LIMIT 1").fetchone() is not None
+
+
+_AUDIO_A_TERME = (f"j.status = 'failed' AND COALESCE(j.result ? '{AUDIO_ECHOUE}', false) "
+                  f"AND {_ECHU}")
+
+
+def compter_audios_echoues() -> int:
+    return _compter(_AUDIO_A_TERME, {"jours": RETENTION_JOURS})
+
+
+def deposer_audios_echoues() -> list[str]:
+    """L'audio des travaux échoués depuis plus de `RETENTION_JOURS` jours entre dans la file
+    des objets à retirer, toutes versions, et n'est plus marqué, d'une seule transaction par
+    lot. Rend ses clés."""
+    from . import objets_a_retirer
+    cles: list[str] = []
+    while True:
+        with transaction_d_ecriture(), _connect() as conn:
+            lignes = conn.execute(
+                "WITH lot AS (SELECT j.id FROM transcription_jobs j "
+                f"  WHERE {_AUDIO_A_TERME} ORDER BY j.id LIMIT %(lot)s FOR UPDATE SKIP LOCKED) "
+                "UPDATE transcription_jobs j SET result = j.result - %(cle)s::text "
+                "  FROM lot WHERE j.id = lot.id RETURNING j.audio_key, j.sub, j.project_id",
+                {"jours": RETENTION_JOURS, "lot": LOT, "cle": AUDIO_ECHOUE}).fetchall()
+            for ligne in lignes:
+                objets_a_retirer.noter([ligne["audio_key"]], toutes_versions=True,
+                                       sub=ligne["sub"], project_id=ligne["project_id"])
+        cles += [ligne["audio_key"] for ligne in lignes]
+        if len(lignes) < LOT:
+            return cles
 
 
 def sort_des_audios(cles: Iterable[str]) -> dict[str, list[str]]:

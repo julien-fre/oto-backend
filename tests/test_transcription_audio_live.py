@@ -286,3 +286,67 @@ def test_la_nuit_efface_l_audio_d_un_echec_sans_ses_versions(s3, pid, monkeypatc
     assert _servi(s3, cle) and [r["toutes_versions"] for r in _file()] == [False] * refuse
     assert maintenance.transcriptions_audio()["retires"] == 1
     assert _efface_ordinaire(s3, cle, autre)
+
+
+def _vieillir(jid, jours):
+    with _connect() as conn:
+        conn.execute("UPDATE transcription_jobs SET updated_at = now() - make_interval(days => %s)"
+                     " WHERE id = %s", (jours, jid))
+
+
+def _echouer(s3, pid, monkeypatch):
+    jid, cle, autre = _deposer(s3, pid)
+    with monkeypatch.context() as m:
+        _repondre(m, _Resp({"message": "x"}, 401))
+        w._transcribe_batch()
+    return jid, cle, autre
+
+
+def test_l_ancienne_version_d_un_echec_part_au_terme_et_elle_seule(s3, pid, monkeypatch):
+    from oto_mcp.db import conservation_transcriptions as c
+    monkeypatch.setattr(c, "LOT", 2)
+    echus = [_echouer(s3, pid, monkeypatch) for _ in range(3)]
+    recent = _echouer(s3, pid, monkeypatch)
+    # Échoués avant : sans marque, ou avec celle de la conservation seule.
+    avant = [_echouer(s3, pid, monkeypatch) for _ in range(2)]
+    with _connect() as conn:
+        conn.execute("UPDATE transcription_jobs SET result = NULL WHERE id = %s", (avant[0][0],))
+        conn.execute("UPDATE transcription_jobs SET result = '{\"conservation\": \"echec\"}' "
+                     "WHERE id = %s", (avant[1][0],))
+    for jid, _, _ in echus + avant:
+        _vieillir(jid, c.RETENTION_JOURS + 1)
+    _vieillir(recent[0], c.RETENTION_JOURS - 1)
+    assert maintenance.transcriptions_audio(dry_run=True)["echecs_a_terme"] == 3
+    assert all(_gardees(s3, cle) for _, cle, _ in echus), "à blanc, rien ne part"
+    monkeypatch.setenv("OTO_TRANSCRIPTIONS_ANCIENNES", "1")      # les anciens entrent dans la règle
+    maintenance.transcriptions()
+    out = maintenance.transcriptions_audio()
+    assert (out["echecs_a_terme"], out["retires"]) == (3, 3)
+    for jid, cle, autre in echus:
+        assert cle not in s3.versions and _gardees(s3, autre) == [b"autre"]
+        assert _lu(jid)["status"] == "failed" and _lu(jid)["error"]
+    assert all(_efface_ordinaire(s3, cle, autre) for _, cle, autre in (recent, *avant))
+    assert maintenance.transcriptions_audio()["echecs_a_terme"] == 0
+
+
+def test_au_terme_un_refus_reste_dans_la_file(s3, pid, monkeypatch):
+    from oto_mcp.db import conservation_transcriptions as c
+    s3.refus["DeleteObject"] = 1                         # l'audio lui-même est encore là
+    jid, cle, _ = _echouer(s3, pid, monkeypatch)
+    _vieillir(jid, c.RETENTION_JOURS + 1)
+    s3.refus["DeleteObjectVersion"] = 1
+    out = maintenance.transcriptions_audio()
+    assert (out["echecs_a_terme"], out["refuses"], out["non_essayes"]) == (1, 1, 0)
+    _echeance()
+    fichiers_echus.reprendre()
+    assert cle not in s3.versions and _file() == []
+
+
+def test_un_travail_reussi_ou_non_relu_n_est_pas_un_echec(s3, pid, monkeypatch):
+    from oto_mcp.db import conservation_transcriptions as c
+    jid, cle, autre = _deposer(s3, pid)
+    monkeypatch.setattr(w, "_se_relit", lambda jid, tours: False)
+    w._transcribe_batch()
+    _vieillir(jid, c.RETENTION_JOURS + 1)
+    assert maintenance.transcriptions_audio()["echecs_a_terme"] == 0
+    assert _efface_ordinaire(s3, cle, autre)

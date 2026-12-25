@@ -20,7 +20,7 @@ l'appel est PAYANT : un échec ne se retente pas tout seul (`attempts` sert
 l'observation, pas une boucle de reprise) — l'agent redemande une transcription
 s'il le veut. L'audio d'une transcription réussie est retiré avec ses versions, une fois
 la page enregistrée et relue (`_conclure`) ; après un échec, il est effacé et son ancienne
-version suit la durée de vie du stockage (`_purger`). La clé chiffrée et le vocabulaire
+version part sept jours après, la nuit (`_purger`, `AUDIO_ECHOUE`). La clé chiffrée et le vocabulaire
 ne restent pas non plus : chaque `mark_transcription_job_*` les vide dans la même écriture que le statut
 final. Le texte, lui, n'est gardé sur le travail que si la page ne le porte pas en entier
 (`_a_garder` ; durées : `db/conservation_transcriptions.py`).
@@ -93,8 +93,8 @@ def _ecrire_page(sub: str, pid: int, titre: str, corps: str) -> dict:
 
 
 def _purger(audio_key: str, jid: int) -> None:
-    """L'effacement ordinaire, sans transcription enregistrée : l'ancienne version suit la
-    durée de vie du stockage. Refusé, l'objet entre dans la file des objets à retirer."""
+    """L'effacement ordinaire, sans transcription enregistrée : l'ancienne version reste, au
+    plus la durée de vie du stockage. Refusé, l'objet entre dans la file des objets à retirer."""
     from . import objets_a_retirer
     try:
         objets_a_retirer.retirer_ou_noter(audio_key)

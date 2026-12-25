@@ -1046,25 +1046,27 @@ def transcriptions(*, dry_run: bool = False) -> dict:
 def transcriptions_audio(*, dry_run: bool = False) -> dict:
     """L'audio de travail qui a survécu à la fin de son travail (processus arrêté en plein
     appel, purge refusée par le stockage) : effacé. Ses anciennes versions ne partent aussitôt
-    que si la fin réussie l'a demandé (`transcription_worker._conclure`). Un travail en file ou
-    en cours garde le sien. Celui d'un travail d'avant la règle attend
-    `OTO_TRANSCRIPTIONS_ANCIENNES` ; un objet qu'aucun travail ne désigne est compté,
-    jamais retiré : rien ne dit ici à qui il est. Un effacement refusé est compté, gardé dans
-    la file des objets à retirer, et n'arrête pas les suivants."""
+    que si la fin réussie l'a demandé (`transcription_worker._conclure`), et sept jours après
+    un échec (`echecs_a_terme`). Un travail en file ou en cours garde le sien. Celui d'un
+    travail d'avant la règle attend `OTO_TRANSCRIPTIONS_ANCIENNES` ; un objet qu'aucun travail
+    ne désigne est compté, jamais retiré : rien ne dit ici à qui il est. Un effacement refusé
+    est compté, gardé dans la file des objets à retirer, et n'arrête pas les suivants."""
     from . import media_store, objets_a_retirer
     from .db import conservation_transcriptions as c, objets_a_retirer as file_de_retrait
     if not c.un_travail_existe():
         return {"objets": 0}
+    a_terme = [] if dry_run else c.deposer_audios_echoues()
     cles = media_store.cles_sous("transcription-jobs")
     ouvert = _transcriptions_anciennes()
     sort = c.sort_des_audios(cles)
     a_retirer = sort["fini"] + (sort["ancien"] if ouvert else [])
     out = {"objets": len(cles), "anciens_ouvert": ouvert,
+           "echecs_a_terme": c.compter_audios_echoues() if dry_run else len(a_terme),
            **{nom: len(v) for nom, v in sort.items()}}
     if dry_run:
         return {**out, "a_retirer": len(a_retirer)}
     file_de_retrait.noter(a_retirer)
-    bilan = objets_a_retirer.reprendre(a_retirer)
+    bilan = objets_a_retirer.reprendre(dict.fromkeys(a_retirer + a_terme))
     return {**out, "retires": bilan.retires, **bilan.comptes()}
 
 

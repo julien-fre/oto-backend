@@ -168,7 +168,7 @@ il devient impossible d'ajouter une route à la main sans le déclarer.
   la fin (`RETENTION_JOURS`), `filename` est vide, `vocabulary_dropped` part et le détail
   d'un échec aussi. L'audio d'une transcription réussie est retiré avec ses versions, une
   fois la page enregistrée et relue ; après un échec, il est effacé et son ancienne version
-  suit la durée de vie du stockage.
+  part sept jours après.
 - `POST|DELETE /api/orgs/{id}/logo` — upload / efface le logo **uploadé** d'org (org_admin, multipart `file`). Le logo AFFICHÉ (`logo_url` des lectures + `active_org_logo_url` de `/api/me`) est l'**effectif** : upload sinon dérivé du CDN logo.dev via le `domain` déclaré (`org_store.effective_logo_url`, token `LOGODEV_TOKEN`) ; `logo_custom` (fiche org) dit si un upload existe.
 - `PATCH /api/orgs/{id}` (+ miroir `/api/admin/orgs/{id}`) — profil d'org (org_admin) : `name`, `description`, **`domain`** (domaine de marque, normalisé `org_store.normalize_domain` — `""` efface, saisie URL tolérée, invalide → 400 `invalid_domain`), `industry`, `location`. Capacité `org.update` (MCP `oto_org(op='update')`, console ADR 0047).
 > ⚠️ **`POST|DELETE /api/settings/linkedin` n'existe plus** — ce doc l'a annoncée comme
