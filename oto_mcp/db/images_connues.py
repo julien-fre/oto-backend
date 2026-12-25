@@ -172,25 +172,51 @@ def conclure(empreinte: str, etat: str, detail: Optional[str] = None, *,
             (etat, (detail or "")[:300] or None, octets, type_image, etat, empreinte))
 
 
+#: Le temps qu'une adresse dont la copie n'a pas pu être retirée laisse passer les autres.
+RETRAIT_REFUSE_S = 3600
+
+_SANS_ORG = ("NOT EXISTS (SELECT 1 FROM images_connues_orgs o "
+             "             WHERE o.empreinte = i.empreinte) "
+             "AND (i.reservee_jusqu_a IS NULL OR i.reservee_jusqu_a < NOW())")
+
+
 def balayer(limite: int = 100) -> int:
     """Retire les adresses qu'aucune org ne rattache plus (son effacement a retiré les
-    siens), et leur copie : l'objet est supprimé, toutes versions, DANS la transaction
-    qui retire la ligne — un stockage qui refuse annule tout, et le tour suivant
-    reprend. Rend le nombre d'adresses retirées."""
+    siens), et leur copie : remise en privé puis supprimée, toutes versions, DANS la
+    transaction qui retire la ligne. Une adresse à la fois : celle que le stockage refuse
+    reste et revient dans une heure, sans retenir les autres. Rend le nombre d'adresses
+    retirées ; les refus sont journalisés."""
     from .. import images_connues as ic
-    from .. import media_store
-    with _connect() as conn:
-        partantes = conn.execute(
-            "DELETE FROM images_connues WHERE empreinte IN ("
-            "  SELECT i.empreinte FROM images_connues i "
-            "   WHERE NOT EXISTS (SELECT 1 FROM images_connues_orgs o "
-            "                      WHERE o.empreinte = i.empreinte) "
-            "   LIMIT %s FOR UPDATE SKIP LOCKED) "
-            "RETURNING empreinte, etat", (limite,)).fetchall()
-        for r in partantes:
-            if r["etat"] == COPIEE:
-                media_store.supprimer_toutes_versions(f"{ic.PREFIXE}/{r['empreinte']}")
-    return len(partantes)
+    from .. import media_store, objets_a_retirer
+    retirees, refus, motif = 0, 0, ""
+    for _ in range(limite):
+        empreinte = None
+        try:
+            with _connect() as conn, conn.transaction():
+                r = conn.execute(
+                    "DELETE FROM images_connues WHERE empreinte = ("
+                    f"  SELECT i.empreinte FROM images_connues i WHERE {_SANS_ORG} "
+                    "   LIMIT 1 FOR UPDATE SKIP LOCKED) "
+                    "RETURNING empreinte, etat").fetchone()
+                if r is None:
+                    break
+                empreinte = r["empreinte"]
+                if r["etat"] == COPIEE:
+                    objets_a_retirer.retirer(f"{ic.PREFIXE}/{empreinte}", True, [])
+            retirees += 1
+        except media_store.MediaError as e:
+            refus, motif = refus + 1, str(e)
+            with _connect() as conn:
+                conn.execute(
+                    "UPDATE images_connues SET reservee_jusqu_a = NOW() + "
+                    "make_interval(secs => %s) WHERE empreinte = %s",
+                    (RETRAIT_REFUSE_S, empreinte))
+            if refus >= objets_a_retirer.REFUS_DE_SUITE:
+                break
+    if refus:
+        log.warning("images_connues: le stockage a refusé de retirer %d copie(s) (%s) ; "
+                    "nouvel essai dans une heure", refus, motif)
+    return retirees
 
 
 def reprendre_les_apps(appliquer: bool) -> dict:

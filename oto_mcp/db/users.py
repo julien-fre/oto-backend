@@ -716,6 +716,8 @@ _SUB_COLUMNS = [
     # qui a déposé un fichier dans une app : c'est aussi qui le LIT (lui seul, et ses
     # runs) — il suit la personne, sinon ses fichiers lui deviendraient illisibles.
     ("app_files", "sub"),
+    # à qui était un objet qui attend son effacement : attribution, hors PK, UPDATE nu.
+    ("objets_a_retirer", "sub"),
     # qui a ouvert un tableau à travers une app : attribution, hors PK, UPDATE nu.
     ("app_table_access", "granted_by"),
     # - qui a écrit un commentaire de ligne : une signature d'auteur (`mine`, le droit

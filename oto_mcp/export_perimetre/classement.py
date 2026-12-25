@@ -147,6 +147,10 @@ CLASSEMENT: dict[str, Table] = {
     "large_upload_slots": exclue(_PROJETS, "dépôt de gros fichier en cours : un état "
                                  "éphémère, compté pour le plafond de l'org, qui ne "
                                  "survit pas à une bascule (son lien signé non plus)"),
+    "objets_a_retirer": exclue(Ou((Via("projects", ("project_id",), fk=False),
+                                   _ORG_OU_COMPTE)),
+                               "objet déjà retiré de l'application, qui attend son "
+                               "effacement du stockage d'ici : rien à emporter"),
     "project_file_texts": indirecte(Via("project_files", ("file_id",))),
     "docs": indirecte(_PROJETS, secrets=("public_token_enc",)),
     "doc_revisions": indirecte(_DOCS),
@@ -426,6 +430,8 @@ CLASSEMENT: dict[str, Table] = {
     # ── l'instance ─────────────────────────────────────────────────────────────
     "alembic_version": instance("la version du schéma : la cible pose la sienne à sa "
                                 "naissance (#969)"),
+    "objets_a_retirer_debut": instance("depuis quand cette base a la file des objets à "
+                                       "retirer du stockage"),
     "platform_instructions": instance("le socle d'instructions de la plateforme"),
     "upload_tokens_used": instance("anti-rejeu des jetons signés par NOTRE clé (upload, state de flux)"),
 }
