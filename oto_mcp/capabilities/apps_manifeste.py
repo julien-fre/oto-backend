@@ -431,6 +431,15 @@ def _recettes_de_l_auteur(sub: str, org: Optional[int], clean: dict) -> list[str
             continue  # le tableau lui-même est déjà refusé plus haut
         try:
             R._tableau_ecrivable(t["table"], sub, int(org))
+            parent = R.tableau_parent(corps)
+            if parent is not None:
+                if parent == str(t["table"]):
+                    problems.append(f"{where}.table: the recipe goes through the rows of that "
+                                    "table (`for_each`), it must write into another one.")
+                elif not tableau_de_l_org(parent, org):
+                    problems.append(f"{where}: table {parent}, whose rows the recipe goes "
+                                    "through and marks, isn't in this app's organization.")
+                R._tableau_ecrivable(parent, sub, int(org))
         except AuthzDenied as e:
             problems.append(f"{where}.table: {e.message}")
     return problems

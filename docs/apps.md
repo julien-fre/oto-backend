@@ -1238,7 +1238,9 @@ manifeste la déclare :
   `start_agent`). D'où : lecteur et auteur **membres de l'org** (403
   `recipe_members_only` / `app_author_lost_access`) — un invité extérieur ne lance pas de
   recette —, le tableau écrivable par l'un ET l'autre **hors de l'app** (qui ne le tient
-  que par elle, `grant_through_app`, est refusé avant de brûler son jeton), un worker `recette` vivant (409
+  que par elle, `grant_through_app`, est refusé avant de brûler son jeton), de même pour
+  le tableau PARENT d'une recette à `for_each`, dont le run marque les lignes (jugé à
+  l'écriture de l'app et à l'appel, nommé dans le résumé), un worker `recette` vivant (409
   `recipe_worker_unavailable`, jugé AVANT de brûler le jeton), un seul lancement de
   cette recette en vol par lecteur dans l'app (409 `run_already_queued`).
 - **Ce que la recette touche** : ce que son exécutant peut toucher — ses lectures ne

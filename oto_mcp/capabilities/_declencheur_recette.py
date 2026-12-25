@@ -148,6 +148,14 @@ def _tableau_ecrivable(datastore: Any, sub: str, org_id: int) -> None:
         session_org.reset_call_org(jeton)
 
 
+def tableau_parent(corps: dict) -> Optional[str]:
+    """Le numéro du tableau PARENT d'une recette déclarative à `for_each`, ou None. Le run
+    y écrit aussi : l'état de chaque ligne traitée (`status_column`, créée si elle
+    manque)."""
+    fe = None if code_recette.est_code(corps) else corps.get("for_each")
+    return str(int(fe["datastore"])) if isinstance(fe, dict) else None
+
+
 def valider(org_id: int, spec: dict, actuel: Optional[dict] = None, *,
             sub: str, verifier_tableau: bool = True) -> dict:
     """La recette à stocker sur l'agent : `{slug, version, params, datastore}`, la

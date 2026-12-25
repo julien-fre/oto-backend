@@ -211,6 +211,19 @@ def test_le_tableau_s_ecrit_par_le_lecteur_et_l_auteur(s):
     assert refus(consent, **LANCER).code == "app_author_lost_access"
 
 
+def test_le_tableau_parcouru_s_ecrit_aussi(s):
+    """`for_each` marque chaque ligne parente : ce second tableau se juge comme le premier,
+    avant l'accord, et le résumé le dit."""
+    s["versions"][("brouillons-factures", 3)] = {
+        **CORPS_DECLARATIF, "for_each": {"datastore": 13, "status_column": "etat"}}
+    assert refus(consent, **LANCER).code == "app_author_lost_access"
+    s["ecrivent"].add((AUTEUR, "13"))
+    assert refus(consent, **LANCER).code == "datastore_read_only"
+    s["ecrivent"].add((LECTEUR, "13"))
+    r = consent(**LANCER)["summary"]
+    assert r["target"]["parent_table_id"] == "13" and "table 13" in r["text"]
+
+
 def test_version_epinglee_disparue_worker_absent_run_en_vol(s):
     s["versions"].pop(("brouillons-factures", 3))
     assert refus(consent, **LANCER).code == "recipe_unavailable"
@@ -340,6 +353,16 @@ def test_l_auteur_epingle_et_juge(s, monkeypatch):
     clean["recipes"]["b"]["table"] = "factures"
     s["ecrivent"].discard((AUTEUR, "12"))
     assert any("recipes.b.table" in p for p in M._recettes_de_l_auteur(AUTEUR, ORG, clean))
+    # Une recette à lignes parentes : leur tableau aussi, et pas celui où elle écrit.
+    s["ecrivent"].add((AUTEUR, "12"))
+    monkeypatch.setattr(M, "tableau_de_l_org", lambda ns, org: ns != "14")
+    for parent, dit in ((13, "read-only"), (12, "another one"), (14, "organization")):
+        s["versions"][("brouillons-factures", 3)] = {
+            **CORPS_DECLARATIF, "for_each": {"datastore": parent, "status_column": "etat"}}
+        assert any(dit in p for p in M._recettes_de_l_auteur(AUTEUR, ORG, clean))
+    s["ecrivent"].add((AUTEUR, "13"))
+    s["versions"][("brouillons-factures", 3)]["for_each"]["datastore"] = 13
+    assert M._recettes_de_l_auteur(AUTEUR, ORG, clean) == []
     assert M._recettes_de_l_auteur(AUTRE, ORG, clean) == [
         "recipes: only a member of this app's organization declares its recipes."]
 
