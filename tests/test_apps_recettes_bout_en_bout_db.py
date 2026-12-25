@@ -283,9 +283,10 @@ def test_un_brouillon_juge_son_propre_manifeste(monde):
     essai = _consent(m, m["auteur"], draft=True)
     assert essai["summary"]["target"]["version"] == 2
     assert _consent(m, m["auteur"])["summary"]["target"]["version"] == 1
-    assert _refus(_call, m, m["auteur"], consent=essai["consent"], **LANCER).code \
-        == "consent_invalid"
-    job = _call(m, m["auteur"], consent=essai["consent"], draft=True, **LANCER)["job_id"]
+    assert _refus(_call, m, m["auteur"], consent=essai["consent"], confirmed=True,
+                  **LANCER).code == "consent_invalid"
+    job = _call(m, m["auteur"], consent=essai["consent"], draft=True, confirmed=True,
+                **LANCER)["job_id"]
     assert _charge(job)["payload"]["recipe"]["version"] == 2
 
 

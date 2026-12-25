@@ -394,16 +394,16 @@ _OUTILS_DANS_L_APP = frozenset({"oto_recipe", "data_write"})
 
 
 def recette_hors_de_l_app(resume: dict) -> bool:
-    """Le geste lance-t-il une recette qui touche autre chose que le tableau de l'app, dans
-    une version qu'un autre que le lecteur a publiée ? Même accord qu'`accord_exige`."""
-    return (resume["action"] == "start_recipe" and resume["content"]["reaches_beyond_app"]
-            and not resume["target"]["published_by_you"])
+    """Le geste lance-t-il une recette qui touche autre chose que le tableau de l'app ? Même
+    accord qu'`accord_exige`, qui que soit le publieur de la version : l'app choisit les
+    paramètres."""
+    return resume["action"] == "start_recipe" and resume["content"]["reaches_beyond_app"]
 
 
 def exiger_confirmation(app: dict, resume: dict, confirmed: bool) -> None:
     """Le serveur EXIGE l'accord explicite quand `accord_exige` ou
-    `recette_hors_de_l_app` : sans `confirmed`, le geste est refusé AVANT de brûler le jeton (refus par défaut). Jugé sur l'app telle
-    qu'elle est au moment de l'appel : une app réécrite par un autre entre l'émission du
+    `recette_hors_de_l_app` : sans `confirmed`, le geste est refusé AVANT de brûler le
+    jeton (refus par défaut). Jugé sur l'app telle qu'elle est au moment de l'appel : une app réécrite par un autre entre l'émission du
     jeton et son usage l'exige aussi, même si le consentement disait `confirm: false`."""
     if confirmed:
         return
@@ -1005,10 +1005,9 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         return {"job_id": job_id}
 
     titre = fiche.get("title") or r["slug"]
-    a_soi = v.get("decided_by") == ctx.sub
     publieur = DR.nom_du_compte(v.get("decided_by"))
     texte = (f"Run the recipe “{titre}” ({r['slug']} v{spec['version']}, published by "
-             f"{'you' if a_soi else publieur or 'an unknown account'}), as you")
+             f"{publieur or 'an unknown account'}), as you")
     if params:
         texte += ", with " + ", ".join(f"{k} = {_valeur(x)}" for k, x in params.items())
     if r.get("table"):
@@ -1032,7 +1031,7 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     return faire, _resume(
         app, inp.action,
         {"recipe": inp.recipe, "slug": r["slug"], "version": spec["version"],
-         "recipe_title": titre, "published_by": publieur, "published_by_you": a_soi,
+         "recipe_title": titre, "published_by": publieur,
          **({"table": r["table"], "table_id": str(datastore)} if datastore else {}),
          **({"parent_table_id": parent} if parent is not None else {})},
         {"params": params, "tools": appelle, "writes": ecrit,

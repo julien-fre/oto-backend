@@ -1260,7 +1260,9 @@ manifeste la déclare :
   `recipe_worker_unavailable`, jugé AVANT de brûler le jeton), un seul lancement de
   cette recette en vol par lecteur dans l'app (409 `run_already_queued`).
 - **Ce que la recette touche** : ce que son exécutant peut toucher — ses lectures ne
-  suivent ni la liste de champs ni le périmètre de lignes de l'app ; une recette-code
+  suivent ni la liste de champs ni le périmètre de lignes de l'app. ⚠️ Son rendu
+  (`run_result`, `result`) peut donc montrer au lecteur des champs ou des lignes que
+  l'app lui cache : n'y rendre que ce que chaque lecteur peut voir. Une recette-code
   n'écrit chez un tiers que ce qu'elle DÉCLARE (`writes`, `recipes/ecritures.py`), que le
   résumé montre. Une app ne déclare donc une recette que si tous ses lecteurs peuvent
   la jouer avec leurs propres droits.
@@ -1276,8 +1278,9 @@ manifeste la déclare :
   comprise ; `data_rows`, dont le tableau ne se connaît qu'à l'exécution ; une écriture
   déclarée ; toute recette déclarative. Le run n'appelle que les outils montrés
   (`outils_du_travail`). Sans `confirmed: true`, 403 `confirmation_required`, le jeton
-  reste bon. Exception : la version que le lecteur a publiée lui-même
-  (`target.published_by_you`).
+  reste bon. Qui a publié la version n'y change rien, le lecteur compris : l'app choisit
+  les paramètres. Seule une recette-code qui ne fait qu'écrire le tableau de l'app part
+  sur un clic, sauf app écrite par un autre que son auteur.
 - **Crédits** : ceux de l'org, comme tout run de recette (les appels d'outils qu'elle
   fait).
 

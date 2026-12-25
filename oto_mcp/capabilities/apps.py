@@ -2035,7 +2035,7 @@ def description_app(liens: bool, standard: bool) -> str:
             "removal is final), even after a click; upload, runAgent and runRecipe show it when the "
             "host can't count the click as the viewer's; and the host asks for any gesture "
             "when the app's live version was written by someone other than its author, or "
-            "for a recipe that uses more than the app's table (unless the viewer published it). "
+            "for a recipe that uses more than the app's table. "
             "Cancelled there, the gesture rejects. Ask for one gesture at a time, from a click. One run of "
             "an agent waits at a time (`run_already_queued`): collect files, then one "
             "runAgent with files: [...]."
