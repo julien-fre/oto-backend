@@ -951,6 +951,12 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
                      f"everyone by publishing it: `oto_recipe op=publish slug={r['slug']} "
                      f"version={v['version']}`.")
     corps = v.get("body") or {}
+    ecrit = DR.ecritures_dehors(corps)
+    if ecrit and app["app_role"] is not None and inp.recipe not in app["recettes_nommees"]:
+        # Le manifeste ne porte pas les `writes` : jugé ici, sur la version épinglée.
+        raise _refus(403, "recipe_not_open_to_role",
+                     f"This recipe writes outside the app ({', '.join(ecrit)}): the app's "
+                     "owner opens it to your role by naming it in the role's `recipes`.")
     DR._params_valides(corps, params)
     datastore = None
     if r.get("table"):
@@ -1009,7 +1015,6 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         texte += f", writing into table “{r['table']}”"
     if parent is not None:
         texte += f" and marking the rows it goes through in table {parent}"
-    ecrit = [w for w in (corps.get("writes") or []) if isinstance(w, str)]
     appelle = [o for o in outils if o != "oto_recipe"]
     if appelle:
         texte += f"; with your own accounts and access, it may call {', '.join(appelle)}"

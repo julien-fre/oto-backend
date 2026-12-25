@@ -1241,9 +1241,10 @@ manifeste la déclare :
   `undeclared_recipe`. Ce que le manifeste ne dit pas se juge à l'appel, 403
   `recipe_not_open_to_role` : le tableau parent d'un `for_each`, un périmètre posé sur un
   partage (`op=set_scope`). L'écriture de l'app avertit d'une recette qu'aucun rôle
-  n'ouvre (`warnings`). ⚠️ La règle porte sur les tableaux : une recette-code qui n'écrit
-  que chez un tiers (`writes`, sans `table`) reste ouverte à chaque rôle qui ne la retire
-  pas par sa liste.
+  n'ouvre (`warnings`). **Une recette-code qui écrit chez un tiers (`writes`), même sans
+  `table`, ne s'ouvre qu'au rôle qui la NOMME** : sinon elle n'est pas servie dans son
+  manifeste (`op=get`), l'appel répond 403 `recipe_not_open_to_role`, et l'écriture de
+  l'app avertit des rôles qui ne la reçoivent pas.
 - **Le run est le LECTEUR** — le modèle d'identité de `start_agent` : un travail hébergé
   de la famille `recette` (la charge EXACTE de `_declencheur_recette.charge`, que la
   garde REST du jeton délégué compare), sans `trigger_id`, marqué `app_id` /

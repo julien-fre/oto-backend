@@ -63,7 +63,7 @@ from . import apps_arbre
 from . import apps_auteur_prevenu
 from . import apps_source
 from . import apps_versions as V
-from .apps_manifeste import auteur, forme, org_de_l_app, recettes_a_signaler
+from .apps_manifeste import auteur, forme, org_de_l_app, recettes_a_signaler, recettes_du_role
 from .orgs import partage_par_defaut
 from .remplacements import RemplacementRefuse, appliquer
 from .registry import CAPABILITIES
@@ -516,6 +516,10 @@ def _view(sub: str, row: dict, as_role: Optional[str] = None) -> dict:
         row["access"] = apps_roles.acces(entier, role)
         if not row.get("can_edit") or essai:
             row["manifest"] = apps_roles.resserrer(entier, role)
+            if role is not None and row["manifest"].get("recipes"):
+                row["manifest"] = recettes_du_role(
+                    org_de_l_app(row), row["manifest"],
+                    apps_roles.recettes_nommees(entier, role))
             if "html" in row:
                 # Les éléments des sections que ce rôle n'ouvre pas ne partent pas
                 # (`apps_sections.py`) ; sans rôle ou sans `sections`, le HTML entier.
@@ -1923,8 +1927,8 @@ def description_app(liens: bool, standard: bool) -> str:
             "{fields?, set?, add?}}, rows?: {table: {field: \"$email\" | \"$share\"}}, "
             "agents?: [names], recipes?: [names], files?, sections?: [names]}} and a "
             "required `default_role`; each role only NARROWS the manifest (a key it omits "
-            "keeps the manifest's; a recipe whose table the role doesn't write, or writes only "
-            "in its `rows`, must be named in its `recipes`). A viewer who can't edit the app gets the role set on "
+            "keeps the manifest's; a recipe that writes outside the app, or whose table the "
+            "role doesn't write, or writes only in its `rows`, must be named in its `recipes`). A viewer who can't edit the app gets the role set on "
             "their share (op=set_role `app_id`, `principal_type`, `principal_id`, `role`; "
             "op=roles lists roles and active shares (`grants`), and apart, in `expired_grants`, "
             "the expired ones, which give nothing; managers only), else `default_role` — enforced "
