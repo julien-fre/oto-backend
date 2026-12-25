@@ -122,7 +122,7 @@ def s(monkeypatch):
     monkeypatch.setattr(media_store, "presign_get",
                         lambda key, expiry, download_as: f"https://signe/{key}?dl={download_as}")
 
-    def row_file_reserve(ns, row_id, app_id, by, key, name, mt, size, origin="upload", *,
+    def row_file_reserve(ns, row_id, org_id, app_id, by, key, name, mt, size, origin="upload", *,
                          max_row_files, max_table_bytes):
         du_tableau = [f for f in rec["files"].values() if f["ns_id"] == ns]
         if len([f for f in du_tableau if f["row_id"] == row_id]) + 1 > max_row_files:
@@ -130,7 +130,7 @@ def s(monkeypatch):
         if sum(f["size"] for f in du_tableau) + size > max_table_bytes:
             raise db.apps.StorageFull("table")
         i = max(rec["files"], default=0) + 1
-        rec["files"][i] = {"id": i, "ns_id": ns, "row_id": row_id, "app_id": app_id,
+        rec["files"][i] = {"id": i, "ns_id": ns, "row_id": row_id, "org_id": org_id, "app_id": app_id,
                            "uploaded_by": by, "s3_key": key, "name": name, "media_type": mt,
                            "size": size, "origin": origin, "created_at": "t", "pret": False}
         return rec["files"][i]

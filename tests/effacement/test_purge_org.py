@@ -184,6 +184,19 @@ def test_les_objets_de_l_org_sont_tous_trouves_et_rien_du_voisin(base):
     assert not cles & b
 
 
+def test_les_fichiers_de_ligne_partent_sans_leur_app_ni_leur_tableau(base):
+    """Trouvés par leur clé, l'app d'arrivée et même le tableau supprimés ; ceux du voisin
+    restent ; et leurs lignes sont du périmètre de la purge."""
+    from perimetre_banc import BASE_SOURCE, fichiers_de_ligne
+    with _conn(base, autocommit=False) as c:
+        a, b = fichiers_de_ligne(c, base[A], A), fichiers_de_ligne(c, base[B], B)
+        inst = figer(c, base[A]["org"])
+        cles = purge.cles_d_objet(c, inst, BASE_SOURCE)
+        assert len(a) == 2 and a <= cles and not b & cles
+        assert purge.plan(c, inst)["tables"]["effacer"]["app_row_files"] == 2
+        c.rollback()
+
+
 def test_la_repetition_ne_laisse_aucune_trace(base):
     with _conn(base) as c:
         avant = _marquees(base["proprietaire"], A)

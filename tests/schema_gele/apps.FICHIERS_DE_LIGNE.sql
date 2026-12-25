@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS app_row_files (
 id BIGSERIAL PRIMARY KEY,
 ns_id BIGINT REFERENCES user_datastores(id) ON DELETE SET NULL,
 row_id TEXT NOT NULL,
+org_id BIGINT NOT NULL,
 app_id BIGINT REFERENCES apps(id) ON DELETE SET NULL,
 uploaded_by TEXT,
 s3_key TEXT NOT NULL,

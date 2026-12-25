@@ -1131,15 +1131,16 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   sur un fichier dont la ligne — ou le tableau — n'existe plus, le démarque si la ligne
   revient (restauration), et ne retire l'objet puis la ligne qu'après **30 jours de
   grâce** (`APP_ROW_FILES_GRACE_JOURS`). Supprimer une ligne ne retire donc rien sur le
-  coup ; une fusion de doublons qui supprime la ligne perdante laisse ses fichiers
-  orphelins, purgés de même (ils ne suivent pas la ligne gardée).
+  coup ; une fusion de doublons rattache à la ligne gardée les fichiers des autres.
   Un `_id` de ligne est un uuid7 tiré par le serveur (`datastore/outils._new_id`) :
   aucune ligne neuve n'hérite des fichiers d'une ligne supprimée.
 - **Hors phase 1** : un agent ne lit ni ne joint encore ces fichiers (`read_file`,
-  `put_file`, `start_agent.files` restent ceux du lecteur) ; l'export de périmètre les
-  classe avec leur tableau (`app_row_files.s3_key`), mais la purge de tenant ne retire par
-  préfixe que ceux dont l'app de provenance existe encore — les autres sont comptés
-  « hors préfixe ».
+  `put_file`, `start_agent.files` restent ceux du lecteur).
+- **Export, effacement, départ.** L'export d'un périmètre, l'effacement d'une org et la
+  purge d'un tenant les prennent avec leur tableau, clé par clé, que l'app par laquelle ils
+  sont arrivés existe encore ou non ; ceux d'un tableau supprimé restent à l'org où ils ont
+  été joints (`app_row_files.org_id`) jusqu'à la purge. Le départ de qui a joint un fichier
+  ne le retire pas : il est à la ligne.
 
 ### Ce que le cadre isolé laisse sortir
 

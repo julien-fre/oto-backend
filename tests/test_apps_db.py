@@ -338,6 +338,7 @@ def test_qui_voit_chaque_app(projet, pg_module_dsn):
     assert db.apps.visibilites({}) == {}
 
 
+ORG = 1                                 # `app_row_files.org_id` : sans clé étrangère
 _PLAFONDS_LIGNE = {"max_row_files": 2, "max_table_bytes": 10}
 
 
@@ -351,16 +352,16 @@ def test_fichiers_de_ligne_plafonds_a_l_insertion(projet):
     par ligne (en nombre), par tableau (en octets) ; rien d'inséré au-delà."""
     ns = db.create_datastore("user", MOI, "row-files-plafonds")
     app = db.apps.create(("user", MOI), None, title="R", manifest={}, html="", thumbnail=None, by=MOI)
-    _joint(ns, "a", app["id"], MOI, "app-files/r/1", "1.pdf", "application/pdf", 4,
+    _joint(ns, "a", ORG, app["id"], MOI, "app-files/r/1", "1.pdf", "application/pdf", 4,
                          **_PLAFONDS_LIGNE)
-    _joint(ns, "a", app["id"], MOI, "app-files/r/2", "2.pdf", "application/pdf", 4,
+    _joint(ns, "a", ORG, app["id"], MOI, "app-files/r/2", "2.pdf", "application/pdf", 4,
                          **_PLAFONDS_LIGNE)
     with pytest.raises(db.apps.StorageFull) as e:
-        _joint(ns, "a", app["id"], MOI, "app-files/r/3", "3.pdf", "application/pdf", 1,
+        _joint(ns, "a", ORG, app["id"], MOI, "app-files/r/3", "3.pdf", "application/pdf", 1,
                              **_PLAFONDS_LIGNE)
     assert e.value.scope == "row"
     with pytest.raises(db.apps.StorageFull) as e:
-        _joint(ns, "b", app["id"], MOI, "app-files/r/4", "4.pdf", "application/pdf", 3,
+        _joint(ns, "b", ORG, app["id"], MOI, "app-files/r/4", "4.pdf", "application/pdf", 3,
                              **_PLAFONDS_LIGNE)
     assert e.value.scope == "table"
     assert db.apps.row_files_count(ns, "a") == 2 and db.apps.row_files_bytes(ns) == 8
@@ -380,9 +381,9 @@ def test_fichiers_de_ligne_la_purge_attend_la_grace_et_epargne_les_lignes_vivant
     db.datastore_insert_row(ns, "partie", {})
     app = db.apps.create(("user", MOI), None, title="P", manifest={}, html="", thumbnail=None, by=MOI)
     grand = {"max_row_files": 10, "max_table_bytes": 10 ** 6}
-    vive = _joint(ns, "vive", app["id"], MOI, "app-files/p/vive", "v.pdf",
+    vive = _joint(ns, "vive", ORG, app["id"], MOI, "app-files/p/vive", "v.pdf",
                                 "application/pdf", 3, **grand)
-    partie = _joint(ns, "partie", app["id"], MOI, "app-files/p/partie", "p.pdf",
+    partie = _joint(ns, "partie", ORG, app["id"], MOI, "app-files/p/partie", "p.pdf",
                                   "application/pdf", 3, **grand)
     with _connect() as conn:
         conn.execute("UPDATE app_row_files SET created_at = now() - interval '400 days' "
@@ -424,7 +425,7 @@ def test_fichiers_de_ligne_survivent_a_l_app_et_partent_apres_le_tableau(projet,
     ns = db.create_datastore("user", MOI, "row-files-tableau")
     db.datastore_insert_row(ns, "l", {})
     app = db.apps.create(("user", MOI), None, title="T", manifest={}, html="", thumbnail=None, by=MOI)
-    f = _joint(ns, "l", app["id"], MOI, "app-files/t/l", "l.pdf", "application/pdf",
+    f = _joint(ns, "l", ORG, app["id"], MOI, "app-files/t/l", "l.pdf", "application/pdf",
                              3, max_row_files=10, max_table_bytes=10 ** 6)
     with _connect() as conn:
         conn.execute("DELETE FROM apps WHERE id = %s", (app["id"],))
@@ -456,7 +457,7 @@ def test_fichiers_de_ligne_un_depot_coupe_n_est_pas_servi_et_part_a_la_purge(pro
     ns = db.create_datastore("user", MOI, "row-files-coupe")
     db.datastore_insert_row(ns, "l", {})
     app = db.apps.create(("user", MOI), None, title="C", manifest={}, html="", thumbnail=None, by=MOI)
-    f = db.apps.row_file_reserve(ns, "l", app["id"], MOI, "app-files/c/l", "l.pdf",
+    f = db.apps.row_file_reserve(ns, "l", ORG, app["id"], MOI, "app-files/c/l", "l.pdf",
                                  "application/pdf", 3, max_row_files=10, max_table_bytes=10 ** 6)
     assert db.apps.row_files_count(ns, "l") == 1
     assert db.apps.row_files_of(ns, "l", 10) == [] and db.apps.row_file_of(ns, "l", f["id"]) is None
@@ -486,7 +487,7 @@ def test_la_revision_des_fichiers_de_ligne_ne_descend_pas_sur_des_cles(projet, p
     from alembic import command
     ns = db.create_datastore("user", MOI, "row-files-descente")
     app = db.apps.create(("user", MOI), None, title="D", manifest={}, html="", thumbnail=None, by=MOI)
-    _joint(ns, "l", app["id"], MOI, "app-files/d/l", "l.pdf", "application/pdf", 3,
+    _joint(ns, "l", ORG, app["id"], MOI, "app-files/d/l", "l.pdf", "application/pdf", 3,
            max_row_files=10, max_table_bytes=10 ** 6)
     command.stamp(_alembic(), "20261225_1300_app_row_files")
     with pytest.raises(RuntimeError, match="fichier"):
@@ -497,3 +498,17 @@ def test_la_revision_des_fichiers_de_ligne_ne_descend_pas_sur_des_cles(projet, p
     command.upgrade(_alembic(), "20261225_1300_app_row_files")
     with psycopg.connect(pg_module_dsn) as c:
         assert c.execute("SELECT to_regclass('app_row_files')").fetchone()[0] == "app_row_files"
+
+
+def test_fichiers_de_ligne_une_fusion_de_doublons_les_garde(projet):
+    """La ligne qui reste reprend les fichiers de celles qui se fondent en elle."""
+    from oto_mcp.db.datastore import datastore_merge_key_duplicates
+
+    ns = db.create_datastore("user", MOI, "row-files-fusion")
+    for rid in ("a", "b"):
+        db.datastore_insert_row(ns, rid, {"k": "x"})
+    app = db.apps.create(("user", MOI), None, title="F", manifest={}, html="", thumbnail=None, by=MOI)
+    f = _joint(ns, "b", ORG, app["id"], MOI, "app-files/f/b", "b.pdf", "application/pdf", 3,
+               max_row_files=10, max_table_bytes=10 ** 6)
+    assert datastore_merge_key_duplicates(ns, "k") == 1
+    assert [x["id"] for x in db.apps.row_files_of(ns, "a", 10)] == [f["id"]]

@@ -136,14 +136,17 @@ def releve(conn, slug: str) -> dict:
         if lu is None:
             raise EtapeEchouee(f"tenant {slug!r} absent : rien à relever")
         prefixes, hors = purge.objets(conn, lu, _public_base())
+        cles = purge.cles_de_fichiers_de_ligne(conn, lu)
         ailleurs = purge.hors_base(conn, lu)
     return {"tenant": slug, "perimetre": purge.en_dict(lu.perimetre),
-            "prefixes": sorted(prefixes), "cles_hors_prefixe": len(hors),
+            "prefixes": sorted(prefixes), "cles": sorted(cles),
+            "cles_hors_prefixe": len(hors - cles),
             "hors_base": ailleurs}
 
 
 def compte_objets(s3, bucket: str, r: dict) -> dict:
-    return {**purge_objets.resume(purge_objets.inventaire(s3, bucket, set(r["prefixes"]))),
+    return {**purge_objets.resume(purge_objets.inventaire(
+                s3, bucket, set(r["prefixes"]), r.get("cles", ()))),
             "cles_hors_prefixe_non_touchees": r["cles_hors_prefixe"]}
 
 
@@ -238,7 +241,8 @@ def _passage(args, conn, mod, bucket, s3) -> int:
                     fait = {"extrait": extrait, "mois": purge_archives.reecrire(
                         conn, s3, bucket, tenant, mois, extrait)}
             else:
-                versions = purge_objets.inventaire(s3, bucket, set(etat["prefixes"]))
+                versions = purge_objets.inventaire(s3, bucket, set(etat["prefixes"]),
+                                                   etat.get("cles", ()))
                 etat.setdefault("objets_avant", purge_objets.resume(versions))
                 fait = {"supprime": purge_objets.supprimer(s3, bucket, versions)}
             etat["fait"][etape] = fait
