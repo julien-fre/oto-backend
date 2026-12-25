@@ -101,6 +101,9 @@ app_files_upload.contrat = ContratDeRoute(
         DeclaredError(403, "files_not_allowed",
                       "l'app ne déclare pas `files: true` (ou, pour une ligne, pas sur ce "
                       "tableau)"),
+        DeclaredError(403, "files_read_only",
+                      "pour une ligne : le rôle du lecteur lit ses fichiers sans les "
+                      "changer (il n'écrit rien dans ce tableau)"),
         DeclaredError(400, "missing_row_id", "`table` sans `row_id`, ou l'inverse"),
         DeclaredError(404, "row_not_found",
                       "la ligne n'existe pas, ou n'est pas dans le périmètre du lecteur"),

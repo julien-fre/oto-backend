@@ -2040,8 +2040,8 @@ def description_app(liens: bool, standard: bool, recettes: bool) -> str:
             "files ON A ROW (a table declared `files: true`, kept as long as the row, "
             "seen by whoever sees the row): upload(file, {table, rowId}) / "
             "files({table, rowId}) → each with mine / download(fileId, {table, rowId}) / "
-            "deleteFile(fileId, {table, rowId}) (a role drops them with `files: false` on "
-            "the table) / "
+            "deleteFile(fileId, {table, rowId}) (a role that changes nothing in the table reads "
+            "them only, unless it says `files: true`; `files: false` hides them) / "
             "runAgent(agent, {input, files: [ids]}) → {jobId} — the run gets each file's "
             "text and reads it in full with op=read_file / "
             + (_PONT_RECETTES if recettes else _PONT_SANS_RECETTES) +
