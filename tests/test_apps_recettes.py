@@ -15,6 +15,7 @@ from oto_mcp import client_trace, db, geste, org_store, ownership
 from oto_mcp.capabilities import _declencheur_recette as DR
 from oto_mcp.capabilities import apps_appel as C
 from oto_mcp.capabilities import apps_manifeste as M
+from oto_mcp.capabilities import apps_recettes_ouvertes as O
 from oto_mcp.capabilities import apps_roles
 from oto_mcp.capabilities import recipes as REC
 from oto_mcp.capabilities._types import AuthzDenied, ResolvedCtx
@@ -57,6 +58,7 @@ def s(monkeypatch):
            "enfiles": [], "publieur": AUTEUR, "admins": {AUTEUR},
            "outils": ["oto_recipe", "data_write"]}
 
+    monkeypatch.setenv("OTO_APPS_RECIPES", "all")
     monkeypatch.setattr(ownership, "can_access", lambda sub, rtype, rid, want="read":
                         rtype == "app" and sub in (LECTEUR, AUTRE))
     monkeypatch.setattr(ownership, "has_role_grant", lambda *a: False)
@@ -259,6 +261,75 @@ def test_le_worker_rejoue_exactement_la_charge(s, monkeypatch):
         REC._exiger_la_recette_du_travail(
             REC.RecipeInput(op="run", slug=r["slug"], scope="org", version=r["version"],
                             params={"mois": "autre"}, datastore=r["datastore"]), 88)
+
+
+# ── Le réglage de l'instance ──────────────────────────────────────────────
+
+@pytest.fixture
+def reglage(monkeypatch):
+    O._lire.cache_clear()
+
+    def poser(valeur):
+        if valeur is None:
+            monkeypatch.delenv("OTO_APPS_RECIPES", raising=False)
+        else:
+            monkeypatch.setenv("OTO_APPS_RECIPES", valeur)
+    yield poser
+    O._lire.cache_clear()
+
+
+@pytest.mark.parametrize("valeur", ["all", " ALL ", "42", "7, 42"])
+def test_ouvert_a_l_instance_ou_a_l_organisation_de_l_app(s, reglage, valeur):
+    """L'org de l'app (42), pas celle de l'appel (43)."""
+    reglage(valeur)
+    jeton = consent(**LANCER)["consent"]
+    assert call(consent=jeton, confirmed=True, **LANCER) == {"job_id": 88}
+    assert M.recettes_a_signaler(ORG, MANIFEST) == []
+
+
+@pytest.mark.parametrize("valeur", [None, "", "0", "off", "43", "7,43", "420"])
+def test_ferme_ou_organisation_non_listee(s, reglage, valeur):
+    reglage(valeur)
+    e = refus(consent, **LANCER)
+    assert (e.status, e.code) == (403, "app_recipes_closed") and "oto_recipe op=run" in e.message
+    # L'app s'écrit : son auteur est averti, rien n'est refusé.
+    assert "OTO_APPS_RECIPES" in M.recettes_a_signaler(ORG, MANIFEST)[0]
+    assert M._recettes_de_l_auteur(AUTEUR, ORG, {
+        **MANIFEST, "recipes": {k: dict(v) for k, v in MANIFEST["recipes"].items()}}) == []
+
+
+@pytest.mark.parametrize("valeur", ["1", "42,x", "42,", "42;43", "true", "on", "all,42",
+                                    "-42", "042", "4 2", "٤٢"])
+def test_une_valeur_illisible_ferme_pour_tous_et_se_journalise(s, reglage, caplog, valeur):
+    reglage(valeur)
+    with caplog.at_level("ERROR"):
+        assert refus(consent, **LANCER).code == "app_recipes_closed"
+        refus(consent, **LANCER)
+    assert [r.levelname for r in caplog.records if "OTO_APPS_RECIPES" in r.getMessage()] == ["ERROR"]
+    assert not O.ouvertes(1) and not O.quelque_part()
+
+
+def test_un_jeton_d_avant_la_fermeture_ne_sert_plus_et_n_est_pas_brule(s, reglage):
+    jeton = consent(**LANCER)["consent"]
+    reglage("0")
+    assert refus(call, consent=jeton, confirmed=True, **LANCER).code == "app_recipes_closed"
+    assert not next(iter(s["consents"].values()))["used"] and s["enfiles"] == []
+
+
+def test_un_travail_deja_en_file_se_lit_apres_la_fermeture(s, reglage):
+    s["jobs"] = [_job()]
+    reglage("0")
+    assert call(action="run_result", job_id=88)["run"]["result"]["ok"] is True
+
+
+def test_la_description_ne_nomme_run_recipe_que_si_une_organisation_l_a(reglage):
+    from oto_mcp.capabilities import apps
+    for valeur, attendu in (("0", False), ("1", False), ("42", True), ("all", True)):
+        reglage(valeur)
+        assert O.quelque_part() is attendu
+    assert "runRecipe" in apps.description_app(False, False, True)
+    ferme = apps.description_app(False, False, False)
+    assert "runRecipe" not in ferme and "job(jobId) / runs(agent)" in ferme
 
 
 # ── Qui a publié la version ────────────────────────────────────────────────

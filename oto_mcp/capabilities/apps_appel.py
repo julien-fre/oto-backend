@@ -118,7 +118,7 @@ import psycopg
 from pydantic import BaseModel, Field
 
 from .. import client_trace, config, db, geste, images_connues, ownership, roles, session_org
-from . import _acces_agent
+from . import _acces_agent, apps_recettes_ouvertes
 from ._authz import ORG_MEMBER
 from ._types import AuthzDenied, Capability, DeclaredError, ResolvedCtx, RestBinding
 from .apps_manifeste import (DATES, MAX_TEXTE_LIBRE, TEXTE_LIBRE, TYPES_LIBRES, lisible,
@@ -1556,6 +1556,14 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             f"Upload the file “{name}” ({mt}, {size} bytes) into this app, as you.")
 
     if inp.action == "start_recipe":
+        # Avant tout : jugé au consentement et à l'appel, un accord d'avant une fermeture
+        # ne sert plus, et son jeton n'est pas brûlé.
+        if not apps_recettes_ouvertes.ouvertes(org_de_l_app(app)):
+            raise AuthzDenied(
+                403, "app_recipes_closed",
+                "Apps of this organization can't start recipes on this instance yet: nothing "
+                "ran. Run it with `oto_recipe op=run` instead, or ask the instance's operator "
+                f"to open it (`{apps_recettes_ouvertes.ENV}`).")
         return _geste_recette(ctx, app, inp)
 
     # start_agent
@@ -2380,6 +2388,7 @@ CAPABILITIES += [
                           "que le tableau de l'app, sans `confirmed: true` : l'hôte "
                           "affiche le résumé, puis renvoie le geste après l'accord du "
                           "lecteur (le jeton n'est pas brûlé)"),
+            apps_recettes_ouvertes.REFUS,
             DeclaredError(429, "rate_limited",
                           "batch : les lectures du lot dépassent ce qui reste du débit par "
                           "jeton de la route (240/min), chaque lecture comptant un appel"),
@@ -2420,6 +2429,7 @@ CAPABILITIES += [
             DeclaredError(413, "viewer_storage_full",
                           "upload_file : le lecteur garde déjà 5 Go de fichiers, toutes "
                           "apps confondues"),
+            apps_recettes_ouvertes.REFUS,
         ),
     ),
 ]
