@@ -22,6 +22,7 @@ sautent l'occurrence (`refused_no_model`) — jamais un run de modèle. La lectu
 from __future__ import annotations
 
 import logging
+import unicodedata
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
@@ -33,6 +34,11 @@ from ..recipes import contrat, outils_cites
 from ._types import AuthzDenied
 
 logger = logging.getLogger(__name__)
+
+#: Le nom d'un compte affiché à côté de son adresse : sa longueur, « … » compris.
+NOM_MAX = 80
+#: Contrôle, format (dont le sens d'écriture), saut de ligne ou de paragraphe, demi-codet.
+_HORS_LIGNE = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
 #: Le genre de travail que joue un agent-recette.
 FAMILLE = runner_models.FAMILLE_RECETTE
@@ -163,12 +169,21 @@ def ecritures_dehors(corps: dict) -> list[str]:
     return [w for w in (corps.get("writes") or []) if isinstance(w, str)]
 
 
+def _nom_affichable(nom: Optional[str]) -> str:
+    """Le nom sur une ligne, borné : ni contrôle, ni sens d'écriture, ni saut de ligne."""
+    propre = "".join(" " if unicodedata.category(c) in _HORS_LIGNE else c for c in nom or "")
+    propre = " ".join(propre.split())
+    return propre if len(propre) <= NOM_MAX else propre[:NOM_MAX - 1].rstrip() + "…"
+
+
 def nom_du_compte(sub: Optional[str]) -> Optional[str]:
-    """Le nom d'un compte et son adresse (un nom se choisit) ; `None` : inconnu."""
+    """« adresse (nom) » : l'adresse d'abord, car un nom se choisit ; `None` : inconnu."""
     from .. import db
     compte = (db.get_user(sub) or {}) if sub else {}
-    nom, email = compte.get("name"), compte.get("email")
-    return f"{nom} ({email})" if nom and email else nom or email
+    nom, email = _nom_affichable(compte.get("name")), compte.get("email")
+    if not email:
+        return f"{nom} (address unknown)" if nom else None
+    return email if nom.casefold() in ("", email.casefold()) else f"{email} ({nom})"
 
 
 def tableau_parent(corps: dict) -> Optional[str]:

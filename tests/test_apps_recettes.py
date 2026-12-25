@@ -165,7 +165,7 @@ def test_le_resume_montre_les_parametres_et_les_credits(s):
     assert r["action"] == "start_recipe"
     assert r["target"] == {"recipe": "brouillons", "slug": "brouillons-factures", "version": 3,
                            "recipe_title": "Titre brouillons-factures", "table": "factures",
-                           "table_id": "12", "published_by": "Auteur (auteur@example.test)"}
+                           "table_id": "12", "published_by": "auteur@example.test (Auteur)"}
     assert r["content"] == {"params": {"mois": "2026-12"}, "tools": ["data_write"],
                             "writes": [], "sends": False, "sending_tools": [],
                             "reaches_beyond_app": True}
@@ -447,9 +447,51 @@ def test_le_resume_nomme_les_outils_le_publieur_et_les_envois(s):
     r = consent(**LANCER)["summary"]
     assert r["content"]["tools"] == ["data_write", "gmail", "slack_act"]
     assert r["content"]["sending_tools"] == ["slack_act:send"]
-    for dit in ("gmail", "with your own accounts", "published by Auteur (auteur@example.test)",
+    for dit in ("gmail", "with your own accounts", "published by auteur@example.test (Auteur)",
                 "may send messages, with slack_act:send"):
         assert dit in r["text"]
+
+
+def _compte(monkeypatch, **compte):
+    monkeypatch.setattr(db, "get_user", lambda sub: compte or None)
+
+
+@pytest.mark.parametrize("nom, email, attendu", [
+    ("Zoé Martin", "z@example.test", "z@example.test (Zoé Martin)"),
+    # Un nom qui imite une adresse ne passe jamais devant la vraie.
+    ("chef@example.test (Chef)", "z@example.test", "z@example.test (chef@example.test (Chef))"),
+    ("x" * 80, "z@example.test", f"z@example.test ({'x' * 80})"),
+    ("x" * 500, "z@example.test", f"z@example.test ({'x' * 79}…)"),
+    ("Zoé\r\nMartin\u2028\u202e\x00 Z", "z@example.test", "z@example.test (Zoé Martin Z)"),
+    ("Zoé Martin", None, "Zoé Martin (address unknown)"),
+    ("x" * 500, "", f"{'x' * 79}… (address unknown)"),
+    ("", "z@example.test", "z@example.test"),
+    (None, "z@example.test", "z@example.test"),
+    (" \n\u200f", "z@example.test", "z@example.test"),
+    ("Z@Example.test", "z@example.test", "z@example.test"),
+    ("\n", None, None),
+    (None, None, None),
+])
+def test_un_compte_se_nomme_par_son_adresse_d_abord(monkeypatch, nom, email, attendu):
+    _compte(monkeypatch, name=nom, email=email)
+    assert DR.nom_du_compte(AUTEUR) == attendu
+
+
+def test_un_compte_inconnu_n_a_pas_de_nom(monkeypatch):
+    _compte(monkeypatch)
+    assert DR.nom_du_compte(AUTEUR) is None
+    assert DR.nom_du_compte(None) is None
+
+
+def test_le_resume_le_refus_et_l_avertissement_nomment_pareil(s, monkeypatch):
+    _compte(monkeypatch, name="chef@example.test\n" + "x" * 500, email="z@example.test")
+    attendu = f"z@example.test (chef@example.test {'x' * 61}…)"
+    r = consent(**LANCER)["summary"]
+    assert r["target"]["published_by"] == attendu
+    assert f"published by {attendu}" in r["text"]
+    s["admins"].clear()
+    assert f"published by {attendu}, " in refus(consent, **LANCER).message
+    assert f"published by {attendu}, " in M.recettes_a_signaler(ORG, MANIFEST)[0]
 
 
 def test_l_accord_vaut_pour_les_outils_montres(s):

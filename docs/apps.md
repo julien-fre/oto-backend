@@ -1004,7 +1004,8 @@ s'engage à avoir montré le résumé.
 - `start_recipe` : une recette déclarée (§ Lancer une recette), à sa version épinglée,
   avec les seuls `params` que le manifeste liste ; le résumé les montre entiers, ainsi
   que le tableau écrit (`target.table`, `target.table_id`), le tableau parcouru d'un
-  `for_each` (`target.parent_table_id`), qui a publié la version (`target.published_by`), les outils que
+  `for_each` (`target.parent_table_id`), qui a publié la version (`target.published_by` :
+  « adresse (nom) », le nom borné à 80 caractères sur une ligne), les outils que
   le run pourra appeler avec les comptes du lecteur (`content.tools`), les écritures que
   la recette-code déclare (`content.writes`), ses envois (`content.sending_tools`) et qu'elle
   consomme les crédits de l'org. Le jeton est lié à CES paramètres, à la version épinglée,
