@@ -54,7 +54,7 @@ def s(monkeypatch):
            "versions": {("brouillons-factures", 3): CORPS_DECLARATIF,
                         ("export-csv", 1): CORPS_CODE},
            "worker": True, "en_vol": 0, "jobs": [], "consents": {}, "results": {},
-           "enfiles": []}
+           "enfiles": [], "publieur": AUTEUR, "outils": ["oto_recipe", "data_write"]}
 
     monkeypatch.setattr(ownership, "can_access", lambda sub, rtype, rid, want="read":
                         rtype == "app" and sub in (LECTEUR, AUTRE))
@@ -73,7 +73,8 @@ def s(monkeypatch):
         if org != ORG or corps is None:
             raise AuthzDenied(409, "recipe_version_unknown", f"`{slug}` has no published version {version}.")
         return {"slug": slug, "title": f"Titre {slug}"}, {"version": version, "body": corps,
-                                                          "status": "publiee"}
+                                                          "status": "publiee",
+                                                          "decided_by": rec["publieur"]}
     monkeypatch.setattr(DR, "_fiche_et_version", fiche_et_version)
 
     def ecrivable(ns, sub, org):
@@ -85,7 +86,9 @@ def s(monkeypatch):
         if not rec["worker"]:
             raise AuthzDenied(409, "recipe_worker_unavailable", "no worker")
     monkeypatch.setattr(DR, "exiger_un_worker", worker)
-    monkeypatch.setattr(DR, "outils", lambda org, r: ["oto_recipe", "data_write"])
+    monkeypatch.setattr(DR, "outils", lambda org, r: list(rec["outils"]))
+    monkeypatch.setattr(db, "get_user", lambda sub: {"name": sub.title(),
+                                                     "email": f"{sub}@example.test"})
     monkeypatch.setattr(db.apps, "recipe_jobs_in_flight", lambda org, app, alias, sub: rec["en_vol"])
 
     def enfiler(org, app, alias, sub, payload, consent_id):
@@ -141,7 +144,7 @@ def test_sans_consentement_rien_ne_part(s):
 
 
 def test_lancer_au_nom_du_lecteur_a_la_version_epinglee(s):
-    out = call(consent=consent(**LANCER)["consent"], **LANCER)
+    out = call(consent=consent(**LANCER)["consent"], confirmed=True, **LANCER)
     assert out == {"job_id": 88}
     (org, charge, sub), = s["enfiles"]
     assert (org, sub) == (ORG, LECTEUR)
@@ -158,8 +161,11 @@ def test_le_resume_montre_les_parametres_et_les_credits(s):
     assert r["action"] == "start_recipe"
     assert r["target"] == {"recipe": "brouillons", "slug": "brouillons-factures", "version": 3,
                            "recipe_title": "Titre brouillons-factures", "table": "factures",
-                           "table_id": "12"}
-    assert r["content"] == {"params": {"mois": "2026-12"}, "writes": [], "sends": False}
+                           "table_id": "12", "published_by": "Auteur (auteur@example.test)",
+                           "published_by_you": False}
+    assert r["content"] == {"params": {"mois": "2026-12"}, "tools": ["data_write"],
+                            "writes": [], "sends": False, "sending_tools": [],
+                            "reaches_beyond_app": True}
     assert "mois = 2026-12" in r["text"] and "as you" in r["text"] and "credits" in r["text"]
 
 
@@ -167,14 +173,14 @@ def test_une_recette_code_dit_ce_qu_elle_peut_appeler(s):
     args = dict(action="start_recipe", recipe="export")
     r = consent(**args)["summary"]
     assert r["content"]["writes"] == ["slack_act:send"] and "slack_act:send" in r["text"]
-    call(consent=consent(**args)["consent"], **args)
+    call(consent=consent(**args)["consent"], confirmed=True, **args)
     assert "datastore" not in s["enfiles"][0][1]["recipe"]
 
 
 def test_le_jeton_ne_vaut_que_pour_ces_parametres(s):
     jeton = consent(**LANCER)["consent"]
     autre = {**LANCER, "params": {"mois": "2027-01"}}
-    assert refus(call, consent=jeton, **autre).code == "consent_invalid"
+    assert refus(call, consent=jeton, confirmed=True, **autre).code == "consent_invalid"
     assert s["enfiles"] == []
 
 
@@ -241,7 +247,7 @@ def test_version_epinglee_disparue_worker_absent_run_en_vol(s):
 def test_le_worker_rejoue_exactement_la_charge(s, monkeypatch):
     """La garde REST d'un jeton délégué compare le corps du worker à la charge du travail :
     celle qu'enfile `start_recipe` passe, une autre non."""
-    call(consent=consent(**LANCER)["consent"], **LANCER)
+    call(consent=consent(**LANCER)["consent"], confirmed=True, **LANCER)
     charge = s["enfiles"][0][1]
     monkeypatch.setattr(db, "charge_du_travail", lambda job_id: charge, raising=False)
     r = charge["recipe"]
@@ -252,6 +258,77 @@ def test_le_worker_rejoue_exactement_la_charge(s, monkeypatch):
         REC._exiger_la_recette_du_travail(
             REC.RecipeInput(op="run", slug=r["slug"], scope="org", version=r["version"],
                             params={"mois": "autre"}, datastore=r["datastore"]), 88)
+
+
+# ── L'accord explicite ─────────────────────────────────────────────────────
+
+def _code(s, *outils, **corps):
+    """`brouillons` devient une recette-code qui écrit le tableau de l'app et cite `outils`."""
+    s["versions"][("brouillons-factures", 3)] = {
+        "kind": "code", "params": {"mois": {"required": True}}, **corps}
+    s["outils"] = ["oto_recipe", "data_write", *outils]
+
+
+def test_sur_le_tableau_de_l_app_le_clic_suffit(s):
+    _code(s)
+    accord = consent(**LANCER)
+    assert accord["confirm"] is False
+    assert accord["summary"]["content"]["reaches_beyond_app"] is False
+    assert call(consent=accord["consent"], **LANCER) == {"job_id": 88}
+
+
+@pytest.mark.parametrize("outil", ["gmail", "data_rows", "oto_doc"])
+def test_un_autre_outil_demande_l_accord_et_garde_le_jeton(s, outil):
+    """Lecture comprise ; le tableau de `data_rows` ne se connaît qu'à l'exécution."""
+    _code(s, outil)
+    accord = consent(**LANCER)
+    assert accord["confirm"] is True
+    e = refus(call, consent=accord["consent"], **LANCER)
+    assert (e.status, e.code) == (403, "confirmation_required")
+    assert not next(iter(s["consents"].values()))["used"] and s["enfiles"] == []
+    assert call(consent=accord["consent"], confirmed=True, **LANCER) == {"job_id": 88}
+    assert s["enfiles"][0][1]["tools"] == ["oto_recipe", "data_write", outil]
+
+
+def test_une_recette_declarative_ou_qui_ecrit_dehors_demande_l_accord(s):
+    assert consent(**LANCER)["confirm"] is True
+    assert consent(action="start_recipe", recipe="export")["confirm"] is True
+
+
+def test_sa_propre_version_se_lance_d_un_clic(s):
+    _code(s, "gmail")
+    s["publieur"] = LECTEUR
+    accord = consent(**LANCER)
+    assert accord["confirm"] is False and accord["summary"]["target"]["published_by_you"]
+    assert "published by you" in accord["summary"]["text"]
+    assert call(consent=accord["consent"], **LANCER) == {"job_id": 88}
+
+
+def test_republiee_par_un_autre_apres_le_jeton_l_accord_est_exige(s):
+    _code(s, "gmail")
+    s["publieur"] = LECTEUR
+    jeton = consent(**LANCER)["consent"]
+    s["publieur"] = AUTEUR
+    assert refus(call, consent=jeton, **LANCER).code == "confirmation_required"
+
+
+def test_le_resume_nomme_les_outils_le_publieur_et_les_envois(s):
+    _code(s, "gmail", "slack_act", writes=["slack_act:send", "folk_record:create"],
+          allow_sending=True)
+    r = consent(**LANCER)["summary"]
+    assert r["content"]["tools"] == ["data_write", "gmail", "slack_act"]
+    assert r["content"]["sending_tools"] == ["slack_act:send"]
+    for dit in ("gmail", "with your own accounts", "published by Auteur (auteur@example.test)",
+                "may send messages, with slack_act:send"):
+        assert dit in r["text"]
+
+
+def test_l_accord_vaut_pour_les_outils_montres(s):
+    _code(s, "gmail")
+    jeton = consent(**LANCER)["consent"]
+    s["outils"].append("outlook")
+    assert refus(call, consent=jeton, confirmed=True, **LANCER).code == "consent_invalid"
+    assert s["enfiles"] == []
 
 
 # ── Le résultat ────────────────────────────────────────────────────────────

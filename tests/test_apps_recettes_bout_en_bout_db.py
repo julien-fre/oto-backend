@@ -147,6 +147,10 @@ def test_lance_au_nom_du_lecteur_puis_sert_son_recu(monde):
     accord = _consent(m, m["lecteur"])
     assert accord["summary"]["target"]["version"] == 1
     assert accord["summary"]["content"]["writes"] == ["folk_record:create"]
+    assert accord["confirm"] is True
+    assert m["auteur"] in accord["summary"]["target"]["published_by"]
+    assert _refus(_call, m, m["lecteur"], consent=accord["consent"], **LANCER).code \
+        == "confirmation_required"
     job = _lancer(m, m["lecteur"])
     j = _charge(job)
     assert (j["org_id"], j["sub"], j["max_attempts"]) == (m["org"], m["lecteur"], 1)

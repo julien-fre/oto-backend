@@ -41,8 +41,9 @@ travail lancé).
 **Ce que le serveur ne peut pas garantir** : que le lecteur a voulu ce geste. Le clic est
 jugé par l'hôte (`docs/apps.md`, « Contrat de l'écran hôte ») ; le serveur garantit
 seulement que l'app seule n'obtient pas de jeton, et qu'un jeton ne sert qu'au geste résumé.
-Quand la version servie a été écrite par un autre que son auteur (`accord_exige`), il
-EXIGE en plus `confirmed: true`, que seul l'hôte pose après sa propre confirmation
+Quand la version servie a été écrite par un autre que son auteur (`accord_exige`), ou
+quand une recette touche autre chose que le tableau de l'app (`recette_hors_de_l_app`),
+il EXIGE en plus `confirmed: true`, que seul l'hôte pose après sa propre confirmation
 (`exiger_confirmation`, 403 `confirmation_required`, avant de brûler le jeton).
 
 **Les runs** : le statut et les dates des runs d'un agent DÉCLARÉ, que l'auteur et le
@@ -369,9 +370,9 @@ class AppConsentOut(BaseModel):
     # Le nombre de gestes que ce jeton couvre : toujours `GESTES_PAR_ACCORD` (1).
     gestures: int = GESTES_PAR_ACCORD
     summary: AppGestureSummary
-    # La version servie a été écrite par une autre personne que son auteur
-    # (`accord_exige`) : le clic dans l'app ne vaut PAS accord, l'hôte affiche
-    # `summary` dans son chrome et attend la confirmation du lecteur, puis appelle avec
+    # La version servie a été écrite par une autre personne que son auteur, ou la recette
+    # lancée sort de l'app (`recette_hors_de_l_app`) : le clic dans l'app ne vaut PAS
+    # accord, l'hôte affiche `summary` dans son chrome et attend la confirmation du lecteur, puis appelle avec
     # `confirmed: true` — sans lui, le serveur refuse le geste (`exiger_confirmation`).
     confirm: bool = False
 
@@ -386,17 +387,37 @@ def accord_exige(app: dict) -> bool:
     return bool(app.get("edited_by")) and app["edited_by"] != app["updated_by"]
 
 
-def exiger_confirmation(app: dict, confirmed: bool) -> None:
-    """Le serveur EXIGE l'accord explicite quand `accord_exige` : sans `confirmed`, le
-    geste est refusé AVANT de brûler le jeton (refus par défaut). Jugé sur l'app telle
+#: Ce que cite une recette sans sortir de l'app : elle-même, et l'écriture dans le seul
+#: tableau que l'accord nomme. `data_rows` n'en est pas : le numéro du tableau lu ne se
+#: connaît qu'à l'exécution.
+_OUTILS_DANS_L_APP = frozenset({"oto_recipe", "data_write"})
+
+
+def recette_hors_de_l_app(resume: dict) -> bool:
+    """Le geste lance-t-il une recette qui touche autre chose que le tableau de l'app, dans
+    une version qu'un autre que le lecteur a publiée ? Même accord qu'`accord_exige`."""
+    return (resume["action"] == "start_recipe" and resume["content"]["reaches_beyond_app"]
+            and not resume["target"]["published_by_you"])
+
+
+def exiger_confirmation(app: dict, resume: dict, confirmed: bool) -> None:
+    """Le serveur EXIGE l'accord explicite quand `accord_exige` ou
+    `recette_hors_de_l_app` : sans `confirmed`, le geste est refusé AVANT de brûler le jeton (refus par défaut). Jugé sur l'app telle
     qu'elle est au moment de l'appel : une app réécrite par un autre entre l'émission du
     jeton et son usage l'exige aussi, même si le consentement disait `confirm: false`."""
-    if accord_exige(app) and not confirmed:
-        raise AuthzDenied(
-            403, "confirmation_required",
-            "This app's live version was written by someone other than its author: "
-            "the host must show the consent's `summary` in its own chrome and, once the "
-            "viewer confirms there, send the gesture again with `confirmed: true`.")
+    if confirmed:
+        return
+    if accord_exige(app):
+        pourquoi = "This app's live version was written by someone other than its author"
+    elif recette_hors_de_l_app(resume):
+        pourquoi = ("This recipe uses more than the app's table, with the viewer's own "
+                    "accounts and access")
+    else:
+        return
+    raise AuthzDenied(
+        403, "confirmation_required",
+        f"{pourquoi}: the host must show the consent's `summary` in its own chrome and, "
+        "once the viewer confirms there, send the gesture again with `confirmed: true`.")
 
 
 def _refus(status: int, code: str, msg: str) -> AuthzDenied:
@@ -898,6 +919,7 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     lancement de cette recette en vol par lecteur dans cette app."""
     from .. import org_store
     from ..recipes import code as code_recette
+    from ..recipes import ecritures as ec
     from . import _declencheur_recette as DR
 
     r = _recette(app, inp.recipe)
@@ -943,6 +965,8 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     if db.apps.recipe_jobs_in_flight(org, int(app["id"]), inp.recipe, ctx.sub):
         raise deja_en_vol
     spec = {"slug": r["slug"], "version": int(v["version"])}
+    # Le travail n'appelle rien d'autre (`outils_du_travail`) : ce que l'accord montre.
+    outils = DR.outils(org, spec)
 
     def faire(consent_id: int) -> dict:
         charge = {
@@ -951,7 +975,7 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             "recipe": {**spec, "scope": "org", "params": params,
                        **({"datastore": datastore} if datastore else {})},
             "model_family": DR.FAMILLE,
-            "tools": DR.outils(org, spec),
+            "tools": outils,
             "label": f"App “{app.get('title') or app['id']}” — recette {r['slug']}",
             # Posés par le serveur seul : de quelle app, sous quel nom (`run_result`).
             "app_id": int(app["id"]),
@@ -966,7 +990,10 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         return {"job_id": job_id}
 
     titre = fiche.get("title") or r["slug"]
-    texte = f"Run the recipe “{titre}” ({r['slug']} v{spec['version']}), as you"
+    a_soi = v.get("decided_by") == ctx.sub
+    publieur = _nom_du_compte(v.get("decided_by"))
+    texte = (f"Run the recipe “{titre}” ({r['slug']} v{spec['version']}, published by "
+             f"{'you' if a_soi else publieur or 'an unknown account'}), as you")
     if params:
         texte += ", with " + ", ".join(f"{k} = {_valeur(x)}" for k, x in params.items())
     if r.get("table"):
@@ -974,17 +1001,37 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     if parent is not None:
         texte += f" and marking the rows it goes through in table {parent}"
     ecrit = [w for w in (corps.get("writes") or []) if isinstance(w, str)]
+    appelle = [o for o in outils if o != "oto_recipe"]
+    if appelle:
+        texte += f"; with your own accounts and access, it may call {', '.join(appelle)}"
+    if "data_rows" in appelle:
+        texte += " (data_rows: any table you can read)"
     if ecrit:
-        texte += f"; it may also call {', '.join(ecrit)}"
+        texte += f"; outside the app, it may write with {', '.join(ecrit)}"
+    envois = ec.envoient(ecrit) if corps.get("allow_sending") else []
+    if envois:
+        texte += f"; it may send messages, with {', '.join(envois)}"
+    # Une recette déclarative appelle toujours un connecteur.
+    dehors = (not code_recette.est_code(corps) or bool(ecrit)
+              or not _OUTILS_DANS_L_APP.issuperset(outils))
     texte += ". It uses your organization's credits for the calls it makes."
     return faire, _resume(
         app, inp.action,
         {"recipe": inp.recipe, "slug": r["slug"], "version": spec["version"],
-         "recipe_title": titre, **({"table": r["table"], "table_id": str(datastore)}
-                                   if datastore else {}),
+         "recipe_title": titre, "published_by": publieur, "published_by_you": a_soi,
+         **({"table": r["table"], "table_id": str(datastore)} if datastore else {}),
          **({"parent_table_id": parent} if parent is not None else {})},
-        {"params": params, "writes": ecrit, "sends": bool(corps.get("allow_sending"))},
+        {"params": params, "tools": appelle, "writes": ecrit,
+         "sends": bool(corps.get("allow_sending")), "sending_tools": envois,
+         "reaches_beyond_app": dehors},
         texte)
+
+
+def _nom_du_compte(sub: Optional[str]) -> Optional[str]:
+    """Le nom d'un compte et son adresse (un nom se choisit) ; `None` : inconnu."""
+    compte = (db.get_user(sub) or {}) if sub else {}
+    nom, email = compte.get("name"), compte.get("email")
+    return f"{nom} ({email})" if nom and email else nom or email
 
 
 def _recu_servi(result: Any) -> dict:
@@ -1058,7 +1105,7 @@ def _empreinte(inp: AppCallInput, resume: Optional[dict] = None) -> str:
     """Les arguments du geste, tels que le serveur les lit — jamais une empreinte
     envoyée par le client. `resume` : ce que le serveur vient de juger ; pour une recette
     (il y est exigé), sa cible y entre : une app réécrite entre l'accord et l'appel lance
-    autre chose."""
+    autre chose. Les outils que le travail pourra appeler y entrent aussi."""
     corps = {k: getattr(inp, k) for k in ("action", "table", "agent", "row_id", "field",
                                            "value", "expected_revision", "values", "input",
                                            "files", "file")}
@@ -1068,6 +1115,7 @@ def _empreinte(inp: AppCallInput, resume: Optional[dict] = None) -> str:
         corps["recipe"], corps["params"] = inp.recipe, inp.params
     if inp.action == "start_recipe":
         corps["cible"] = {k: resume["target"].get(k) for k in _CIBLE_DE_RECETTE}
+        corps["outils"] = resume["content"]["tools"]
     if inp.as_role is not None:
         # Un jeton émis sous un rôle essayé ne se brûle que sous ce rôle.
         corps["as_role"] = inp.as_role
@@ -1658,7 +1706,7 @@ def deposer(ctx: ResolvedCtx, app_id: int, consent: Optional[str], name: str,
         raise _refus(403, "consent_required",
                      "This gesture needs the viewer's consent: ask "
                      "`POST /api/me/apps/{app_id}/consent` with action upload_file first.")
-    exiger_confirmation(app, confirmed)
+    exiger_confirmation(app, {"action": inp.action}, confirmed)
     g = geste.courant()
     if db.apps.consent_burn(int(app["id"]), ctx.sub, "upload_file", _empreinte(inp),
                             _hash_jeton(consent), g.geste_id if g else None) is None:
@@ -1802,7 +1850,8 @@ def _consent(ctx: ResolvedCtx, inp: AppCallInput) -> dict:
     db.apps.consent_issue(int(app["id"]), ctx.sub, inp.action, _empreinte(inp, resume),
                           _hash_jeton(jeton), ttl)
     return {"consent": jeton, "expires_in": ttl, "gestures": GESTES_PAR_ACCORD,
-            "summary": resume, "confirm": accord_exige(app)}
+            "summary": resume,
+            "confirm": accord_exige(app) or recette_hors_de_l_app(resume)}
 
 
 # Les lectures de tableau d'une app ouverte : UN emprunt au pool pour tout l'appel
@@ -2142,7 +2191,7 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
                          "This gesture needs the viewer's consent: ask "
                          "`POST /api/me/apps/{app_id}/consent` with the same body.")
         # Avant de brûler : refusé, le jeton reste, l'hôte le renvoie après l'accord.
-        exiger_confirmation(app, inp.confirmed)
+        exiger_confirmation(app, resume, inp.confirmed)
         g = geste.courant()
         consent_id = db.apps.consent_burn(int(app["id"]), ctx.sub, inp.action,
                                           _empreinte(inp, resume), _hash_jeton(inp.consent),
@@ -2321,7 +2370,8 @@ CAPABILITIES += [
                           "Manage"),
             DeclaredError(403, "confirmation_required",
                           "un geste sur une app dont la version servie a été écrite par "
-                          "un autre que son auteur, sans `confirmed: true` : l'hôte "
+                          "un autre que son auteur, ou une recette qui touche autre chose "
+                          "que le tableau de l'app, sans `confirmed: true` : l'hôte "
                           "affiche le résumé, puis renvoie le geste après l'accord du "
                           "lecteur (le jeton n'est pas brûlé)"),
             DeclaredError(429, "rate_limited",
@@ -2341,7 +2391,8 @@ CAPABILITIES += [
             "target and the content it writes. The host MUST show the summary in its "
             "own chrome and use the token only after the viewer confirms there; a click "
             "in the app approves nothing. When `confirm` is true (the live version was "
-            "written by someone other than its author), the call or upload is refused "
+            "written by someone other than its author, or a recipe uses more than the "
+            "app's table), the call or upload is refused "
             "unless the host sends `confirmed: true` after that confirmation. Needs the "
             "Use role (or Edit/Manage): View "
             "only reads. Interactive sessions only (no API token), "
