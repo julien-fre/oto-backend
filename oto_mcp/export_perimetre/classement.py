@@ -158,7 +158,7 @@ CLASSEMENT: dict[str, Table] = {
     "app_projects": indirecte(_APPS),
     "app_files": indirecte(_APPS, hors_base=("s3_key",), comptes=("sub",)),
     # Le tableau supprimé laisse la ligne de fichier (et son objet) jusqu'à la purge : elle
-    # reste à l'org où le fichier a été joint.
+    # reste à l'org où le tableau vivait à sa suppression.
     "app_row_files": possedee(Ou((_TABLEAUX, ParOrgSansParent("ns_id"))),
                               hors_base=("s3_key",), comptes=("uploaded_by",)),
     "app_revisions": indirecte(_APPS),

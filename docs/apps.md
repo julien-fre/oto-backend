@@ -1146,8 +1146,9 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   `put_file`, `start_agent.files` restent ceux du lecteur).
 - **Export, effacement, départ.** L'export d'un périmètre, l'effacement d'une org et la
   purge d'un tenant les prennent avec leur tableau, clé par clé, que l'app par laquelle ils
-  sont arrivés existe encore ou non ; ceux d'un tableau supprimé restent à l'org où ils ont
-  été joints (`app_row_files.org_id`) jusqu'à la purge. Le départ de qui a joint un fichier
+  sont arrivés existe encore ou non ; ceux d'un tableau supprimé restent à l'org où il
+  vivait à sa suppression (`app_row_files.org_id`, qui suit un changement de propriétaire)
+  jusqu'à la purge. Le départ de qui a joint un fichier
   ne le retire pas : il est à la ligne.
 
 ### Ce que le cadre isolé laisse sortir

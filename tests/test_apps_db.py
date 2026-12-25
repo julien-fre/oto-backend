@@ -7,6 +7,7 @@ migration aller-retour.
 """
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 import pytest
@@ -512,3 +513,57 @@ def test_fichiers_de_ligne_une_fusion_de_doublons_les_garde(projet):
                max_row_files=10, max_table_bytes=10 ** 6)
     assert datastore_merge_key_duplicates(ns, "k") == 1
     assert [x["id"] for x in db.apps.row_files_of(ns, "a", 10)] == [f["id"]]
+
+
+# ── L'org des fichiers d'une ligne suit le tableau ──────────────────────────────
+
+def _org_du_fichier(cle: str):
+    from oto_mcp.db._conn import _connect
+    with _connect() as conn:
+        return conn.execute("SELECT org_id FROM app_row_files WHERE s3_key = %s",
+                            (cle,)).fetchone()["org_id"]
+
+
+def _tableau_joint(org: int) -> tuple[int, str]:
+    ns = db.create_datastore("org", str(org), "cede-" + uuid.uuid4().hex[:6])
+    db.datastore_insert_row(ns, "l", {})
+    app = db.apps.create(("org", str(org)), org, title="Z", manifest={}, html="", thumbnail=None,
+                         by=MOI)
+    cle = f"app-files/z/{uuid.uuid4().hex}"
+    _joint(ns, "l", org, app["id"], MOI, cle, "z.pdf", "application/pdf", 3,
+           max_row_files=10, max_table_bytes=10 ** 6)
+    return ns, cle
+
+
+def test_un_fichier_de_ligne_suit_le_tableau_cede(projet):
+    """Vers une autre org, une équipe, une personne : la même org que `org_ou_vit`, posée
+    avec le propriétaire."""
+    from oto_mcp import group_store, org_store, ownership
+    from oto_mcp.db._conn import _connect
+    a, b, c = (int(org_store.create_org(n + uuid.uuid4().hex[:6], created_by=MOI)) for n in "abc")
+    ns, cle = _tableau_joint(a)
+    assert _org_du_fichier(cle) == a
+    equipe = group_store.create_group(b, "équipe", created_by=MOI)
+    seule = "sans-org-" + uuid.uuid4().hex[:6]
+    with _connect() as conn:
+        conn.execute("INSERT INTO users (sub) VALUES (%s)", (seule,))
+    for type_, qui, attendue in (("org", b, b), ("org", a, a), ("group", equipe, b),
+                                 ("user", MOI, org_store.home_org(MOI)), ("user", seule, None)):
+        db.reparent_datastore(ns, type_, str(qui))
+        assert _org_du_fichier(cle) == attendue == ownership.org_ou_vit(
+            "datastore_namespace", str(ns))[0], type_
+    db.ranger_tableau(ns, c)
+    assert _org_du_fichier(cle) == c
+
+
+def test_l_org_du_fichier_se_fige_a_la_suppression_du_tableau(projet):
+    """Même si le propriétaire a changé par un chemin qui n'a rien posé."""
+    from oto_mcp import org_store
+    from oto_mcp.db._conn import _connect
+    a, b = (int(org_store.create_org(n + uuid.uuid4().hex[:6], created_by=MOI)) for n in "ab")
+    ns, cle = _tableau_joint(a)
+    with _connect() as conn:
+        conn.execute("UPDATE user_datastores SET owner_id = %s WHERE id = %s", (str(b), ns))
+    assert _org_du_fichier(cle) == a
+    db.delete_datastore_by_id(ns)
+    assert _org_du_fichier(cle) == b

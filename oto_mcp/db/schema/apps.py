@@ -373,8 +373,10 @@ CREATE TABLE IF NOT EXISTS app_row_files (
     -- orphelin. Une ligne sans tableau n'est lue par personne.
     ns_id BIGINT REFERENCES user_datastores(id) ON DELETE SET NULL,
     row_id TEXT NOT NULL,
-    -- L'org du tableau au dépôt : à qui est la ligne une fois le tableau supprimé.
-    org_id BIGINT NOT NULL,
+    -- L'org où vit le tableau : à qui est la ligne une fois le tableau supprimé. Elle suit
+    -- un changement de propriétaire et se fige à la suppression
+    -- (`db/datastore_ns._les_fichiers_suivent`). NULL : une personne sans aucune org.
+    org_id BIGINT,
     -- L'app par laquelle il est arrivé : une provenance, pas un propriétaire — l'app
     -- supprimée, le fichier reste à sa ligne.
     app_id BIGINT REFERENCES apps(id) ON DELETE SET NULL,
