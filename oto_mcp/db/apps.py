@@ -898,10 +898,16 @@ _FICHIER_DE_LIGNE = ("id, ns_id, row_id, app_id, uploaded_by, s3_key, name, medi
                      "size, origin, created_at")
 
 
-def row_file_add(ns_id: int, row_id: str, app_id: int, by: str, s3_key: str, name: str,
-                 media_type: str, size: int, origin: str = "upload", *,
-                 max_row_files: int, max_table_bytes: int) -> dict:
-    """Joint un fichier à une ligne, SOUS les plafonds du tableau — compte et insertion
+# Ce qu'un dépôt a pour écrire son objet, une fois sa ligne réservée.
+RESERVATION = "1 hour"
+
+
+def row_file_reserve(ns_id: int, row_id: str, app_id: int, by: str, s3_key: str, name: str,
+                     media_type: str, size: int, origin: str = "upload", *,
+                     max_row_files: int, max_table_bytes: int) -> dict:
+    """Réserve la place d'un fichier sur une ligne AVANT d'écrire son objet : sa clé est
+    en base quoi qu'il arrive ensuite, et il n'est servi à personne tant que
+    `row_file_ready` n'a pas confirmé. SOUS les plafonds du tableau — compte et insertion
     dans la même transaction, sous un verrou consultatif propre au TABLEAU : deux dépôts
     concurrents ne passent pas tous deux sous la borne. Lève `StorageFull` (`row` : la
     ligne a déjà son nombre maximal de fichiers ; `table` : le tableau, ses octets) sans
@@ -919,10 +925,20 @@ def row_file_add(ns_id: int, row_id: str, app_id: int, by: str, s3_key: str, nam
             raise StorageFull("table")
         return conn.execute(
             f"INSERT INTO app_row_files (ns_id, row_id, app_id, uploaded_by, s3_key, name, "
-            f"media_type, size, origin) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            f"media_type, size, origin, erase_after) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now() + interval '{RESERVATION}') "
             f"RETURNING {_FICHIER_DE_LIGNE}",
             (ns_id, row_id, app_id, by, s3_key, name, media_type, size, origin),
         ).fetchone()
+
+
+def row_file_ready(file_id: int) -> Optional[dict]:
+    """L'objet est écrit : le fichier réservé est servi. None si la réservation n'est plus
+    là (retirée par la purge après son heure)."""
+    with _connect() as conn:
+        return conn.execute(
+            f"UPDATE app_row_files SET erase_after = NULL WHERE id = %s "
+            f"RETURNING {_FICHIER_DE_LIGNE}", (file_id,)).fetchone()
 
 
 def row_files_bytes(ns_id: int) -> int:
@@ -945,7 +961,7 @@ def row_files_of(ns_id: int, row_id: str, limit: int) -> list[dict]:
     with _connect() as conn:
         return conn.execute(
             f"SELECT {_FICHIER_DE_LIGNE} FROM app_row_files WHERE ns_id = %s AND row_id = %s "
-            "ORDER BY id DESC LIMIT %s",
+            "AND erase_after IS NULL ORDER BY id DESC LIMIT %s",
             (ns_id, row_id, limit),
         ).fetchall()
 
@@ -956,18 +972,9 @@ def row_file_of(ns_id: int, row_id: str, file_id: int) -> Optional[dict]:
     with _connect() as conn:
         return conn.execute(
             f"SELECT {_FICHIER_DE_LIGNE} FROM app_row_files "
-            "WHERE id = %s AND ns_id = %s AND row_id = %s",
+            "WHERE id = %s AND ns_id = %s AND row_id = %s AND erase_after IS NULL",
             (file_id, ns_id, row_id),
         ).fetchone()
-
-
-def row_file_delete(file_id: int) -> Optional[str]:
-    """Retire la ligne du fichier ; rend sa clé d'objet (à retirer du stockage), None
-    s'il n'existait plus."""
-    with _connect() as conn:
-        r = conn.execute("DELETE FROM app_row_files WHERE id = %s RETURNING s3_key",
-                         (file_id,)).fetchone()
-    return r["s3_key"] if r else None
 
 
 # Une ligne de fichier dont la ligne de tableau (ou le tableau) n'existe plus.
@@ -988,25 +995,31 @@ def mark_orphan_row_files() -> tuple[int, int]:
     return poses, leves
 
 
-def orphan_row_files(days: int, limit: int) -> list[dict]:
-    """Les fichiers orphelins depuis plus de `days` jours, toujours sans ligne."""
+# Ce que la purge retire : l'orphelin au-delà du délai, le dépôt jamais confirmé.
+_LIGNE_PURGEABLE = (f"((f.orphaned_at < now() - make_interval(days => %s) AND {_SANS_LIGNE}) "
+                    "OR f.erase_after < now())")
+
+
+def purgeable_row_files(days: int, limit: int) -> list[dict]:
+    """Les fichiers orphelins depuis plus de `days` jours, toujours sans ligne, et les
+    dépôts réservés que rien n'a confirmés."""
     with _connect() as conn:
         return conn.execute(
-            f"SELECT f.id, f.s3_key FROM app_row_files f WHERE f.orphaned_at < "
-            f"now() - make_interval(days => %s) AND {_SANS_LIGNE} ORDER BY f.id LIMIT %s",
-            (days, limit),
+            f"SELECT f.id, f.s3_key FROM app_row_files f WHERE {_LIGNE_PURGEABLE} "
+            "ORDER BY f.id LIMIT %s", (days, limit),
         ).fetchall()
 
 
-def count_orphan_row_files(days: int) -> int:
+def count_purgeable_row_files(days: int) -> int:
     with _connect() as conn:
         return int(conn.execute(
-            f"SELECT count(*) AS n FROM app_row_files f WHERE f.orphaned_at < "
-            f"now() - make_interval(days => %s) AND {_SANS_LIGNE}", (days,),
+            f"SELECT count(*) AS n FROM app_row_files f WHERE {_LIGNE_PURGEABLE}", (days,),
         ).fetchone()["n"])
 
 
 def delete_row_files(file_ids: Iterable[int]) -> int:
+    """Oublie ces fichiers. À n'appeler qu'une fois leur objet retiré du stockage : la
+    ligne porte la seule trace de sa clé."""
     ids = sorted({int(i) for i in file_ids})
     if not ids:
         return 0

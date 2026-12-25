@@ -18,8 +18,9 @@ sont `ON DELETE SET NULL` — la ligne de fichier reste, et la purge de maintena
 (`oto-mcp maintenance app-row-files`) retire son objet puis la ligne après le délai de
 grâce, comme pour une ligne de tableau supprimée.
 
-Retour arrière : retire la table (les objets restent sur le stockage — les purger
-d'abord).
+Retour arrière : refusé tant que la table porte une ligne — elle garde la seule trace de
+la clé de chaque objet, que le stockage garderait sans que rien ne le désigne. Vide, elle
+part.
 
 Révision : 20261225_1300_app_row_files
 Précédente : 20261225_1200_objets_a_retirer
@@ -45,4 +46,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(_ATTENTE_MAX)
-    op.execute("DROP TABLE IF EXISTS app_row_files")
+    n = op.get_bind().exec_driver_sql("SELECT count(*) FROM app_row_files").scalar()
+    if n:
+        raise RuntimeError(f"app_row_files porte {n} fichier(s) : retirer d'abord leurs objets "
+                           "du stockage, cette table est la seule à en garder les clés")
+    op.execute("DROP TABLE app_row_files")

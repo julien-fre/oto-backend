@@ -385,6 +385,10 @@ CREATE TABLE IF NOT EXISTS app_row_files (
     -- Posé par la purge quand la ligne (ou son tableau) n'existe plus, retiré si elle
     -- revient (restauration) : l'objet ne part qu'après un délai de grâce.
     orphaned_at TIMESTAMPTZ,
+    -- Posée à la réservation d'un dépôt (la ligne naît AVANT l'objet), vidée quand l'objet
+    -- est écrit : tant qu'elle est là, le fichier n'est servi à personne, et la purge le
+    -- retire une fois l'heure passée (dépôt coupé en route).
+    erase_after TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS app_row_files_row_idx ON app_row_files (ns_id, row_id, id DESC);

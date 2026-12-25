@@ -341,21 +341,26 @@ def test_qui_voit_chaque_app(projet, pg_module_dsn):
 _PLAFONDS_LIGNE = {"max_row_files": 2, "max_table_bytes": 10}
 
 
+def _joint(*a, **kw):
+    """Un fichier déposé jusqu'au bout : sa place réservée, puis confirmée."""
+    return db.apps.row_file_ready(db.apps.row_file_reserve(*a, **kw)["id"])
+
+
 def test_fichiers_de_ligne_plafonds_a_l_insertion(projet):
     """Fichiers joints à une ligne : compte et insertion sous le verrou du TABLEAU —
     par ligne (en nombre), par tableau (en octets) ; rien d'inséré au-delà."""
     ns = db.create_datastore("user", MOI, "row-files-plafonds")
     app = db.apps.create(("user", MOI), None, title="R", manifest={}, html="", thumbnail=None, by=MOI)
-    db.apps.row_file_add(ns, "a", app["id"], MOI, "app-files/r/1", "1.pdf", "application/pdf", 4,
+    _joint(ns, "a", app["id"], MOI, "app-files/r/1", "1.pdf", "application/pdf", 4,
                          **_PLAFONDS_LIGNE)
-    db.apps.row_file_add(ns, "a", app["id"], MOI, "app-files/r/2", "2.pdf", "application/pdf", 4,
+    _joint(ns, "a", app["id"], MOI, "app-files/r/2", "2.pdf", "application/pdf", 4,
                          **_PLAFONDS_LIGNE)
     with pytest.raises(db.apps.StorageFull) as e:
-        db.apps.row_file_add(ns, "a", app["id"], MOI, "app-files/r/3", "3.pdf", "application/pdf", 1,
+        _joint(ns, "a", app["id"], MOI, "app-files/r/3", "3.pdf", "application/pdf", 1,
                              **_PLAFONDS_LIGNE)
     assert e.value.scope == "row"
     with pytest.raises(db.apps.StorageFull) as e:
-        db.apps.row_file_add(ns, "b", app["id"], MOI, "app-files/r/4", "4.pdf", "application/pdf", 3,
+        _joint(ns, "b", app["id"], MOI, "app-files/r/4", "4.pdf", "application/pdf", 3,
                              **_PLAFONDS_LIGNE)
     assert e.value.scope == "table"
     assert db.apps.row_files_count(ns, "a") == 2 and db.apps.row_files_bytes(ns) == 8
@@ -375,16 +380,17 @@ def test_fichiers_de_ligne_la_purge_attend_la_grace_et_epargne_les_lignes_vivant
     db.datastore_insert_row(ns, "partie", {})
     app = db.apps.create(("user", MOI), None, title="P", manifest={}, html="", thumbnail=None, by=MOI)
     grand = {"max_row_files": 10, "max_table_bytes": 10 ** 6}
-    vive = db.apps.row_file_add(ns, "vive", app["id"], MOI, "app-files/p/vive", "v.pdf",
+    vive = _joint(ns, "vive", app["id"], MOI, "app-files/p/vive", "v.pdf",
                                 "application/pdf", 3, **grand)
-    partie = db.apps.row_file_add(ns, "partie", app["id"], MOI, "app-files/p/partie", "p.pdf",
+    partie = _joint(ns, "partie", app["id"], MOI, "app-files/p/partie", "p.pdf",
                                   "application/pdf", 3, **grand)
     with _connect() as conn:
         conn.execute("UPDATE app_row_files SET created_at = now() - interval '400 days' "
                      "WHERE ns_id = %s", (ns,))
         conn.execute("DELETE FROM datastore_rows WHERE ns_id = %s AND row_id = 'partie'", (ns,))
     supprimes = []
-    monkeypatch.setattr(media_store, "delete_by_key", supprimes.append)
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", supprimes.append)
+    monkeypatch.setattr(media_store, "delete_by_key", lambda cle: None)
     maintenance.app_files()
     out = maintenance.app_row_files()
     assert out["marked"] >= 1 and supprimes == []
@@ -418,14 +424,14 @@ def test_fichiers_de_ligne_survivent_a_l_app_et_partent_apres_le_tableau(projet,
     ns = db.create_datastore("user", MOI, "row-files-tableau")
     db.datastore_insert_row(ns, "l", {})
     app = db.apps.create(("user", MOI), None, title="T", manifest={}, html="", thumbnail=None, by=MOI)
-    f = db.apps.row_file_add(ns, "l", app["id"], MOI, "app-files/t/l", "l.pdf", "application/pdf",
+    f = _joint(ns, "l", app["id"], MOI, "app-files/t/l", "l.pdf", "application/pdf",
                              3, max_row_files=10, max_table_bytes=10 ** 6)
     with _connect() as conn:
         conn.execute("DELETE FROM apps WHERE id = %s", (app["id"],))
     vu = db.apps.row_file_of(ns, "l", f["id"])
     assert vu is not None and vu["app_id"] is None
     supprimes = []
-    monkeypatch.setattr(media_store, "delete_by_key", supprimes.append)
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", supprimes.append)
     with _connect() as conn:
         conn.execute("DELETE FROM user_datastores WHERE id = %s", (ns,))
     assert db.apps.row_file_of(ns, "l", f["id"]) is None
@@ -438,3 +444,56 @@ def test_fichiers_de_ligne_survivent_a_l_app_et_partent_apres_le_tableau(projet,
     assert "app-files/t/l" in supprimes
     with _connect() as conn:
         assert conn.execute("SELECT 1 FROM app_row_files WHERE id = %s", (f["id"],)).fetchone() is None
+
+
+def test_fichiers_de_ligne_un_depot_coupe_n_est_pas_servi_et_part_a_la_purge(projet, monkeypatch):
+    """Réservé, jamais confirmé (le processus s'est arrêté) : compté dans les plafonds,
+    servi à personne, et retiré par la purge une fois son heure passée — refus du
+    stockage compris, qui garde la ligne et sa clé pour le passage suivant."""
+    from oto_mcp import maintenance, media_store
+    from oto_mcp.db._conn import _connect
+
+    ns = db.create_datastore("user", MOI, "row-files-coupe")
+    db.datastore_insert_row(ns, "l", {})
+    app = db.apps.create(("user", MOI), None, title="C", manifest={}, html="", thumbnail=None, by=MOI)
+    f = db.apps.row_file_reserve(ns, "l", app["id"], MOI, "app-files/c/l", "l.pdf",
+                                 "application/pdf", 3, max_row_files=10, max_table_bytes=10 ** 6)
+    assert db.apps.row_files_count(ns, "l") == 1
+    assert db.apps.row_files_of(ns, "l", 10) == [] and db.apps.row_file_of(ns, "l", f["id"]) is None
+    retires = []
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", retires.append)
+    maintenance.app_row_files()
+    assert "app-files/c/l" not in retires
+    with _connect() as conn:
+        conn.execute("UPDATE app_row_files SET erase_after = now() - interval '1 minute' "
+                     "WHERE id = %s", (f["id"],))
+
+    def refuse(cle):
+        raise media_store.MediaError(500, "delete_failed", "AccessDenied")
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", refuse)
+    out = maintenance.app_row_files()
+    assert out["refused"] >= 1 and out["purged"] == 0
+    assert db.apps.row_files_count(ns, "l") == 1
+    monkeypatch.setattr(media_store, "supprimer_toutes_versions", retires.append)
+    assert maintenance.app_row_files(dry_run=True)["purgeables"] >= 1
+    maintenance.app_row_files()
+    assert "app-files/c/l" in retires and db.apps.row_files_count(ns, "l") == 0
+
+
+def test_la_revision_des_fichiers_de_ligne_ne_descend_pas_sur_des_cles(projet, pg_module_dsn):
+    """La table garde la seule trace des clés : la descente refuse tant qu'elle en porte."""
+    import psycopg
+    from alembic import command
+    ns = db.create_datastore("user", MOI, "row-files-descente")
+    app = db.apps.create(("user", MOI), None, title="D", manifest={}, html="", thumbnail=None, by=MOI)
+    _joint(ns, "l", app["id"], MOI, "app-files/d/l", "l.pdf", "application/pdf", 3,
+           max_row_files=10, max_table_bytes=10 ** 6)
+    command.stamp(_alembic(), "20261225_1300_app_row_files")
+    with pytest.raises(RuntimeError, match="fichier"):
+        command.downgrade(_alembic(), "20261222_1200_lect_purge_definer")
+    with psycopg.connect(pg_module_dsn, autocommit=True) as c:
+        c.execute("DELETE FROM app_row_files")
+    command.downgrade(_alembic(), "20261222_1200_lect_purge_definer")
+    command.upgrade(_alembic(), "20261225_1300_app_row_files")
+    with psycopg.connect(pg_module_dsn) as c:
+        assert c.execute("SELECT to_regclass('app_row_files')").fetchone()[0] == "app_row_files"
