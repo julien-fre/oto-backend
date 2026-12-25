@@ -88,10 +88,13 @@ def s(monkeypatch):
     monkeypatch.setattr(DR, "outils", lambda org, r: ["oto_recipe", "data_write"])
     monkeypatch.setattr(db.apps, "recipe_jobs_in_flight", lambda org, app, alias, sub: rec["en_vol"])
 
-    def enfiler(org, kind, payload=None, sub=None, **kw):
-        rec["enfiles"].append((org, kind, payload, sub))
-        return {"id": 88, "status": "pending"}
-    monkeypatch.setattr(db, "enqueue_job", enfiler)
+    def enfiler(org, app, alias, sub, payload, consent_id):
+        if rec["en_vol"]:
+            return None
+        rec["enfiles"].append((org, payload, sub))
+        list(rec["consents"].values())[consent_id - 1].update(job=88)
+        return 88
+    monkeypatch.setattr(db.apps, "enqueue_recipe_job", enfiler)
 
     def issue(app_id, sub, action, fp, h, ttl):
         rec["consents"][h] = {"app_id": app_id, "sub": sub, "action": action, "fp": fp,
@@ -105,8 +108,6 @@ def s(monkeypatch):
         return list(rec["consents"]).index(h) + 1
     monkeypatch.setattr(db.apps, "consent_issue", issue)
     monkeypatch.setattr(db.apps, "consent_burn", burn)
-    monkeypatch.setattr(db.apps, "consent_job",
-                        lambda cid, jid: list(rec["consents"].values())[cid - 1].update(job=jid))
     monkeypatch.setattr(db.apps, "app_recipe_job",
                         lambda org, jid: next((j for j in rec["jobs"] if j["id"] == jid), None))
     monkeypatch.setattr(db.apps, "job_of_org", lambda org, jid: None)
@@ -142,8 +143,8 @@ def test_sans_consentement_rien_ne_part(s):
 def test_lancer_au_nom_du_lecteur_a_la_version_epinglee(s):
     out = call(consent=consent(**LANCER)["consent"], **LANCER)
     assert out == {"job_id": 88}
-    (org, kind, charge, sub), = s["enfiles"]
-    assert (org, kind, sub) == (ORG, "start", LECTEUR)
+    (org, charge, sub), = s["enfiles"]
+    assert (org, sub) == (ORG, LECTEUR)
     assert charge["recipe"] == {"slug": "brouillons-factures", "version": 3, "scope": "org",
                                 "params": {"mois": "2026-12"}, "datastore": 12}
     assert charge["model_family"] == DR.FAMILLE == "recette"
@@ -167,7 +168,7 @@ def test_une_recette_code_dit_ce_qu_elle_peut_appeler(s):
     r = consent(**args)["summary"]
     assert r["content"]["writes"] == ["slack_act:send"] and "slack_act:send" in r["text"]
     call(consent=consent(**args)["consent"], **args)
-    assert "datastore" not in s["enfiles"][0][2]["recipe"]
+    assert "datastore" not in s["enfiles"][0][1]["recipe"]
 
 
 def test_le_jeton_ne_vaut_que_pour_ces_parametres(s):
@@ -221,7 +222,7 @@ def test_le_worker_rejoue_exactement_la_charge(s, monkeypatch):
     """La garde REST d'un jeton délégué compare le corps du worker à la charge du travail :
     celle qu'enfile `start_recipe` passe, une autre non."""
     call(consent=consent(**LANCER)["consent"], **LANCER)
-    charge = s["enfiles"][0][2]
+    charge = s["enfiles"][0][1]
     monkeypatch.setattr(db, "charge_du_travail", lambda job_id: charge, raising=False)
     r = charge["recipe"]
     REC._exiger_la_recette_du_travail(
