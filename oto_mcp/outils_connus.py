@@ -1,10 +1,17 @@
-"""Ce que le journal garde d'un appel dont l'outil n'est pas au catalogue du serveur.
+"""L'outil visé existe-t-il ? Ce que le journal garde d'un appel vers un outil INCONNU.
 
-Le nom demandé s'il a la forme d'un nom d'outil (sinon sa taille), les noms de champs qu'un
-outil du catalogue déclare avec leur taille, le nombre des autres (`ARGS_UNDECLARED_KEY`), et
-`unknown_tool` pour erreur. Le catalogue est celui du serveur AVANT filtrage
-(`tools.meta.resoudre_outil` lit le même) ; un ancien nom et un nom au préfixe d'un tenant
-valent leur outil.
+Rien ne déclare alors ce qui est secret : la ligne garde le nom de l'outil s'il en a la forme
+sans ressembler à une clé (sinon sa taille), les noms de champs qu'un outil connu déclare
+avec leur taille, et le nombre des autres (`ARGS_UNDECLARED_KEY`). Aucune valeur, et l'erreur
+se réduit à `unknown_tool`.
+
+**Connu** = présent au catalogue BRUT du serveur (`tools.meta.resoudre_outil` lit le même) :
+tout ce qui est monté, y compris masqué, désactivé, d'un connecteur privé ou non installé, ou
+d'un serveur monté sous celui-ci. Un ancien nom et un nom au préfixe d'un tenant valent leur
+outil.
+
+**Inconnu** = tout le reste, même au nom d'un connecteur du registre dont aucun outil n'est
+monté (son module n'a pas pu se charger, ou l'instance ne le sert pas).
 """
 from __future__ import annotations
 
