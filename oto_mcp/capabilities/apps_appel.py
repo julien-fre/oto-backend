@@ -1607,7 +1607,7 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
                 media_store.supprimer_toutes_versions(f["s3_key"])
             except media_store.MediaError as e:
                 logger.error("fichier de ligne %s : retrait refusé par le stockage (%s)",
-                             f["id"], e)
+                             f["id"], e.code)
                 raise _refus(503, "file_not_deleted",
                              f"The file “{f['name']}” was not deleted: the file storage "
                              "refused. It is still attached to the row.") from None
@@ -1837,7 +1837,7 @@ def _abandonner(reserve: dict) -> None:
         media_store.supprimer_toutes_versions(reserve["s3_key"])
     except media_store.MediaError as e:
         logger.error("fichier de ligne %s : dépôt abandonné, objet non retiré (%s)",
-                     reserve["id"], e)
+                     reserve["id"], e.code)
         return
     db.apps.delete_row_files([int(reserve["id"])])
 

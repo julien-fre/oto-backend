@@ -111,7 +111,7 @@ def retirer_ou_noter(cle: str, **a_qui) -> None:
         media_store.delete_by_key(cle)
     except media_store.MediaError as e:
         db.objets_a_retirer.noter([cle], **a_qui)
-        logger.warning("stockage : un objet non effacé (%s) entre dans la file", e)
+        logger.warning("stockage : un objet non effacé (%s) entre dans la file", e.code)
 
 
 def poser_avatar(sub: str, url: Optional[str]) -> list[str]:
