@@ -1203,7 +1203,8 @@ stockage média ; l'image y est une COPIE.
   BORNÉ (`_recu_servi`) — `outcome`, `ok`, `done`, `stopped`, `error` (1 000 caractères),
   ce que la recette a rendu (`result`, ≤ 4 000 caractères ; `result_truncated` s'il en manque une part) et
   ses comptes (`calls`, `units`, `pages`, `rows_built`, `writes` en NOMBRE…) ; jamais
-  son journal.
+  son journal. Dans la file des travaux de l'org (`runner.jobs`), les paramètres, le reçu
+  et l'erreur d'un tel run ne se lisent que par qui l'a lancé et les admins de l'org.
 
 ### Lancer une recette (`recipes`, `start_recipe`)
 
