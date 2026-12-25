@@ -929,6 +929,11 @@ def test_fichiers_chacun_sur_sa_ligne_par_l_app_seule(dossiers):
     assert (e.status, e.code) == (404, "unknown_file")
     out = _geste(m, m["p1"], action="delete_file", table="fiches", row_id=m["a"], file_id=a["id"])
     assert out["through_app"] is True and _fichiers(m, m["p1"], m["a"]) == []
+    # La trace est à l'org du tableau, pas à celle de l'invité qui a retiré.
+    from oto_mcp import db
+    (t,) = db.apps.row_file_deletions(m["org"], None, 10)
+    assert (t["file_id"], t["by_email"]) == (a["id"], f"{m['p1']}@example.test")
+    assert db.apps.row_file_deletions(m["orgs"][m["p1"]], None, 10) == []
     # L'auteur, non borné, voit celui du voisin sans savoir qui l'a déposé.
     vu = _appel(m, m["auteur"], action="list_files", table="fiches", row_id=m["b"])["files"]
     assert [f["id"] for f in vu] == [b["id"]] and vu[0]["mine"] is False

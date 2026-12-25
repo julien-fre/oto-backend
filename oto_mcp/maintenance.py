@@ -49,6 +49,7 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           ses jours de dépense de plus de 30 jours
     oto-mcp maintenance app-row-files purge des fichiers joints à une ligne de tableau
                                           supprimée depuis 30 jours (aucune rétention sinon)
+                                          et de la trace des retraits de plus de 12 mois
     oto-mcp maintenance app-files     passage sur la file des objets à retirer du stockage
                                           (ce qui était échu avant elle attend
                                           OTO_EFFACEMENTS_ANCIENS), où entrent les
@@ -1077,12 +1078,15 @@ def app_row_files(*, dry_run: bool = False) -> dict:
 
     L'objet du stockage part d'abord, toutes ses versions, puis la ligne ; un objet que le
     stockage refuse de retirer garde la sienne, qui porte sa clé : il est compté
-    (`refused`), n'arrête pas les autres, et le passage suivant le reprend."""
+    (`refused`), n'arrête pas les autres, et le passage suivant le reprend.
+
+    Retire enfin la trace des retraits de plus de `db.apps.SUPPRESSIONS_MOIS` mois."""
     from . import media_store
     from .db import apps as store
     jours = APP_ROW_FILES_GRACE_JOURS
     if dry_run:
-        return {"grace_days": jours, "purgeables": store.count_purgeable_row_files(jours)}
+        return {"grace_days": jours, "purgeables": store.count_purgeable_row_files(jours),
+                "deletions_purgeables": store.count_expired_row_file_deletions()}
     marques, demarques = store.mark_orphan_row_files()
     retires, refuses, dernier = [], 0, None
     for r in store.purgeable_row_files(jours, APP_FILES_PAR_PASSAGE):
@@ -1095,7 +1099,8 @@ def app_row_files(*, dry_run: bool = False) -> dict:
         logger.error("fichiers de ligne : %s objet(s) que le stockage refuse de retirer, "
                      "gardés pour le passage suivant (dernier refus : %s)", refuses, dernier)
     return {"grace_days": jours, "marked": marques, "unmarked": demarques,
-            "purged": store.delete_row_files(retires), "refused": refuses}
+            "purged": store.delete_row_files(retires), "refused": refuses,
+            "deletions_purged": store.purge_row_file_deletions()}
 
 
 def app_reads(*, dry_run: bool = False) -> dict:

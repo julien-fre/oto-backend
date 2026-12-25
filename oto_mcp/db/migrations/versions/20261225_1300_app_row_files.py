@@ -1,11 +1,11 @@
 """Apps : les fichiers joints à une LIGNE de tableau (`app_row_files`).
 
-Une table NEUVE, née entière — le DDL est le fragment
+Une table NEUVE, née entière, et la trace des retraits (`app_row_file_deletions`) — le DDL est le fragment
 `db/schema/apps.py::FICHIERS_DE_LIGNE`, exécuté tel quel. Les octets vont sur le
 stockage média sous `app-files/<app_id>/` (l'app par laquelle le fichier est arrivé).
 
 **Verrous.** `AccessExclusiveLock` sur la table neuve (vide) ; les clés étrangères vers
-`user_datastores` et `apps` prennent un `ShareRowExclusiveLock` bref. `lock_timeout` 5 s.
+`user_datastores`, `apps` et `users` prennent un `ShareRowExclusiveLock` bref. `lock_timeout` 5 s.
 
 **Ordre avec le code : indifférent, sauf pour l'export et l'effacement d'un périmètre.** Le
 schéma du démarrage (`init_db`, joué sous le rôle applicatif par `oto-mcp base preparer`
@@ -51,3 +51,4 @@ def downgrade() -> None:
         raise RuntimeError(f"app_row_files porte {n} fichier(s) : retirer d'abord leurs objets "
                            "du stockage, cette table est la seule à en garder les clés")
     op.execute("DROP TABLE app_row_files")
+    op.execute("DROP TABLE IF EXISTS app_row_file_deletions")

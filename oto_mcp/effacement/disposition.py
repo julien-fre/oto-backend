@@ -172,6 +172,7 @@ NON_EXPORTEES: dict[str, Decision] = {
     # (`db/images_connues.balayer`).
     "images_connues": sans_objet("registre d'instance des images connues des apps ; une "
                                  "adresse sans org rattachée est retirée avec sa copie"),
+    "app_row_file_deletions": effacer("la trace des retraits de fichiers part avec l'org"),
     "images_connues_orgs": effacer("rattachements des images connues à l'org : la "
                                    "dernière org partie, l'adresse et sa copie suivent"),
     "connector_schemas": sans_objet("cache des schémas d'outils"),

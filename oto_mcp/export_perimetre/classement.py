@@ -161,6 +161,8 @@ CLASSEMENT: dict[str, Table] = {
     # reste à l'org où le tableau vivait à sa suppression.
     "app_row_files": possedee(Ou((_TABLEAUX, ParOrgSansParent("ns_id"))),
                               hors_base=("s3_key",), comptes=("uploaded_by",)),
+    "app_row_file_deletions": exclue(ParOrg(), "la trace des retraits de fichiers joints "
+                                     "reste à l'instance où ils ont eu lieu, qui la purge"),
     "app_revisions": indirecte(_APPS),
     # Les arbres d'une app en plusieurs fichiers et leurs contenus : un lien LOGIQUE à
     # l'app (`app_id` sans clé étrangère, `db/schema/apps.py::ARBRES`).

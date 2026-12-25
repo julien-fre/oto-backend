@@ -1,5 +1,5 @@
 """Apps : lecture et écriture des tables `apps`, `app_revisions`, `app_projects`,
-`app_consents`, `app_files`, `app_row_files`, `app_table_access` et `app_reads` (le journal des
+`app_consents`, `app_files`, `app_row_files`, `app_row_file_deletions`, `app_table_access` et `app_reads` (le journal des
 lectures, en compteurs par jour).
 
 NON aplati dans `db.*` : `create`/`get`/`update` sont trop communs pour la surface
@@ -1025,6 +1025,57 @@ def delete_row_files(file_ids: Iterable[int]) -> int:
         return 0
     with _connect() as conn:
         return conn.execute("DELETE FROM app_row_files WHERE id = ANY(%s)", (ids,)).rowcount
+
+
+# ── La trace des retraits de fichiers joints ─────────────────────────────────
+
+#: Combien de mois se garde la trace d'un retrait, comptés depuis le retrait. La phrase que
+#: lit la personne avant de retirer un fichier le dit (`apps_appel`, `delete_file`).
+SUPPRESSIONS_MOIS = 12
+_ECHUE = f"deleted_at < now() - interval '{SUPPRESSIONS_MOIS} months'"
+
+
+def row_file_forget(file_id: int, by: str) -> None:
+    """Oublie un fichier joint, son objet déjà retiré du stockage, et garde la trace de qui
+    l'a fait — d'une seule transaction. Un déposant dont le compte n'existe plus n'est pas
+    nommé. Le tableau d'une personne sans org ne laisse pas de trace : nul ne la lirait."""
+    from .datastore_ns import org_du_tableau
+    with _connect() as conn, conn.transaction():
+        f = conn.execute("DELETE FROM app_row_files WHERE id = %s "
+                         "RETURNING id, ns_id, row_id, uploaded_by", (int(file_id),)).fetchone()
+        org = org_du_tableau(conn, f["ns_id"]) if f and f["ns_id"] is not None else None
+        if org is None:
+            return
+        conn.execute(
+            "INSERT INTO app_row_file_deletions (org_id, file_id, ns_id, row_id, uploaded_by, "
+            "deleted_by) VALUES (%s, %s, %s, %s, "
+            "(SELECT sub FROM users WHERE sub = %s), (SELECT sub FROM users WHERE sub = %s))",
+            (org, f["id"], f["ns_id"], f["row_id"], f["uploaded_by"], by))
+
+
+def row_file_deletions(org_id: int, before: Optional[int], limit: int) -> list[dict]:
+    """La trace d'une org, la plus récente d'abord ; `before` : le numéro de la dernière
+    ligne lue."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT d.id, d.file_id, d.ns_id, d.row_id, d.deleted_at, "
+            "  d.uploaded_by IS NOT NULL AS up_connu, u.name AS up_name, u.email AS up_email, "
+            "  d.deleted_by IS NOT NULL AS by_connu, b.name AS by_name, b.email AS by_email "
+            "FROM app_row_file_deletions d LEFT JOIN users u ON u.sub = d.uploaded_by "
+            "LEFT JOIN users b ON b.sub = d.deleted_by "
+            f"WHERE d.org_id = %s AND NOT (d.{_ECHUE}) AND (%s::bigint IS NULL OR d.id < %s) "
+            "ORDER BY d.id DESC LIMIT %s", (int(org_id), before, before, int(limit))).fetchall()
+
+
+def count_expired_row_file_deletions() -> int:
+    with _connect() as conn:
+        return int(conn.execute(f"SELECT count(*) AS n FROM app_row_file_deletions "
+                                f"WHERE {_ECHUE}").fetchone()["n"])
+
+
+def purge_row_file_deletions() -> int:
+    with _connect() as conn:
+        return conn.execute(f"DELETE FROM app_row_file_deletions WHERE {_ECHUE}").rowcount
 
 
 def app_shares_of(app_id: str, principals: list[tuple[str, str]]) -> list[dict]:

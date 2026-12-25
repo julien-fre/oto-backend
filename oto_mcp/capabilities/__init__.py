@@ -157,6 +157,7 @@ from . import commentaires_doc  # noqa: F401 — me.doc.{comments,comment,delete
 # Console org/équipe (ADR 0047 B3) — oto_org, oto_org_settings, oto_group, oto_scheduled_emails.
 from . import org_console  # noqa: F401 — org.console + org.settings.console + group.console + org.scheduled_emails.console
 # Export du journal d'audit org-scopé (oto-backend#67) — REST-only, org_admin.
+from . import apps_retraits  # noqa: F401 — org.file_deletions (GET /api/orgs/{id}/file-deletions)
 from . import audit_log  # noqa: F401 — org.audit_log.export (GET /api/orgs/{id}/audit-log/export)
 # Observabilité au niveau ORG (après monitoring + audit_log : elle rebranche leurs
 # handlers) — les lentilles plateforme bornées à SON org, pour l'org_admin.

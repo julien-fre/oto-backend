@@ -111,7 +111,7 @@ def test_migration_aller_retour(live, pg_module_dsn):
     # `20261225_1300_app_row_files`).
     with psycopg.connect(pg_module_dsn, autocommit=True) as c:
         c.execute("DROP TABLE IF EXISTS app_reads")
-        c.execute("DROP TABLE IF EXISTS app_row_files")
+        c.execute("DROP TABLE IF EXISTS app_row_files, app_row_file_deletions")
         c.execute("DROP TABLE IF EXISTS app_table_access")
     command.downgrade(_alembic(), _PRECEDENTE)
     assert tables() == set()

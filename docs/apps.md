@@ -1134,6 +1134,15 @@ ligne. À côté des fichiers d'app ci-dessus (au lecteur, 30 jours), jamais à 
   ligne d'erreur au journal du serveur par passage. `OTO_APPS_ROW_FILES_DELETE=0` ferme
   alors le geste d'avance : 403 `file_delete_unavailable` dès la demande de consentement,
   `can_delete: false` dans `list_files`.
+- **La trace des retraits.** Chaque `delete_file` abouti laisse une ligne
+  (`app_row_file_deletions`) : numéro du fichier, tableau, ligne, qui l'avait joint, qui l'a
+  retiré, quand ; ni nom ni contenu. Lue par les seuls administrateurs de l'org
+  (`GET /api/orgs/{id}/file-deletions`), sans compteur ni filtre par personne. Gardée
+  **12 mois** depuis le retrait (`db.apps.SUPPRESSIONS_MOIS`), purgée par `app-row-files`. Un
+  compte effacé y devient « compte supprimé », sans identifiant ; quitter l'org laisse le nom.
+  Elle part avec l'org effacée et ne s'exporte pas. Le consentement le dit (`summary.text`) :
+  **l'écran hôte doit montrer cette phrase** avant l'accord. Le retrait fait par la purge
+  (ligne ou tableau supprimés) n'y est pas : personne ne l'a demandé fichier par fichier.
 - **Aucune rétention.** La purge des fichiers d'app (`app-files`, 30 jours) ne lit pas
   cette table. `oto-mcp maintenance app-row-files` (timer quotidien) marque `orphaned_at`
   sur un fichier dont la ligne — ou le tableau — n'existe plus, le démarque si la ligne
