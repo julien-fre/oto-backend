@@ -57,6 +57,10 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                           30 jours (l'objet d'abord, puis la ligne)
     oto-mcp maintenance app-reads     purge du journal des lectures d'app au-delà de
                                           180 jours (jours UTC)
+    oto-mcp maintenance emails-planifies  réduit les emails planifiés finis depuis 7 jours
+                                          (envoyés) ou 30 (échoués, annulés) ; ceux finis
+                                          avant cette règle sont COMPTÉS, pas touchés, tant
+                                          qu'OTO_EMAILS_PLANIFIES_ANCIENS n'est pas posé
     oto-mcp maintenance higgsfield-jobs facture les travaux Higgsfield de la clé plateforme
                                           aboutis que personne n'a relus, sous l'org qui
                                           les a soumis
@@ -993,6 +997,23 @@ def lectures_sensibles(*, dry_run: bool = False) -> dict:
     return {"purged": journal.purger()}
 
 
+def emails_planifies(*, dry_run: bool = False) -> dict:
+    """La durée de conservation des emails planifiés (`db/conservation_emails.py`, qui porte
+    les durées et la règle).
+
+    Ceux finis AVANT cette règle sont comptés à chaque passage (`anciens`), et n'y entrent
+    que si `OTO_EMAILS_PLANIFIES_ANCIENS` est posé."""
+    from .db import conservation_emails as c
+    ouvert = os.environ.get("OTO_EMAILS_PLANIFIES_ANCIENS", "").strip().lower() in (
+        "1", "true", "yes", "on")
+    out: dict = {"jours": dict(c.JOURS), "anciens_ouvert": ouvert, "anciens": c.compter_anciens()}
+    if dry_run:
+        return {**out, "a_terme": c.compter_a_terme()}
+    if ouvert:
+        out["anciens_repris"] = c.reprendre_anciens()
+    return {**out, "reduits": c.reduire_a_terme()}
+
+
 _ENV_TRANSCRIPTIONS_ANCIENNES = "OTO_TRANSCRIPTIONS_ANCIENNES"
 
 
@@ -1326,6 +1347,7 @@ _TRAVAUX: dict[str, Callable[..., dict]] = {
     "copilot": copilot,
     "app-files": app_files,
     "app-reads": app_reads,
+    "emails-planifies": emails_planifies,
     "slack-agent-posts": slack_agent_posts,
     "higgsfield-jobs": higgsfield_jobs,
     "effacements": effacements,
@@ -1359,12 +1381,15 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format",
 # lendemain.
 # ⚠️ `transcriptions` et `transcriptions-audio` aussi : les travaux d'avant la règle sont
 # comptés chaque jour, et attendent `OTO_TRANSCRIPTIONS_ANCIENNES`.
+# ⚠️ `emails-planifies` aussi : les emails finis avant la règle attendent
+# `OTO_EMAILS_PLANIFIES_ANCIENS`.
 # ⚠️ `journal-jour` est EN TÊTE de `_ALL` : la veille doit être consolidée tôt, avant
 # qu'un travail plus long (re-projection, index) ne consomme la fenêtre du timer.
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
         "instagram-tokens", "unipile-fin-de-droit", "unipile-orphelins", "apollo-phones",
         "activation", "digest-lecteurs", "copilot",
-        "app-files", "app-reads", "slack-agent-posts", "higgsfield-jobs", "effacements",
+        "app-files", "app-reads", "emails-planifies", "slack-agent-posts", "higgsfield-jobs",
+        "effacements",
         "lectures-sensibles", "transcriptions", "transcriptions-audio", "role-applicatif")
 
 

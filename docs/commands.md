@@ -357,6 +357,20 @@ sudo -E env $(cat /opt/oto-mcp/.env | xargs) \
 main, jamais en crontab) : deux exécutants sur la même base se disputeraient les mêmes
 lignes.
 
+### Durée de conservation des emails planifiés — `oto-mcp maintenance emails-planifies`
+
+Le timer quotidien réduit les emails planifiés finis : 7 jours après l'envoi, 30 après un
+échec définitif ou une annulation (`db/conservation_emails.py`). Partent le destinataire, les
+copies, l'objet, le corps, l'adresse de réponse et le détail de l'erreur ; restent le
+résultat, les dates, l'expéditeur et le transport. Un email en attente n'est jamais touché.
+Les emails finis AVANT cette règle sont comptés (`anciens`), et réduits seulement si
+`OTO_EMAILS_PLANIFIES_ANCIENS` est posé dans l'environnement de l'instance. Ce qui est réduit
+ne revient que d'une sauvegarde de la base.
+
+```bash
+lanceur maintenance emails-planifies --dry-run
+```
+
 ### Durée de conservation des travaux de transcription — `oto-mcp maintenance transcriptions`
 
 Le timer quotidien joue `transcriptions` (texte, nom de fichier, détail d'échec) et

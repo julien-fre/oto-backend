@@ -782,6 +782,7 @@ sources = [
   "oto_mcp/outreach_optout.py",
   "oto_mcp/capabilities/outreach.py",
   "oto_mcp/capabilities/scheduled_emails.py",
+  "oto_mcp/db/conservation_emails.py",
   "oto_mcp/db/emails.py",
   "oto_mcp/db/outreach.py",
   "oto_mcp/db/schema/emails.py",
@@ -789,7 +790,7 @@ sources = [
   "oto_mcp/tools/email.py",
   "oto_mcp/tools/mail_obfuscation.py",
 ]
-tests = ["tests/**/test_email*.py", "tests/**/test_outreach*.py", "tests/**/test_mail*.py",
+tests = ["tests/**/test_email*.py", "tests/**/test_conservation_emails*.py", "tests/**/test_outreach*.py", "tests/**/test_mail*.py",
          "tests/**/test_markdown_assaini.py", "tests/**/test_markdown_microsoft.py",
          "tests/**/test_gmail_signature_178.py"]
 
