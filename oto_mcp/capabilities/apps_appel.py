@@ -845,6 +845,27 @@ def _params_de_l_app(r: dict, params: Optional[dict]) -> dict:
     return params
 
 
+def _recette_ecrit(app: dict, viewer: str, org: int, ns: str, nom: str) -> None:
+    """Un tableau que le run d'une recette ÉCRIT : dans l'org de l'app, écrivable par
+    l'auteur ET par le lecteur. Le run écrit au nom du lecteur, par les outils de tableau,
+    HORS de cet appel : l'accès que l'app ouvre (`_par_l_app`, la portée en cours) ne le
+    suit pas. Jugé dans une portée VIDE, sinon un lecteur qui tient le tableau par l'app
+    seule passerait ici, brûlerait son jeton, et son run échouerait."""
+    from ..datastore import par_l_app
+    from . import _declencheur_recette as DR
+
+    if not ns.isdigit() or not tableau_de_l_org(ns, org):
+        raise _refus(404, "unknown_table", f"Table “{nom}” isn't in this app's organization.")
+    with par_l_app.portee(par_l_app.Portee(viewer, lambda _ns: None)):
+        try:
+            DR._tableau_ecrivable(ns, app["updated_by"], org)
+        except AuthzDenied:
+            raise _refus(403, "app_author_lost_access",
+                         f"This app's author can no longer write table “{nom}”: the "
+                         "app can't run this recipe.") from None
+        DR._tableau_ecrivable(ns, viewer, org)
+
+
 def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     """`start_recipe` : lancer une recette PUBLIÉE que l'app déclare, à la version que le
     manifeste ÉPINGLE, avec les seuls paramètres qu'il liste. Le run est un travail
@@ -855,7 +876,6 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     d'écriture écrivable par l'un ET l'autre, un worker `recette` vivant, et un seul
     lancement de cette recette en vol par lecteur dans cette app."""
     from .. import org_store
-    from ..datastore import par_l_app
     from ..recipes import code as code_recette
     from . import _declencheur_recette as DR
 
@@ -884,24 +904,15 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     if r.get("table"):
         t = (app["manifest"].get("tables") or {}).get(r["table"]) or {}
         ns = str(t.get("table") or "")
-        if not ns.isdigit() or not tableau_de_l_org(ns, org):
-            raise _refus(404, "unknown_table", f"Table “{r['table']}” isn't in this app's organization.")
-        # Le run écrit au nom du lecteur, par les outils de tableau, HORS de cet appel :
-        # l'accès que l'app ouvre (`_par_l_app`, la portée en cours) ne le suit pas. Jugé
-        # dans une portée VIDE, sinon un lecteur qui tient le tableau par l'app seule
-        # passerait ici, brûlerait son jeton, et son run échouerait.
-        with par_l_app.portee(par_l_app.Portee(ctx.sub, lambda _ns: None)):
-            try:
-                DR._tableau_ecrivable(ns, app["updated_by"], org)
-            except AuthzDenied:
-                raise _refus(403, "app_author_lost_access",
-                             f"This app's author can no longer write table “{r['table']}”: the "
-                             "app can't run this recipe.") from None
-            DR._tableau_ecrivable(ns, ctx.sub, org)
+        _recette_ecrit(app, ctx.sub, org, ns, r["table"])
         datastore = int(ns)
     elif not code_recette.est_code(corps):
         raise _refus(409, "recipe_unavailable",
                      f"The recipe “{inp.recipe}” writes into a table the app doesn't name.")
+    parent = DR.tableau_parent(corps)
+    if parent is not None:
+        # Il ne vient pas du manifeste mais de la version épinglée : même jugement.
+        _recette_ecrit(app, ctx.sub, org, parent, parent)
     DR.exiger_un_worker(org)
     deja_en_vol = _refus(409, "run_already_queued",
                          "A run of this recipe you started is still waiting or running: "
@@ -937,6 +948,8 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         texte += ", with " + ", ".join(f"{k} = {_valeur(x)}" for k, x in params.items())
     if r.get("table"):
         texte += f", writing into table “{r['table']}”"
+    if parent is not None:
+        texte += f" and marking the rows it goes through in table {parent}"
     ecrit = [w for w in (corps.get("writes") or []) if isinstance(w, str)]
     if ecrit:
         texte += f"; it may also call {', '.join(ecrit)}"
@@ -945,7 +958,8 @@ def _geste_recette(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
         app, inp.action,
         {"recipe": inp.recipe, "slug": r["slug"], "version": spec["version"],
          "recipe_title": titre, **({"table": r["table"], "table_id": str(datastore)}
-                                   if datastore else {})},
+                                   if datastore else {}),
+         **({"parent_table_id": parent} if parent is not None else {})},
         {"params": params, "writes": ecrit, "sends": bool(corps.get("allow_sending"))},
         texte)
 
