@@ -117,6 +117,7 @@ chemins = [
   "oto_mcp/version.py",
   "oto_mcp/version_header.py",
   "oto_mcp/sentry_setup.py",
+  "oto_mcp/adresses.py",
   "oto_mcp/hang_watch.py",
   "oto_mcp/loop_watch.py",
   "oto_mcp/boucles_de_fond.py",
@@ -306,6 +307,7 @@ chemins = [
   "oto_mcp/api/public.py",
   "oto_mcp/api/receveurs.py",
   "oto_mcp/api/routes.py",
+  "oto_mcp/api/routes_a_op.py",
   "oto_mcp/api/routes_lourdes.py",
   # La base : connexion, schéma assemblé, migrations, tables partagées.
   "oto_mcp/db/__init__.py",
@@ -845,6 +847,7 @@ sources = [
   "oto_mcp/appels_relayes.py",
   "oto_mcp/outils_connus.py",
   "oto_mcp/journal_messages.py",
+  "oto_mcp/journal_reglages.py",
   "oto_mcp/journal_secrets.py",
   "oto_mcp/journal_erreurs.py",
   "oto_mcp/capabilities/monitoring.py",
