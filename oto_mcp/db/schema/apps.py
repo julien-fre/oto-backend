@@ -174,6 +174,11 @@ ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as TEXT;
 -- qu'une autre personne écrit l'app : le prêt est suspendu jusqu'à un nouveau prêt.
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as_manifest TEXT;
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as_at TIMESTAMPTZ;
+-- Le prêt a été COUPÉ exprès (`op=act_as enabled=false`, même si personne ne prêtait) :
+-- partager l'app prête ses données, mais jamais une app où ce drapeau est vrai. Seul un
+-- `enabled=true` le lève. NULL = jamais touché. Colonne AJOUTÉE (révision
+-- `20261227_1200_app_share_lends`).
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS acts_as_off BOOLEAN;
 -- Le réglage de l'ORG de l'app : ses apps peuvent-elles prêter. NULL = le défaut de
 -- l'instance (`OTO_APPS_ACT_AS_DEFAULT`, éteint s'il n'est pas déclaré) ; TRUE / FALSE =
 -- le choix d'un admin de l'org (`oto_org_settings domain=apps_act_as`).
@@ -245,16 +250,18 @@ LECTURES = """
 -- gouverne l'app ou le tableau (`oto_apps op=reads`). Purgé au-delà de 180 jours par
 -- `oto-mcp maintenance app-reads`.
 -- `access` : par où le lecteur atteignait le tableau — `own` (son propre partage),
--- `app` (À TRAVERS l'app seulement, `app_table_access`), `run` (un agent lancé depuis
--- l'app, par cet accès : `row_reads` y compte les ouvertures du tableau, `rows_served`
--- reste 0, le run lisant par les outils de tableau).
+-- `app` (À TRAVERS l'app seulement, `app_table_access`), `lent` (par l'accès que l'app
+-- PRÊTE, `apps.acts_as` ; noté `own` avant la révision `20261227_1200_app_share_lends`,
+-- qui élargit ce CHECK), `run` (un agent lancé depuis l'app, par l'accès de l'app :
+-- `row_reads` y compte les ouvertures du tableau, `rows_served` reste 0, le run lisant
+-- par les outils de tableau).
 -- `day` : le jour UTC.
 CREATE TABLE IF NOT EXISTS app_reads (
     app_id BIGINT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
     day DATE NOT NULL,
     ns_id BIGINT NOT NULL REFERENCES user_datastores(id) ON DELETE CASCADE,
     sub TEXT NOT NULL,
-    access TEXT NOT NULL CHECK (access IN ('own', 'app', 'run')),
+    access TEXT NOT NULL CHECK (access IN ('own', 'app', 'run', 'lent')),
     row_reads INTEGER NOT NULL DEFAULT 0,
     aggregate_reads INTEGER NOT NULL DEFAULT 0,
     rows_served BIGINT NOT NULL DEFAULT 0,

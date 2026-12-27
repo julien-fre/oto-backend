@@ -75,7 +75,9 @@ _PRET_A = _pret("a.")
 # assemblé, mais change l'app. NULL = une app d'un seul fichier.
 _ARBRE = ("tree_id, (SELECT t.sha256 FROM app_trees t WHERE t.id = apps.tree_id) "
           "AS tree_sha")
-_TOUT = _CARTE + ", manifest, html, " + _VERSION + ", " + _PRET + ", " + _ARBRE
+# `acts_as_off` (le prêt coupé exprès) : l'app entière seule, jamais une liste.
+_TOUT = (_CARTE + ", manifest, html, " + _VERSION + ", " + _PRET + ", acts_as_off, "
+         + _ARBRE)
 # Les révisions ORDINAIRES gardées par app ; les versions publiées, à part.
 MAX_REVISIONS = 50
 MAX_PUBLISHED = 200
@@ -92,6 +94,11 @@ class AppConflict(Exception):
     def __init__(self, current_rev: str):
         super().__init__(current_rev)
         self.current_rev = current_rev
+
+
+class PretChange(Exception):
+    """Ce sur quoi un prêt a été jugé (`set_acts_as`, `juge`) a changé avant son
+    écriture : rien n'a été écrit, l'appelant rejuge."""
 
 
 def app_rev(title: str, manifest: Any, html: str, thumbnail: Any) -> str:
@@ -542,32 +549,49 @@ def _purger_au_budget(conn, app_id: int) -> int:
     ).rowcount
 
 
-def set_acts_as(app_id: int, sub: Optional[str],
-                expected_rev: Optional[str] = None) -> Optional[dict]:
+# Ce qui, sur la ligne de l'app, décide d'un prêt (`set_acts_as`, `juge`) : sa version
+# (`rev`), qui l'a écrite, qui la prête déjà, si le prêt est coupé, à qui elle est et où
+# elle vit. Le reste (appartenances, partages, réglage d'org) se rejuge à chaque lecture.
+_JUGE_DU_PRET = ("rev", "updated_by", "edited_by", "acts_as", "acts_as_current",
+                 "acts_as_off", "owner_type", "owner_id", "context_org_id")
+
+
+def set_acts_as(app_id: int, sub: Optional[str], expected_rev: Optional[str] = None,
+                juge: Optional[dict] = None) -> Optional[dict]:
     """L'app prête les droits de `sub`, sur son manifeste VIVANT de cet instant (lu sous
     le verrou de la ligne : une écriture concurrente ne passe pas entre la lecture et
     l'empreinte) — ou plus rien (`sub=None`). `expected_rev` : la version que la personne
     a VUE ; une autre sous le verrou → `AppConflict`, rien n'est prêté (elle ne prête
     pas un manifeste qu'elle n'a pas lu). Ni révision ni `updated_by` : le contenu de
     l'app ne change pas. `None` = app inconnue. Le jugement (qui peut prêter, et quoi)
-    est celui de la capacité (`capabilities/apps.py`, `op=act_as`)."""
-    with _connect() as conn:
-        prior = conn.execute(
-            f"SELECT title, manifest, html, thumbnail, {_ARBRE} FROM apps WHERE id = %s "
-            "FOR UPDATE", (app_id,)).fetchone()
+    est celui de la capacité (`capabilities/apps.py`, `op=act_as` ; `apps_pret.py`, au
+    partage).
+
+    `juge` = la ligne sur laquelle l'appelant a jugé (ou les seules colonnes qui ont
+    compté) : relue ICI sous le verrou de la ligne, elle doit être la même sur ce qui
+    décide du prêt (`_JUGE_DU_PRET`), sinon `PretChange` et rien n'est écrit. C'est ce
+    qui fait de la décision et de l'écriture UNE transaction — `apps_verrou`, lui, ne
+    tient rien quand l'instance n'exige pas le standard de sécurité.
+
+    Ne plus prêter (`sub=None`) COUPE le prêt (`acts_as_off`), même si personne ne
+    prêtait : un partage ne le rallume pas. Prêter lève la coupure."""
+    with _connect() as conn, conn.transaction():
+        prior = with_rev(conn.execute(
+            f"SELECT {_TOUT} FROM apps WHERE id = %s FOR UPDATE", (app_id,)).fetchone())
         if prior is None:
             return None
-        if expected_rev is not None:
-            courant = rev_de(prior)
-            if courant != expected_rev:
-                raise AppConflict(courant)
+        if expected_rev is not None and prior["rev"] != expected_rev:
+            raise AppConflict(prior["rev"])
+        if juge is not None and any(prior[c] != juge[c] for c in _JUGE_DU_PRET if c in juge):
+            raise PretChange()
         return with_rev(conn.execute(
             "UPDATE apps SET acts_as = %s, "
             "acts_as_manifest = CASE WHEN %s::text IS NULL THEN NULL "
             f"ELSE {_empreinte('manifest')} END, "
-            "acts_as_at = CASE WHEN %s::text IS NULL THEN NULL ELSE NOW() END "
+            "acts_as_at = CASE WHEN %s::text IS NULL THEN NULL ELSE NOW() END, "
+            "acts_as_off = (%s::text IS NULL) "
             f"WHERE id = %s RETURNING {_TOUT}",
-            (sub, sub, sub, app_id)).fetchone())
+            (sub, sub, sub, sub, app_id)).fetchone())
 
 
 def apps_act_as_de_l_org(org_id: int) -> Optional[bool]:

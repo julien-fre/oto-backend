@@ -687,6 +687,8 @@ sources = [
   "oto_mcp/apps_lecteurs_actifs.py",
   "oto_mcp/apps_standard_compte.py",
   "oto_mcp/capabilities/apps_verrou.py",
+  "oto_mcp/capabilities/apps_pret.py",
+  "oto_mcp/capabilities/apps_pret_contract.py",
   "oto_mcp/images_connues.py",
   "oto_mcp/images_connues_worker.py",
   "oto_mcp/db/images_connues.py",
