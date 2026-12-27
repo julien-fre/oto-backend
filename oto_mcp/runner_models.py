@@ -102,9 +102,8 @@ MODELES: tuple[Modele, ...] = (
     Modele("deepseek/deepseek-v4-pro-0813", "DeepSeek V4 Pro", "openrouter",
            effort="medium", max_output_tokens=16000,
            prix_max=(1.40, 4.10)),
-    # ⚠️ La version d'avant (0423) RESTE, servie et routée : la base la nomme tant que la
-    # révision `20261224_1230_deepseek_pro_0813` n'est pas jouée (après le tag qui porte
-    # ce catalogue), et les travaux enfilés comme les reprises de runs tournent sur elle.
+    # ⚠️ La version d'avant (0423) RESTE, servie et routée : les agents en place la gardent,
+    # aucun n'est migré. On ne change de version que par un geste sur l'agent.
     Modele("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro (0423)", "openrouter",
            effort="medium", max_output_tokens=16000,
            # ⚠️ Au 24/12/2026, un SEUL hébergeur remplit les règles : DeepInfra (1,30/2,60).
