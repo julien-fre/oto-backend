@@ -586,7 +586,11 @@ def _meme_connexion(avant: dict, apres: dict, *, suivie: bool = False) -> None:
     """Refuses when the row, replaced during the call, is another sign-in. A renewal keeps
     `meta` whole; a new sign-in dates its own (`connected_at`), and nothing says it is the
     same account. The same secret proves it: a key set by hand carries no date. So does
-    `suivie`: our own renewals led from one to the other (`_suit`)."""
+    `suivie`: our own renewals led from one to the other (`_suit`). Nothing does when the two
+    rows name different apps."""
+    if not ligne_relue.meme_compte(avant.get("meta"), apres.get("meta"), "api_app",
+                                   inconnu=True):
+        raise _changee()
     if suivie or (avant.get("secret") and avant["secret"] == apres.get("secret")):
         return
     if not all(ligne_relue.meme_compte(avant.get("meta"), apres.get("meta"), cle,

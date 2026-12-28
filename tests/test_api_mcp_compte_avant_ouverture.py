@@ -35,6 +35,18 @@ def test_la_connexion_avant_l_ouverture(monkeypatch):
     assert partis and {t for t, _ in partis} == {"Bearer A"}
 
 
+@pytest.mark.parametrize("avant,apres,passe", [(7, 7, True), (7, 8, False), (7, None, True),
+                                               (None, 7, True), (None, None, True)])
+@pytest.mark.parametrize("suivie", [False, True])
+def test_le_meme_secret_d_une_autre_application(avant, apres, passe, suivie):
+    """Deux applications nommées et différentes : le même secret ne suffit plus."""
+    lignes = [{"secret": "s1", "meta": {"api_app": a} if a else {}} for a in (avant, apres)]
+    if passe:
+        return api_oauth._meme_connexion(*lignes, suivie=suivie)
+    with pytest.raises(api_oauth.ApiOAuthRefused):
+        api_oauth._meme_connexion(*lignes, suivie=suivie)
+
+
 @pytest.mark.parametrize("secret,date,passe", [
     ("s1", None, True),      # posée à la main, pas remplacée : aucune date, le même secret
     ("s2", None, False),     # remplacée, et rien ne dit par qui
