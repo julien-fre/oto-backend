@@ -529,9 +529,13 @@ credential**, rien d'autre : ni la bibliothèque bleu/vert ni le lanceur ne chan
   [Service]
   LoadCredential=scw-kms:/etc/<i>/scw-kms.key
   ```
-  puis `systemctl daemon-reload`. Les commandes `systemd-run` du lanceur (migrations jouées
-  par la montée, `deploy/cible/deployer.sh`) ne la portent pas ; une commande lancée à la main
-  qui doit ouvrir le coffre ajoute `-p LoadCredential=scw-kms:/etc/<i>/scw-kms.key`.
+  puis `systemctl daemon-reload`. L'archive du journal et le runner n'ouvrent pas le coffre :
+  pas de complément pour eux. Les commandes `systemd-run` de la montée
+  (`deploy/cible/deployer.sh`) reçoivent la clé d'elles-mêmes dès que le rôle déclare
+  `OTO_MCP_TROUSSEAU` dans ses `secrets_optionnels` ; l'amorce refuse alors une montée si
+  `/etc/<i>/scw-kms.key` manque ou n'est pas en 0600, avant toute bascule. Une commande
+  lancée à la main qui doit ouvrir le coffre ajoute
+  `-p LoadCredential=scw-kms:/etc/<i>/scw-kms.key`.
 - [ ] **Secret** : `OTO_MCP_TROUSSEAU` sous le chemin de chaque rôle, valeur
   `{"02": "<ciphertext rendu par GenerateDataKey>"}`, ajouté aux `secrets_optionnels` de la
   déclaration.

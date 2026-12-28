@@ -232,6 +232,10 @@ def variables(doc: dict, role: str) -> dict[str, str]:
         "ETC_INSTANCE": f"/etc/{i}",
         "ETC_ROLE": etc,
         "CLE_SCW": f"/etc/{i}/scw.key",
+        # La clé d'API de Key Manager, seulement si ce rôle déclare son trousseau
+        # (docs/instance-cible.md § 3 bis) : vide sinon, et rien ne la demande.
+        "CLE_KMS": (f"/etc/{i}/scw-kms.key"
+                    if "OTO_MCP_TROUSSEAU" in r["secrets_optionnels"] else ""),
         "PYTHONS": f"/opt/{i}/python",
         "PYTHON_CHOISI": doc.get("python", ""),
         "BG_ENV": role,

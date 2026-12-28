@@ -19,6 +19,7 @@
 # Ce qu'elle EXIGE et ne pose jamais (le socle de la machine, geste d'opérateur) :
 #   - root ; `uv`, `git`, `caddy`, `python3`, `systemctl` présents ;
 #   - la clé d'API du Secret Manager dans <CLE_SCW> (0600, root) ;
+#   - celle de Key Manager dans <CLE_KMS> (0600, root), si le rôle déclare un trousseau ;
 #   - le Caddyfile qui importe l'amont du rôle (le message dit la ligne à ajouter).
 # Chaque manque refuse, en nommant ce qu'il faut poser.
 #
@@ -253,6 +254,10 @@ for outil in uv git caddy python3 systemctl; do
 done
 [ -s "$CLE_SCW" ] || refus "clé d'API du Secret Manager absente : poser $CLE_SCW (0600, root)"
 [ "$(stat -c %a "$CLE_SCW")" = 600 ] || refus "$CLE_SCW doit être en 0600 (lue par systemd seul)"
+if [ -n "$CLE_KMS" ]; then
+  [ -s "$CLE_KMS" ] || refus "OTO_MCP_TROUSSEAU est déclaré pour ${ROLE} mais la clé d'API de Key Manager manque : poser $CLE_KMS (0600, root), docs/instance-cible.md § 3 bis"
+  [ "$(stat -c %a "$CLE_KMS")" = 600 ] || refus "$CLE_KMS doit être en 0600 (lue par systemd seul)"
+fi
 [ -f "$BG_CADDYFILE" ] || refus "$BG_CADDYFILE absent — Caddy n'est pas installé"
 
 PYV=$(python3 "$ICI/plancher_python.py" plancher "$RACINE_TAG/pyproject.toml") \

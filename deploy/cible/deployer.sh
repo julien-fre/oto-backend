@@ -61,12 +61,16 @@ fi
 bash "$ICI/amorcer.sh" "$DECLARATION" "$ROLE" || { echo "déploiement : amorce en échec, rien n'a basculé" >&2; exit 1; }
 
 # --- les commandes du lanceur d'un arbre, hors service : mêmes fichiers d'environnement et
-# --- même clé d'API que l'unité du rôle, sans le fichier de port (rien n'est servi).
+# --- même clé d'API que l'unité du rôle, sans le fichier de port (rien n'est servi). Un rôle
+# --- qui déclare un trousseau (CLE_KMS non vide) reçoit aussi la clé d'API de Key Manager :
+# --- `maintenance copies-du-coffre`, joué avant une migration, ouvre le coffre. Le chemin
+# --- seul passe en argument ; systemd lit le fichier.
 lanceur_de() {
   local arbre=$1
   echo "systemd-run --pipe --wait --quiet --collect -p WorkingDirectory=$arbre" \
        "-p EnvironmentFile=$ETC_ROLE/app.env -p EnvironmentFile=$ETC_ROLE/lanceur.env" \
-       "-p LoadCredential=scw:$CLE_SCW $arbre/.venv/bin/python $arbre/deploy/lanceur_secrets.py"
+       "-p LoadCredential=scw:$CLE_SCW${CLE_KMS:+ -p LoadCredential=scw-kms:$CLE_KMS}" \
+       "$arbre/.venv/bin/python $arbre/deploy/lanceur_secrets.py"
 }
 
 # --- la garde des migrations (#1163, #1195), appelée par la bibliothèque bleu/vert dans
