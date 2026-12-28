@@ -42,9 +42,9 @@ import math
 from typing import Any, Callable, Literal, Optional
 
 from fastmcp import FastMCP
-from mcp.types import ErrorData, INVALID_PARAMS
+from mcp.types import ErrorData, INVALID_PARAMS, INVALID_REQUEST
 
-from .. import access, session_org
+from .. import access, places_audio, session_org
 from ..connectors import verify as connector_verify
 from ..fichier_borne import (ELEVENLABS_APERCUS_MAX, ELEVENLABS_AUDIO_MAX,
                              ELEVENLABS_MINUTAGE_MAX, poids, sous_plafond)
@@ -103,6 +103,9 @@ SPEECH_SECONDS_PER_CHAR = 2 * 60 / 1_000
 MAX_TIMED_CHARS = 20_000
 # A voice design returns up to three previews, each reading the same `text`.
 VOICE_PREVIEWS = 3
+# No place for one more generation (`places_audio`).
+GENERATION_BUSY = "generation_busy"
+RETRY_AFTER_S = 15
 _TOO_LARGE = ("The audio was generated and billed: do not retry it unchanged. Ask for a "
               "shorter one, or for a lighter `output_format` (mp3 rather than wav or pcm).")
 
@@ -251,6 +254,16 @@ class ElevenLabsASec(RuntimeError):
 
 def _bad(msg: str) -> McpError:
     return McpError(ErrorData(code=INVALID_PARAMS, message=msg))
+
+
+def _busy() -> McpError:
+    return McpError(ErrorData(
+        code=INVALID_REQUEST,
+        message=(f"{GENERATION_BUSY}: too many audio generations are running at once (at most "
+                 f"{places_audio.PAR_ORG} per organization). Nothing was generated or billed. "
+                 f"Retry in a moment, one generation after the other."),
+        data={"code": GENERATION_BUSY, "status": 429, "retryable": True,
+              "retry_after_seconds": RETRY_AFTER_S}))
 
 
 def _borner_texte(text: Optional[str]) -> None:
@@ -783,66 +796,74 @@ def register(mcp: FastMCP) -> None:
             return _transcribe(_need(source, "source", op), language_code, audio_seconds,
                                model_id)
 
-        if op == "create_speech":
-            _refuse_ignored(op, **music, **sound, **design, **heard)
-            vid, line = _need(voice_id, "voice_id", op), _need(text, "text", op)
-            client, served = _client("elevenlabs_act", op,
-                                     units=max(1, speech_credits(line, model_id)), text=line)
-            limit = ELEVENLABS_MINUTAGE_MAX if timestamps else ELEVENLABS_AUDIO_MAX
-            _borner_audio(line, output_format, limit, timed=timestamps)
-            audio = _run(lambda: sous_plafond(lambda: client.create_speech(
-                vid, line, model_id=model_id, voice_settings=voice_settings,
-                previous_text=previous_text, next_text=next_text, seed=seed,
-                language_code=language_code, output_format=output_format,
-                timestamps=timestamps, max_bytes=limit), sinon=_TOO_LARGE))
-            served(speech_credits(line, model_id, audio.get("character_count")))
-            out = _deposit(audio, "speech", sub)
-            if timestamps:
-                out["words"] = words_of(audio.get("alignment"))
-                out["alignment"] = audio.get("alignment")
-            return out
+        def generate() -> dict:
+            if op == "create_speech":
+                _refuse_ignored(op, **music, **sound, **design, **heard)
+                vid, line = _need(voice_id, "voice_id", op), _need(text, "text", op)
+                client, served = _client("elevenlabs_act", op,
+                                         units=max(1, speech_credits(line, model_id)), text=line)
+                limit = ELEVENLABS_MINUTAGE_MAX if timestamps else ELEVENLABS_AUDIO_MAX
+                _borner_audio(line, output_format, limit, timed=timestamps)
+                audio = _run(lambda: sous_plafond(lambda: client.create_speech(
+                    vid, line, model_id=model_id, voice_settings=voice_settings,
+                    previous_text=previous_text, next_text=next_text, seed=seed,
+                    language_code=language_code, output_format=output_format,
+                    timestamps=timestamps, max_bytes=limit), sinon=_TOO_LARGE))
+                served(speech_credits(line, model_id, audio.get("character_count")))
+                out = _deposit(audio, "speech", sub)
+                if timestamps:
+                    out["words"] = words_of(audio.get("alignment"))
+                    out["alignment"] = audio.get("alignment")
+                return out
 
-        if op == "create_music":
-            _refuse_ignored(op, text=text, **speech, **sound, **design, **heard)
-            length = asked_music_ms(music_length_ms, composition_plan)
-            client, served = _client("elevenlabs_act", op, units=music_credits(length),
-                                     music_length=length if length else 0)
-            audio = _run(lambda: sous_plafond(lambda: client.create_music(
-                prompt=prompt, composition_plan=composition_plan,
-                music_length_ms=music_length_ms, model_id=model_id, seed=seed,
-                force_instrumental=force_instrumental,
-                respect_sections_durations=respect_sections_durations,
-                output_format=output_format, max_bytes=ELEVENLABS_AUDIO_MAX), sinon=_TOO_LARGE))
-            # The header when ElevenLabs sends one, never less than the length asked for.
-            served(max(music_credits(length), generation_credits(op, audio, prompt)))
-            return _deposit(audio, "music", sub)
+            if op == "create_music":
+                _refuse_ignored(op, text=text, **speech, **sound, **design, **heard)
+                length = asked_music_ms(music_length_ms, composition_plan)
+                client, served = _client("elevenlabs_act", op, units=music_credits(length),
+                                         music_length=length if length else 0)
+                audio = _run(lambda: sous_plafond(lambda: client.create_music(
+                    prompt=prompt, composition_plan=composition_plan,
+                    music_length_ms=music_length_ms, model_id=model_id, seed=seed,
+                    force_instrumental=force_instrumental,
+                    respect_sections_durations=respect_sections_durations,
+                    output_format=output_format, max_bytes=ELEVENLABS_AUDIO_MAX), sinon=_TOO_LARGE))
+                # The header when ElevenLabs sends one, never less than the length asked for.
+                served(max(music_credits(length), generation_credits(op, audio, prompt)))
+                return _deposit(audio, "music", sub)
 
-        if op == "create_sound":
-            _refuse_ignored(op, seed=seed, **speech, **music, **design, **heard)
-            what = _need(text, "text", op)
-            client, served = _client("elevenlabs_act", op, text=what)
-            audio = _run(lambda: sous_plafond(lambda: client.create_sound(
-                what, duration_seconds=duration_seconds, prompt_influence=prompt_influence,
-                loop=loop, model_id=model_id, output_format=output_format,
-                max_bytes=ELEVENLABS_AUDIO_MAX), sinon=_TOO_LARGE))
-            served(generation_credits(op, audio, what))
-            return _deposit(audio, "sound", sub)
+            if op == "create_sound":
+                _refuse_ignored(op, seed=seed, **speech, **music, **design, **heard)
+                what = _need(text, "text", op)
+                client, served = _client("elevenlabs_act", op, text=what)
+                audio = _run(lambda: sous_plafond(lambda: client.create_sound(
+                    what, duration_seconds=duration_seconds, prompt_influence=prompt_influence,
+                    loop=loop, model_id=model_id, output_format=output_format,
+                    max_bytes=ELEVENLABS_AUDIO_MAX), sinon=_TOO_LARGE))
+                served(generation_credits(op, audio, what))
+                return _deposit(audio, "sound", sub)
 
-        # op == "create_voice_design" — the only one left (guard above).
-        _refuse_ignored(op, **speech, **music, **sound, **heard)
-        described = _need(voice_description, "voice_description", op)
-        client, served = _client("elevenlabs_act", op, text=text)
-        _borner_audio(text, output_format, ELEVENLABS_APERCUS_MAX, times=VOICE_PREVIEWS)
-        result = _run(lambda: sous_plafond(lambda: client.create_voice_design(
-            described, text=text, auto_generate_text=auto_generate_text,
-            model_id=model_id, seed=seed, output_format=output_format,
-            max_bytes=ELEVENLABS_APERCUS_MAX), sinon=_TOO_LARGE))
-        served(generation_credits(op, result, text or described))
-        previews = []
-        for i, preview in enumerate(result.get("previews") or [], start=1):
-            served = _deposit(preview, f"voice-preview-{i}", sub)
-            served.update(generated_voice_id=preview.get("generated_voice_id"),
-                          duration_secs=preview.get("duration_secs"),
-                          language=preview.get("language"))
-            previews.append(served)
-        return {"text": result.get("text"), "previews": previews}
+            # op == "create_voice_design" — the only one left (guard above).
+            _refuse_ignored(op, **speech, **music, **sound, **heard)
+            described = _need(voice_description, "voice_description", op)
+            client, served = _client("elevenlabs_act", op, text=text)
+            _borner_audio(text, output_format, ELEVENLABS_APERCUS_MAX, times=VOICE_PREVIEWS)
+            result = _run(lambda: sous_plafond(lambda: client.create_voice_design(
+                described, text=text, auto_generate_text=auto_generate_text,
+                model_id=model_id, seed=seed, output_format=output_format,
+                max_bytes=ELEVENLABS_APERCUS_MAX), sinon=_TOO_LARGE))
+            served(generation_credits(op, result, text or described))
+            previews = []
+            for i, preview in enumerate(result.get("previews") or [], start=1):
+                served = _deposit(preview, f"voice-preview-{i}", sub)
+                served.update(generated_voice_id=preview.get("generated_voice_id"),
+                              duration_secs=preview.get("duration_secs"),
+                              language=preview.get("language"))
+                previews.append(served)
+            return {"text": result.get("text"), "previews": previews}
+
+        # Held until the audio is deposited, by the thread that generates (`places_audio`).
+        try:
+            with places_audio.place(places_audio.compte(sub, access.current_org(sub))):
+                return generate()
+        except places_audio.Occupe:
+            raise _busy() from None
