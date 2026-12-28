@@ -33,3 +33,18 @@ def test_la_connexion_avant_l_ouverture(monkeypatch):
                            "protocol": "mcp"}, ("member", "1:u", "a"),
                           lambda c: c.request("tools/call"))
     assert partis and {t for t, _ in partis} == {"Bearer A"}
+
+
+@pytest.mark.parametrize("secret,date,passe", [
+    ("s1", None, True),      # posée à la main, pas remplacée : aucune date, le même secret
+    ("s2", None, False),     # remplacée, et rien ne dit par qui
+    ("s2", "1", True),       # renouvelée : la date reste
+    ("s2", "2", False),      # reconnectée
+])
+def test_la_meme_connexion(secret, date, passe):
+    avant = {"secret": "s1", "meta": {"api_app": 7} | ({"connected_at": "1"} if date else {})}
+    apres = {"secret": secret, "meta": {"api_app": 7} | ({"connected_at": date} if date else {})}
+    if passe:
+        return api_oauth._meme_connexion(avant, apres)
+    with pytest.raises(api_oauth.ApiOAuthRefused):
+        api_oauth._meme_connexion(avant, apres)
