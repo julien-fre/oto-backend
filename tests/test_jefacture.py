@@ -447,6 +447,20 @@ def test_un_401_oublie_le_jeton_et_reessaie_une_fois(env, outil):
     assert env.coeur.auth.refresh.call_count == 2
 
 
+def test_le_compte_au_second_envoi(env, outil):
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    def premier_envoi():
+        env.coffre.poser("NEUF", {"email": "autre@example.test"})
+        raise UpstreamHTTPError(401, "expired")
+
+    outil.client.get_me.side_effect = premier_envoi
+    env.coeur.auth.refresh.side_effect = [_grant("AT2", "RT2"), _grant("AT3", "RT3")]
+    with pytest.raises(McpError, match="changed during the call"):
+        outil.fn(op="get_me")
+    assert outil.client.get_me.call_count == 1
+
+
 def test_refus_amont_nomme_et_clos(outil):
     from oto.tools.common.errors import UpstreamHTTPError
 

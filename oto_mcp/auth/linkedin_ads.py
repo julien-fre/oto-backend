@@ -392,6 +392,20 @@ def _ligne_de(sub: str):
     return (rc.entity_type, rc.entity_id, rc.account or ""), rc.key
 
 
+def compte(sub: str) -> dict:
+    """The `meta` of the row a call starts on (`exiger_le_compte`)."""
+    return _lire(_ligne_de(sub)[0]).get("meta") or {}
+
+
+def exiger_le_compte(sub: str, depart: dict) -> None:
+    """Refuses when the row is now of another account than `depart`, the call's. Read
+    AFTER the token it is about to use."""
+    from . import ligne_relue
+
+    if not ligne_relue.meme_compte(depart, compte(sub), "member_urn", inconnu=True):
+        raise LinkedInAdsRenewalRefused(ligne_relue.changee("LinkedIn Ads"))
+
+
 def access_token_for(sub: str) -> str:
     """A valid access token for the person. Raises a `McpError` (not connected),
     `RuntimeError` (core missing, application not configured),

@@ -618,6 +618,23 @@ def test_un_401_oublie_le_jeton_et_reessaie_une_fois(env, outil):
     assert env.http.gets[-1][2]["Authorization"] == "Bearer AT3"
 
 
+def test_le_compte_au_second_envoi(env, outil):
+    env.http.jetons = [{"access_token": "AT2", "refresh_token": "RT2", "expires_in": 3600},
+                       {"access_token": "AT3", "refresh_token": "RT3", "expires_in": 3600}]
+    env.http.api["/me"] = [(401, {"detail": "expired"}), (200, {"owner_id": "p"})]
+    lire = env.http.get
+
+    def lire_puis_poser(*a, **k):
+        rendu = lire(*a, **k)
+        env.coffre.poser("NEUF", {"owner_id": "proprietaire-2"})
+        return rendu
+
+    env.http.get = lire_puis_poser
+    with pytest.raises(McpError, match="changed during the call"):
+        outil.fn(op="get_me")
+    assert len(env.http.gets) == 1
+
+
 def test_un_401_persistant_est_refuse_sans_marquer_la_personne(env, outil):
     """Le second jeton vient d'être délivré : l'autorisation vit chez le fournisseur,
     c'est le jeton lui-même que l'API refuse. Refus nommé, ligne non marquée."""

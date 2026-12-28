@@ -271,13 +271,38 @@ def _ouvrir(fields: dict, row) -> _Client:
     return c
 
 
+def _connexion(fields: dict, row) -> Optional[dict]:
+    """The per-member sign-in the call starts on, or None (another mode, or none yet)."""
+    if (fields.get("auth_mode") or "").strip().lower() != "oauth2_user" or row is None:
+        return None
+    from ..auth import api_oauth
+    try:
+        return api_oauth._lire(row)
+    except api_oauth.ApiOAuthRefused:
+        return None     # said by the session, which needs the same row
+
+
+def _meme_connexion(depart: Optional[dict], row) -> None:
+    """Refuses the replay when the row is now another sign-in than the call's."""
+    if depart is None:
+        return
+    from ..auth import api_oauth
+    try:
+        api_oauth._meme_connexion(depart, api_oauth._lire(row))
+    except api_oauth.ApiOAuthRefused as e:
+        raise McpRefused(e.code, e.message) from None
+
+
 def _une_fois(fields: dict, row, fn):
     """`fn(client)` in one session; a refused per-member token is dropped and the call
     replayed ONCE with a fresh one."""
+    depart = _connexion(fields, row)
     for tentative in (0, 1):
         c = None
         try:
             c = _ouvrir(fields, row)
+            if tentative:
+                _meme_connexion(depart, row)
             return fn(c)
         except McpRefused as e:
             mode = (fields.get("auth_mode") or "").strip().lower()

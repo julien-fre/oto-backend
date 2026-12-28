@@ -460,10 +460,10 @@ def register(mcp: FastMCP) -> None:
         # or org key — otherwise we file it at the wrong level. The same entity
         # also serves to mark a rejected row (oto#25 lot b2, the session returned to the caller).
         rc = access.resolve_credential("salesforce")
-        session = Session(rc)
         creds = rc.fields
         titulaire = egress.titulaire_de(rc.entity_type, rc.entity_id)
         login_url = _login_url(creds.get("login_url"), titulaire=titulaire)
+        session = Session(rc)
         client = SalesforceClient(
             client_id=creds.get("client_id"),
             client_secret=creds.get("client_secret"),

@@ -138,14 +138,27 @@ def register(mcp: FastMCP) -> None:
         return JefactureClient(access_token=jf_auth.access_token_for(
             access.current_user_sub_or_raise()))
 
+    def _meme_compte(depart: dict) -> None:
+        """Before the replay: a renewed token, of the account the call started on."""
+        sub = access.current_user_sub_or_raise()
+        try:
+            jf_auth.access_token_for(sub)
+            jf_auth.exiger_le_compte(sub, depart)
+        except RuntimeError as e:
+            raise _bad(str(e))
+
     def _run(fn):
+        depart = None
         for tentative in (1, 2):
             try:
+                if depart is None:
+                    depart = jf_auth.compte(access.current_user_sub_or_raise())
                 return fn()
             except UpstreamHTTPError as e:
                 if e.status_code == 401:
                     jf_auth.oublier_jeton(access.current_user_sub_or_raise())
                     if tentative == 1:
+                        _meme_compte(depart)
                         continue
                     raise _bad("jefacture.com rejects the authorization (HTTP 401) even "
                                "with a renewed token: reconnect from your connectors, "
