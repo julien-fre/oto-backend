@@ -93,20 +93,19 @@ def test_l_assistant_recoit_son_identifiant_et_notre_nom(logto, retour, identifi
     assert logto["lus"] == []
 
 
-@pytest.mark.parametrize("adresse, hote", [
-    (f"{MISTRAL}/extra", "callback.mistral.ai"),
-    (f"{MISTRAL}?a=1", "callback.mistral.ai"),
-    (GROK.rstrip("/"), "grok.com"),
-    ("https://client.example/retour/abc?x=def", "client.example"),
-    ("https://claude.ai/api/mcp/auth_callback", "claude.ai"),
-    ("https://chatgpt.com/connector/oauth/abc123", "chatgpt.com"),
-    ("https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1-a",
-     "oauth-redirect.googleusercontent.com"),
-    ("http://localhost:3000/callback", "localhost"),
-    ("https://[pas-une-adresse", "illisible"),
-    ("pas une adresse", "illisible"),
+@pytest.mark.parametrize("adresse", [
+    f"{MISTRAL}/extra",
+    f"{MISTRAL}?a=1",
+    GROK.rstrip("/"),
+    "https://client.example/retour/abc?x=def",
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://chatgpt.com/connector/oauth/abc123",
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1-a",
+    "http://localhost:3000/callback",
+    "https://[pas-une-adresse",
+    "pas une adresse",
 ])
-def test_adresse_hors_liste_refusee_journal_a_l_hote_seul(logto, caplog, adresse, hote):
+def test_adresse_hors_liste_refusee_journal_au_type_et_au_code(logto, caplog, adresse):
     caplog.set_level(logging.INFO, logger="oto_mcp.inscription_dynamique")
     for adresses in ([adresse], [MISTRAL, adresse]):
         caplog.clear()
@@ -115,8 +114,8 @@ def test_adresse_hors_liste_refusee_journal_a_l_hote_seul(logto, caplog, adresse
         assert r.json() == {"error": "invalid_redirect_uri",
                             "error_description": "adresse de retour non admise"}
         assert [e.getMessage() for e in caplog.records] == [
-            "DCR : inscription refusée (invalid_redirect_uri) : adresse de retour non "
-            f"admise ; hôte : {hote}"]
+            "DCR : inscription refusée (oto_mcp.auth.inscription_dynamique.RefusDcr, "
+            "invalid_redirect_uri)"]
 
 
 @pytest.mark.parametrize("adresses", [[], None, MISTRAL, [1], [MISTRAL, GROK]])

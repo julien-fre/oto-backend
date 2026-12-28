@@ -38,6 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from ..journal_erreurs import type_de
 from ..json_body import InvalidJsonBody, read_json_body
 from . import annuaire
 
@@ -72,7 +73,6 @@ ASSISTANTS: tuple[Assistant, ...] = (
 
 #: Un identifiant d'application de Logto : 21 minuscules et chiffres.
 _IDENTIFIANT = re.compile(r"[a-z0-9]{21}")
-_HOTE = re.compile(r"[a-z0-9.:-]{1,253}")
 
 
 class IdentifiantAssistantInvalide(RuntimeError):
@@ -100,23 +100,12 @@ def identifiants_configures() -> dict[str, str]:
 
 class RefusDcr(Exception):
     """Un refus au sens de la RFC 7591 §3.2.2 : 400, `error` et `error_description`. Le
-    texte est fixe, il ne recopie rien de la demande ; `hote` est l'hôte de l'adresse
-    refusée, pour le journal."""
+    texte est fixe, il ne recopie rien de la demande."""
 
-    def __init__(self, code: str, message: str, hote: str | None = None):
+    def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
         self.message = message
-        self.hote = hote
-
-
-def _hote(adresse: str) -> str:
-    """L'hôte d'une adresse reçue : la seule partie qui s'écrit au journal."""
-    try:
-        hote = urlsplit(adresse).hostname or ""
-    except ValueError:
-        hote = ""
-    return hote if _HOTE.fullmatch(hote) else "illisible"
 
 
 def _assistant_de(adresses) -> Assistant:
@@ -125,9 +114,8 @@ def _assistant_de(adresses) -> Assistant:
             or not all(isinstance(a, str) for a in adresses)):
         raise RefusDcr("invalid_redirect_uri", "redirect_uris : liste d'adresses requise")
     par_retour = {a.retour: a for a in ASSISTANTS}
-    refusee = next((a for a in adresses if a not in par_retour), None)
-    if refusee is not None:
-        raise RefusDcr("invalid_redirect_uri", "adresse de retour non admise", _hote(refusee))
+    if any(a not in par_retour for a in adresses):
+        raise RefusDcr("invalid_redirect_uri", "adresse de retour non admise")
     if len(set(adresses)) > 1:
         raise RefusDcr("invalid_redirect_uri",
                        "redirect_uris : une seule adresse de retour par inscription")
@@ -156,8 +144,7 @@ def inscrire(corps, identifiants: Mapping[str, str]) -> dict:
     identifiant = identifiants.get(assistant.cle)
     if identifiant is None:
         raise RefusDcr("invalid_redirect_uri",
-                       f"{assistant.nom} n'est pas configuré sur ce serveur",
-                       _hote(assistant.retour))
+                       f"{assistant.nom} n'est pas configuré sur ce serveur")
     return {
         "client_id": identifiant,
         "client_name": assistant.nom,
@@ -207,8 +194,7 @@ def make_routes() -> list[Route]:
                 raise RefusDcr("invalid_client_metadata", "corps JSON attendu") from None
             client = inscrire(corps, identifiants)
         except RefusDcr as e:
-            _log.warning("DCR : inscription refusée (%s) : %s ; hôte : %s",
-                         e.code, e.message, e.hote or "aucun")
+            _log.warning("DCR : inscription refusée (%s, %s)", type_de(e), e.code)
             return JSONResponse({"error": e.code, "error_description": e.message},
                                 status_code=400, headers=_SANS_CACHE)
         _log.info("DCR : %s inscrit, client %s", client["client_name"], client["client_id"])
