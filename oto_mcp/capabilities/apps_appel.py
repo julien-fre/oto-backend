@@ -1593,9 +1593,9 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             raise _refus(400, "missing_file_id", "`file_id` is required.")
         ns, _t, preteur = _ligne_aux_fichiers(ctx, app, inp.table, inp.row_id, "write")
         if not _retrait_ouvert():
-            raise _refus(403, "file_delete_unavailable",
-                         "Files attached to a row can't be deleted on this installation: "
-                         "nothing was removed.")
+            raise AuthzDenied(403, "file_delete_unavailable",
+                              "Files attached to a row can't be deleted on this installation: "
+                              "nothing was removed.")
         f = db.apps.row_file_of(int(ns), str(inp.row_id), int(inp.file_id))
         if f is None:
             raise _refus(404, "unknown_file", f"No file {inp.file_id} on this row.")
@@ -1609,9 +1609,9 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
             except media_store.MediaError as e:
                 logger.error("fichier de ligne %s : retrait refusé par le stockage (%s)",
                              f["id"], e.code)
-                raise _refus(503, "file_not_deleted",
-                             f"The file “{f['name']}” was not deleted: the file storage "
-                             "refused. It is still attached to the row.") from None
+                raise AuthzDenied(503, "file_not_deleted",
+                                  f"The file “{f['name']}” was not deleted: the file storage "
+                                  "refused. It is still attached to the row.") from None
             db.apps.row_file_forget(int(f["id"]), ctx.sub)
             return {"files": [_fichier_de_ligne(f, inp.table, ctx.sub)]}
         return faire, _resume(
@@ -1766,9 +1766,9 @@ def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
         raise _refus(403, "files_not_allowed",
                      f"This app keeps no files on the rows of “{alias}”.")
     if want == "write" and isinstance(t, dict) and not apps_roles.joint(t):
-        raise _refus(403, "files_read_only",
-                     f"You can open the files on the rows of “{alias}”, not add or delete one: "
-                     "your role doesn't change this table.")
+        raise AuthzDenied(403, "files_read_only",
+                          f"You can open the files on the rows of “{alias}”, not add or delete one: "
+                          "your role doesn't change this table.")
     if not isinstance(row_id, str) or not row_id or len(row_id) > 200:
         raise _refus(400, "missing_row_id", "Name the row: `row_id`, with its `table`.")
     ns, t, preteur = _table(app, alias, ctx.sub, want)
