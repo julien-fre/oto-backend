@@ -1237,19 +1237,34 @@ famille antérieure est servie.
 
 ### Où tourne un modèle, et l'org qui écarte la Chine (12/11/2026)
 
-Chaque modèle du catalogue dit OÙ il tourne (`runner_models.hebergement`, servi par
-`runner.models[].hosting`) : ses hôtes dans l'ordre où ils sont essayés, chacun avec sa
-région (`us`, `eu`, `cn`), qui l'a construit, et le routeur entre les deux quand il y en a
-un (OpenRouter). La région du modèle est la PIRE de ses hôtes : `cn` dès qu'un seul, un
-secours compris, est en Chine. Les régions des hôtes viennent de
-`GET https://openrouter.ai/api/v1/providers` (`headquarters`, `datacenters`) et des
-conditions des hôtes, lus le 12/11/2026 (`runner_models.HOTES`) ; un hôte épinglé sans
-région fait échouer un banc. Le worker rapporte l'hôte qui a servi chaque tour
-(`usage_host`), écrit au journal du tour au coût (`args.host`).
+Deux champs de `runner.models[]` disent où tourne un modèle.
 
-Une org peut écarter les modèles qui tournent en Chine (`orgs.allow_cn_models`, TRUE par
+`processing_location` (`runner_models.lieu_de_traitement`), servi pour TOUS les modèles :
+`status`, `note` (la phrase à montrer telle quelle) et `maker` (qui a construit le modèle).
+
+| `status` | sens | qui |
+|---|---|---|
+| `declared` | chaque hôte déclare son lieu, relevé du 12/11/2026 | les autres modèles d'OpenRouter |
+| `not_guaranteed` | au moins un hôte ne garantit aucun lieu | Anthropic (clé et abonnement), Mistral, un modèle d'OpenRouter dont un hôte est StepFun |
+| `installation_dependent` | le serveur que l'instance fait tourner | `self_hosted` |
+
+`hosting` (`runner_models.hebergement`) : les hôtes dans l'ordre où ils sont essayés, chacun
+avec sa région (`us`, `eu`, `cn`), qui a construit le modèle, et le routeur (OpenRouter).
+La région du modèle est la PIRE de ses hôtes : `cn` dès qu'un seul, un secours compris, est
+en Chine. **`hosting` vaut `null` quand aucune région n'est prouvée** (Anthropic, Mistral,
+`self_hosted`) : le schéma ne porte que des régions, jamais « inconnu ». StepFun garde la
+région `cn` (ses conditions relèvent du droit de Hong Kong) et son lieu est dit non garanti.
+
+Les régions des hôtes viennent de `GET https://openrouter.ai/api/v1/providers`
+(`headquarters`, `datacenters`) et des conditions des hôtes, lus le 12/11/2026
+(`runner_models.HOTES`) ; un hôte épinglé absent de la table fait échouer un banc. Le
+worker rapporte l'hôte qui a servi chaque tour (`usage_host`), écrit au journal du tour au
+coût (`args.host`).
+
+Une org peut écarter les modèles dont l'hébergeur déclare traiter les données en Chine (`orgs.allow_cn_models`, TRUE par
 défaut ; `oto_org_settings domain=model_regions`, REST `/api/orgs/{id}/model-regions`,
-admin de l'org). Écartés : `allowed: false` au catalogue (l'écran ne les propose pas),
+admin de l'org). Le filtre juge la région `cn` seule (`runner_models.en_chine`) : pour un
+modèle `not_guaranteed` ou `installation_dependent`, oto ne certifie pas le lieu. Écartés : `allowed: false` au catalogue (l'écran ne les propose pas),
 refusés à la pose (`model_region_blocked`, 403), et un travail déjà en file sur l'un d'eux
 est arrêté à la réservation, sur la clé de l'org comme sur la nôtre, raison écrite.
 
