@@ -775,7 +775,7 @@ dependencies = [
     # binaire n'est pas ajouté : il est déclaré NON SUPPORTÉ, ce qui est honnête et
     # ne fait pas grossir l'image.
     # ⚠️ Pas d'OCR : lire une image est un autre métier et un autre coût.
-    "pypdf>=6.0",          # PDF
+    "pypdf>=7.4.2",       # PDF
     "python-docx>=1.1",    # .docx
     "openpyxl>=3.1",       # .xlsx
 ]
