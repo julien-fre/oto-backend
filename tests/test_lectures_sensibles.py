@@ -678,7 +678,9 @@ def test_l_erreur_d_un_outil_marque_est_tue_au_journal_d_appels(marques):
 def test_l_erreur_d_une_ecriture_attribuee_a_un_outil_marque_est_tue(marques):
     """Une écriture qui cite `via=<outil marqué>` est refusée ; le message de son échec
     — une validation d'arguments comprise — recopie les valeurs qu'elle portait : le
-    journal d'appels n'en garde que la nature, en direct comme sous `oto_call`."""
+    journal d'appels n'en garde que la nature, en direct comme sous `oto_call`. Attribuée
+    à un autre outil, ou à aucun, elle la tait aussi : c'est un refus de tableau. Un outil
+    qui n'écrit pas dans un tableau garde son message."""
     from oto_mcp import calllog
     e = ValueError("rows[0].nom: 'Jeanne Exemple' is not valid")
     args = {"datastore": "5", "op": "insert", "rows": [{"nom": "Jeanne Exemple"}],
@@ -686,11 +688,11 @@ def test_l_erreur_d_une_ecriture_attribuee_a_un_outil_marque_est_tue(marques):
     assert "Jeanne" not in calllog.erreur_journalisable("data_write", e, args)
     assert "Jeanne" not in calllog.erreur_journalisable(
         "oto_call", e, {"name": "data_write", "arguments": args})
-    assert "Jeanne" in calllog.erreur_journalisable("data_write", e,
-                                                    {**args, "via": "serper_search"})
-    assert "Jeanne" in calllog.erreur_journalisable("data_write", e,
-                                                    {k: v for k, v in args.items()
-                                                     if k != "via"})
+    for autres in ({**args, "via": "serper_search"},
+                   {k: v for k, v in args.items() if k != "via"}):
+        assert calllog.erreur_journalisable("data_write", e, autres) == (
+            "withheld: ValueError (message withheld)")
+        assert calllog.erreur_journalisable("serper_search", e, autres) == str(e)
 
 
 def test_sentry_n_emporte_rien_sous_une_lecture_sensible(marques):
@@ -819,12 +821,29 @@ def test_ajout_seul():
     for p in racine.rglob("*.py"):
         for m in motif.finditer(p.read_text(encoding="utf-8")):
             trouves.append((str(p.relative_to(racine)), m.group(0)))
+    # Le seul DELETE : le corps de la fonction de purge (`CORPS_PURGE`).
     assert trouves == [("db/lectures_sensibles.py",
                         "DELETE FROM lectures_sensibles")], trouves
     src = (racine / "db" / "lectures_sensibles.py").read_text(encoding="utf-8")
-    assert src.count("DELETE FROM lectures_sensibles") == 1
-    assert "DELETE FROM lectures_sensibles l WHERE" in src
+    assert src.count("DELETE FROM lectures_sensibles l WHERE") == 1
+    assert "DELETE FROM lectures_sensibles l WHERE" in journal.CORPS_PURGE
     assert journal.JOURS_DEFAUT == 365
+
+
+#: L'empreinte du corps de la fonction de purge, figée.
+EMPREINTE_CORPS_PURGE = "108eb8682b46873711d39ce554e42ef108f64d2511a014b7bcc2131025ec27ba"
+
+
+def test_le_corps_de_la_purge_est_fige():
+    """Le contrôle du rôle compare la fonction posée au texte de SA version : un corps
+    changé empêche la version précédente de redémarrer. Avant de mettre l'empreinte à
+    jour, lire la règle au-dessus de `CORPS_PURGE` (db/lectures_sensibles.py)."""
+    import hashlib
+    assert hashlib.sha256(journal.CORPS_PURGE.encode()).hexdigest() == EMPREINTE_CORPS_PURGE, (
+        "CORPS_PURGE a changé : la version précédente ne redémarrera plus sur la fonction "
+        "posée par celle-ci. Livrer en deux tags : le premier admet l'ancien ET le "
+        "nouveau corps (role_applicatif.SECURITY_DEFINER_ADMISES) et pose encore "
+        "l'ancien, le second pose le nouveau ; puis mettre l'empreinte à jour")
 
 
 # ── la route de service : le rôle, puis la liste fermée d'orgs ───────────────

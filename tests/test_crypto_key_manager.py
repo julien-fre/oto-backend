@@ -86,8 +86,10 @@ def kms(monkeypatch, tmp_path):
 def _mode_kms(monkeypatch, ecriture="01", plate=True):
     if plate:
         monkeypatch.setenv("OTO_MCP_MASTER_KEY", CLE_PLATE.hex())
-    else:
+        monkeypatch.delenv("OTO_MCP_COFFRE_MODE", raising=False)
+    else:   # Key Manager seul : il se déclare
         monkeypatch.delenv("OTO_MCP_MASTER_KEY", raising=False)
+        monkeypatch.setenv("OTO_MCP_COFFRE_MODE", "key_manager")
     monkeypatch.setenv("OTO_MCP_TROUSSEAU", json.dumps({"02": DEK_ENVELOPPEE}))
     monkeypatch.setenv("OTO_MCP_KMS_CLE", CLE_KMS)
     monkeypatch.setenv("OTO_MCP_KMS_REGION", REGION)
@@ -150,6 +152,50 @@ def test_kms_seul_sans_cle_plate(kms, monkeypatch):
     assert crypto.decrypt(crypto.encrypt("x", "aad"), "aad") == "x"
 
 
+def test_kms_seul_se_nomme_au_boot(kms, monkeypatch, caplog):
+    _mode_kms(monkeypatch, ecriture="02", plate=False)
+    with caplog.at_level(logging.DEBUG):
+        crypto.charger_trousseau()
+    assert "mode Key Manager seul, écriture sous key_ref=0x02" in caplog.text
+    assert "key_ref=0x01" not in caplog.text
+
+
+def test_kms_seul_refuse_l_ecriture_01(kms, monkeypatch):
+    """Sans la clé plate, le retour arrière « écriture 01 » est impossible : la
+    déclaration le refuse au lieu d'écrire sous une clé absente."""
+    _mode_kms(monkeypatch, ecriture="01", plate=False)
+    with pytest.raises(crypto.TrousseauRefuse,
+                       match=r"OTO_MCP_CLE_ECRITURE=01 : la clé 0x01 n'est pas dans le "
+                             r"trousseau \(clés déclarées : 0x02\)"):
+        crypto.charger_trousseau()
+
+
+@pytest.mark.parametrize("plate, trousseau, mode, motif", [
+    # Le piège de la transition : la clé plate oubliée ne fait pas basculer en silence.
+    (False, True, None, r"OTO_MCP_TROUSSEAU déclaré sans OTO_MCP_MASTER_KEY : la clé plate "
+                        r"n'est absente légitimement que sous OTO_MCP_COFFRE_MODE=key_manager"),
+    (True, True, "key_manager", r"OTO_MCP_MASTER_KEY présente alors que "
+                                r"OTO_MCP_COFFRE_MODE=key_manager"),
+    (False, False, "key_manager", r"OTO_MCP_COFFRE_MODE=key_manager sans OTO_MCP_TROUSSEAU"),
+    (True, False, "key_manager", r"OTO_MCP_MASTER_KEY présente alors que"),
+    (True, True, "plate", r"OTO_MCP_COFFRE_MODE='plate' : seule valeur admise"),
+])
+def test_un_mode_du_coffre_incoherent_refuse_le_demarrage(kms, monkeypatch, plate,
+                                                          trousseau, mode, motif):
+    _mode_kms(monkeypatch, ecriture="02" if trousseau else "01")
+    if not plate:
+        monkeypatch.delenv("OTO_MCP_MASTER_KEY")
+    if not trousseau:
+        for nom in ("OTO_MCP_TROUSSEAU", "OTO_MCP_KMS_CLE", "OTO_MCP_KMS_REGION"):
+            monkeypatch.delenv(nom)
+    if mode is None:
+        monkeypatch.delenv("OTO_MCP_COFFRE_MODE", raising=False)
+    else:
+        monkeypatch.setenv("OTO_MCP_COFFRE_MODE", mode)
+    with pytest.raises(crypto.TrousseauRefuse, match=motif):
+        crypto.charger_trousseau()
+
+
 def test_le_boot_journalise_chaque_cle_et_son_empreinte_jamais_la_cle(kms, monkeypatch,
                                                                         caplog):
     _mode_kms(monkeypatch, ecriture="02")
@@ -160,7 +206,7 @@ def test_le_boot_journalise_chaque_cle_et_son_empreinte_jamais_la_cle(kms, monke
            + crypto.empreinte_cle(CLE_PLATE)[:12] in texte
     assert (f"key_ref=0x02 chargée (Key Manager, clé {CLE_KMS}, région {REGION}), "
             f"empreinte {crypto.empreinte_cle(DEK)[:12]}") in texte
-    assert "mode Key Manager, écriture sous key_ref=0x02" in texte
+    assert "mode Key Manager en transition, écriture sous key_ref=0x02" in texte
     for secret in (JETON, DEK.hex(), base64.b64encode(DEK).decode(), CLE_PLATE.hex(),
                    base64.b64encode(CLE_PLATE).decode()):
         assert secret not in texte

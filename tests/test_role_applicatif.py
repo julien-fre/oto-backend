@@ -11,12 +11,14 @@ import pytest
 from oto_mcp import preparer_base, role_applicatif, server
 
 ROLE, URL = role_applicatif.REGIME, role_applicatif.URL_DES_MIGRATIONS
+EXIGE = role_applicatif.EXIGE
 
 
 @pytest.fixture(autouse=True)
 def _environnement(monkeypatch):
     monkeypatch.delenv(ROLE, raising=False)
     monkeypatch.delenv(URL, raising=False)
+    monkeypatch.delenv(EXIGE, raising=False)
     monkeypatch.setattr(server, "_PREPARED", False, raising=False)
 
 
@@ -87,6 +89,153 @@ def test_l_url_du_proprietaire_dans_le_service_refuse_le_demarrage(monkeypatch, 
     with pytest.raises(role_applicatif.RegimeIncoherent, match="environnement du service"):
         server._prepare_database()
     assert appels == []
+
+
+# --- l'instance qui se déclare basculée -------------------------------------------------
+
+@pytest.mark.parametrize("valeur,exige", [
+    (None, False), ("", False), ("0", False), ("off", False),
+    ("1", True), ("true", True), (" ON ", True)])
+def test_la_declaration_est_un_interrupteur(monkeypatch, valeur, exige):
+    if valeur is not None:
+        monkeypatch.setenv(EXIGE, valeur)
+    assert role_applicatif.regime_exige() is exige
+
+
+def test_une_declaration_illisible_leve(monkeypatch):
+    from oto_mcp import interrupteurs
+    monkeypatch.setenv(EXIGE, "peut-etre")
+    with pytest.raises(interrupteurs.InterrupteurIllisible, match=EXIGE):
+        role_applicatif.regime_exige()
+
+
+def test_declaree_sans_role_le_demarrage_refuse_avant_tout_ordre(monkeypatch):
+    monkeypatch.setenv(EXIGE, "1")
+    appels = _compter_init_db(monkeypatch)
+    with pytest.raises(role_applicatif.RegimeIncoherent, match=ROLE):
+        server._prepare_database()
+    assert appels == []
+
+
+def test_declaree_sans_role_la_sonde_echoue_sans_se_connecter(monkeypatch):
+    from oto_mcp.db import _conn
+    monkeypatch.setenv(EXIGE, "1")
+    monkeypatch.setattr(_conn, "_connect", lambda: pytest.fail("connexion inattendue"))
+    with pytest.raises(role_applicatif.RegimeIncoherent, match=EXIGE):
+        role_applicatif.sonde()
+
+
+def test_sans_declaration_ni_role_le_demarrage_ne_change_pas(monkeypatch, caplog):
+    appels = _compter_init_db(monkeypatch)
+    with caplog.at_level("WARNING", logger="oto_mcp"):
+        server._prepare_database()
+    assert appels == [1]
+    assert "régime d'avant la bascule" in caplog.text
+    assert f"{EXIGE} absente" in caplog.text
+
+
+@pytest.mark.parametrize("fn", ["controler_le_demarrage", "sonde"])
+def test_une_declaration_illisible_leve_meme_avec_le_role(monkeypatch, fn):
+    from oto_mcp import interrupteurs
+    from oto_mcp.db import _conn
+    monkeypatch.setenv(ROLE, "oto_app")
+    monkeypatch.setenv(EXIGE, "peut-etre")
+    monkeypatch.setattr(_conn, "_connect", lambda: pytest.fail("connexion inattendue"))
+    with pytest.raises(interrupteurs.InterrupteurIllisible, match=EXIGE):
+        getattr(role_applicatif, fn)()
+
+
+# --- l'alerte du minuteur ---------------------------------------------------------------
+
+@pytest.fixture
+def suivi(monkeypatch):
+    import sentry_sdk
+    messages: list[str] = []
+    monkeypatch.setattr(sentry_sdk, "capture_message",
+                        lambda message, **kw: messages.append(message))
+    return messages
+
+
+@pytest.fixture
+def alerte(monkeypatch, suivi):
+    """Une instance basculée (rôle déclaré), dont la sonde trouve un écart."""
+    from oto_mcp import alertes_equipe, email_templates
+    monkeypatch.setenv(ROLE, "oto_app")
+    envoyes: list[tuple[str, str]] = []
+    monkeypatch.setattr(alertes_equipe, "destinataires", lambda: ["a@exemple.test",
+                                                                  "b@exemple.test"])
+    monkeypatch.setattr(email_templates, "send_role_applicatif_email",
+                        lambda to, *, ecart: envoyes.append((to, ecart)) or True)
+
+    def ecart():
+        raise role_applicatif.RegimeIncoherent("droits du rôle applicatif : écart")
+    monkeypatch.setattr(role_applicatif, "sonde", ecart)
+    return envoyes
+
+
+def test_un_ecart_de_la_sonde_alerte_l_equipe_et_sort_en_zero(alerte):
+    from oto_mcp import maintenance
+    assert maintenance.run(["role-applicatif"]) == 0
+    assert [to for to, _ in alerte] == ["a@exemple.test", "b@exemple.test"]
+    assert all("écart" in ecart for _, ecart in alerte)
+
+
+def test_a_blanc_la_sonde_n_alerte_pas(alerte):
+    from oto_mcp import maintenance
+    assert maintenance.run(["role-applicatif"], dry_run=True) == 0
+    assert alerte == []
+
+
+def test_strict_un_ecart_sort_en_un(alerte):
+    from oto_mcp import maintenance
+    assert maintenance.run(["role-applicatif"], strict=True) == 1
+    assert len(alerte) == 2
+
+
+@pytest.mark.parametrize("exige", [None, "0"])
+def test_instance_non_basculee_un_avertissement_sans_alerte(alerte, suivi, monkeypatch,
+                                                            caplog, exige):
+    from oto_mcp import maintenance
+    monkeypatch.delenv(ROLE)
+    if exige is not None:
+        monkeypatch.setenv(EXIGE, exige)
+    with caplog.at_level("WARNING", logger="oto_mcp.maintenance"):
+        assert maintenance.run(["role-applicatif"]) == 0
+    assert alerte == [] and suivi == []
+    assert "ne déclare pas le régime" in caplog.text
+
+
+@pytest.mark.parametrize("exige", ["1", "peut-etre"])
+def test_instance_declaree_par_exige_alerte(alerte, monkeypatch, exige):
+    from oto_mcp import maintenance
+    monkeypatch.delenv(ROLE)
+    monkeypatch.setenv(EXIGE, exige)
+    assert maintenance.run(["role-applicatif"]) == 0
+    assert len(alerte) == 2
+
+
+def test_une_base_injoignable_n_envoie_pas_le_courriel_d_ecart(alerte, suivi, monkeypatch,
+                                                               caplog):
+    import psycopg
+    from oto_mcp import maintenance
+
+    def injoignable():
+        raise psycopg.OperationalError("connection refused")
+    monkeypatch.setattr(role_applicatif, "sonde", injoignable)
+    with caplog.at_level("ERROR", logger="oto_mcp.maintenance"):
+        assert maintenance.run(["role-applicatif"]) == 0
+    assert alerte == []
+    assert suivi == ["role-applicatif : base injoignable (OperationalError)"]
+    assert "base injoignable" in caplog.text
+
+
+def test_le_gabarit_de_l_alerte_echappe_l_ecart(monkeypatch):
+    from oto_mcp import email_templates
+    partis = []
+    monkeypatch.setattr(email_templates._email, "_send",
+                        lambda to, subject, html, **kw: partis.append(html) or True)
+    assert email_templates.send_role_applicatif_email("a@exemple.test", ecart="<b>x</b>")
+    assert "&lt;b&gt;x&lt;/b&gt;" in partis[0] and "<b>x</b>" not in partis[0]
 
 
 # --- `oto-mcp base preparer` ------------------------------------------------------------

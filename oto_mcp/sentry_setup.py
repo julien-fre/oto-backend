@@ -34,19 +34,23 @@ des erreurs.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import os
+import re
 import time
 from collections import deque
 from contextvars import ContextVar
 from typing import Optional
 
+import anyio
 import sentry_sdk
 from fastmcp.server.middleware import Middleware
 from sentry_sdk.integrations.logging import ignore_logger
 from sentry_sdk.integrations import DidNotEnable
 from starlette.concurrency import run_in_threadpool
 
+from . import config
 from .auth.hooks import current_client_id_from_token, current_user_sub_from_token
 
 # `MCPIntegration` du SDK se coupe (oto-backend#869, `init_sentry`). Sous mcp 2.x, le
@@ -177,11 +181,12 @@ def _before_send(event, hint):
     exc_info = (hint or {}).get("exc_info")
     if exc_info and (_is_expected_error(exc_info[1]) or _is_client_disconnect(exc_info[1])):
         return None
-    _redact_sensitive_query(event)
+    _retirer_le_contenu(event)
     _redact_secret_path(event)
     _redact_hook_request(event)
     _redact_urls_in_messages(event)
     _taire_lecture_sensible(event)
+    _reduire_les_partages(event)
     return event
 
 
@@ -190,7 +195,88 @@ def _before_breadcrumb(crumb, hint):
     (`lectures_sensibles/garde.en_cours`) : l'URL d'une requête à l'amont peut porter une
     recherche par nom, et une miette reste sur la portée après l'appel."""
     from .lectures_sensibles import garde
-    return None if garde.outil_en_cours() is not None else crumb
+    return None if garde.outil_en_cours() is not None else _sans_adresse(crumb)
+
+
+# Une adresse va jusqu'au premier blanc : apostrophe, guillemet, chevron et parenthèse peuvent
+# en faire partie. Le schéma ne démarre qu'en tête d'une suite de ses caractères (coût linéaire).
+_ADRESSE = re.compile(r"(?<![a-z0-9+.-])[a-z0-9+.-]+://\S+", re.IGNORECASE)
+#: Les parties d'une adresse que le SDK range à part.
+_PARTIES_D_ADRESSE = frozenset({"http.query", "http.fragment", "url.query", "url.fragment",
+                                "url.path"})
+
+
+# Les bibliothèques HTTP écrivent aussi une adresse sans son schéma, après une formule fixe :
+# un chemin nu (urllib3), un `repr` (requests, urllib, http.client ; sans sa fin si le texte
+# est coupé) ou une fin de ligne (httpx).
+_APRES_URL = re.compile(r"(?<=with url: )(?![a-z0-9+.-]+://)\S+", re.IGNORECASE)
+_APRES_REPR = re.compile(
+    r"(Invalid URL |unknown url type: |URL can't contain control characters\. )"
+    r"(?:'(?:[^'\\]|\\.)*|\"(?:[^\"\\]|\\.)*)['\"\\]?", re.DOTALL)
+_REDIRECTION = re.compile(r"(?<=Redirect location: )[^\n]+")
+_REPRISE = re.compile(r"(?<=after connection broken by )[^\n]+")
+RETIREE = "[redacted]"
+
+
+_FIN_D_HOTE = r"\s/\\?#@:'\"<>()\[\],;="
+
+
+@functools.lru_cache(maxsize=4)
+def _motif_de_partage(domaine: str) -> re.Pattern:
+    # Ancré au début de l'hôte : coût linéaire.
+    return re.compile(rf"(?<![^{_FIN_D_HOTE}])[^{_FIN_D_HOTE}]+"
+                      rf"(?=\.(?:mcp|share)\.{re.escape(domaine)}(?![\w-]|\.\w))", re.IGNORECASE)
+
+
+def _sans_partage(texte: str) -> str:
+    """`texte`, l'adresse d'un partage réduite à son domaine : `[redacted].share.<D>`,
+    `[redacted].mcp.<D>`. `<D>` est le domaine des projets publiés, celui que lit
+    `config.project_domain` ; sans lui, l'instance n'a pas de partage. À appliquer en
+    dernier : le résultat n'est plus une adresse lisible par `urlsplit`."""
+    if not os.environ.get("OTO_PROJECT_DOMAIN", "").strip():
+        return texte
+    return _motif_de_partage(config.project_domain()).sub(RETIREE, texte)
+
+
+def _reduire_les_partages(event) -> None:
+    """L'adresse reçue et le nom de la transaction ; les textes passent par `_hote_seul`."""
+    if not isinstance(event, dict):
+        return
+    for porteur, champ in ((event.get("request"), "url"), (event, "transaction")):
+        if isinstance(porteur, dict) and isinstance(porteur.get(champ), str):
+            porteur[champ] = _sans_partage(porteur[champ])
+
+
+def _hote_seul(texte: str) -> str:
+    """`texte`, chaque adresse réduite à son schéma et son hôte ; sans schéma, retirée.
+    L'hôte d'un partage est réduit à son tour (`_sans_partage`)."""
+    from urllib.parse import urlsplit
+
+    def reduire(m):
+        try:
+            parts = urlsplit(m[0])
+            return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+        except ValueError:
+            return RETIREE
+    texte = _APRES_REPR.sub(rf"\1{RETIREE}", texte)
+    texte = _ADRESSE.sub(reduire, texte)
+    texte = _APRES_URL.sub(RETIREE, texte)
+    texte = _REDIRECTION.sub(RETIREE, texte)
+    texte = _REPRISE.sub(lambda m: f"{m[0].rpartition(': ')[0]}: {RETIREE}", texte)
+    return _sans_partage(texte)
+
+
+def _sans_adresse(trace: dict) -> dict:
+    """Une miette, ou un appel sortant d'une transaction, ne garde d'une adresse que son
+    hôte. Rend une copie : le SDK partage `data` entre les deux."""
+    trace = dict(trace)
+    for champ in ("message", "description"):
+        if isinstance(trace.get(champ), str):
+            trace[champ] = _hote_seul(trace[champ])
+    if isinstance(trace.get("data"), dict):
+        trace["data"] = {k: _hote_seul(v) if isinstance(v, str) else v
+                         for k, v in trace["data"].items() if k not in _PARTIES_D_ADRESSE}
+    return trace
 
 
 #: Ce qui remplace tout texte d'un événement né pendant une lecture sensible.
@@ -219,37 +305,48 @@ def _taire_lecture_sensible(event) -> None:
         event["message"] = TU
     event.pop("breadcrumbs", None)
     event.pop("extra", None)
-    req = event.get("request")
-    if isinstance(req, dict):
-        for champ in ("data", "query_string"):
-            req.pop(champ, None)
 
 
 def _redact_urls_in_messages(event) -> None:
     """Le message d'une exception (et d'une ligne de journal relayée) peut recopier
     une URL avec sa clé — Playwright y écrit la `connectUrl` Browserbase
     `?apiKey=…` (F-049). Même masque que `tool_calls.error`
-    (`journal_secrets.masquer_urls`)."""
+    (`journal_secrets.masquer_urls`), puis l'hôte seul (`_hote_seul`)."""
     from .journal_secrets import masquer_urls
 
     if not isinstance(event, dict):
         return
-    for exc in ((event.get("exception") or {}).get("values") or []):
-        if isinstance(exc, dict) and isinstance(exc.get("value"), str):
-            exc["value"] = masquer_urls(exc["value"])
     logentry = event.get("logentry")
-    if isinstance(logentry, dict):
-        for champ in ("message", "formatted"):
-            if isinstance(logentry.get(champ), str):
-                logentry[champ] = masquer_urls(logentry[champ])
-    if isinstance(event.get("message"), str):
-        event["message"] = masquer_urls(event["message"])
+    textes = [(exc, "value") for exc in ((event.get("exception") or {}).get("values") or [])]
+    textes += [(logentry, "message"), (logentry, "formatted"), (event, "message")]
+    for porteur, champ in textes:
+        if isinstance(porteur, dict) and isinstance(porteur.get(champ), str):
+            porteur[champ] = _hote_seul(masquer_urls(porteur[champ]))
+
+
+def _retirer_le_contenu(event) -> None:
+    """D'une requête, un rapport ne garde que la méthode et l'adresse sans ses paramètres :
+    ni corps, ni en-tête, ni cookie. D'une ligne de log, son modèle et son texte, dont les
+    adresses sont masquées, sans ses arguments. Une partie illisible part vide."""
+    if not isinstance(event, dict):
+        return
+    for partie, gardes in (("request", ("method", "url")), ("logentry", ("message", "formatted"))):
+        if partie in event:
+            lue = event[partie] if isinstance(event[partie], dict) else {}
+            event[partie] = {champ: lue[champ] for champ in gardes
+                             if isinstance(lue.get(champ), str)}
+    requete = event.get("request") or {}
+    if "url" in requete:
+        requete["url"] = re.split(r"[?#]", requete["url"], maxsplit=1)[0]
 
 
 def _before_send_transaction(event, hint):
-    _redact_sensitive_query(event)
+    _retirer_le_contenu(event)
+    if event.get("spans"):
+        event["spans"] = [_sans_adresse(s) for s in event["spans"]]
     _redact_secret_path(event)
     _redact_hook_request(event)
+    _reduire_les_partages(event)
     return event
 
 
@@ -275,51 +372,19 @@ def _redact_secret_path(event) -> None:
                                  parts.fragment))
 
 
-#: La route du webhook Logto (`api/logto_webhook.PATH`, figée par un test) : son corps
-#: ne part jamais chez Sentry.
-WEBHOOK_LOGTO = "/api/logto/webhook"
-
-
 def _redact_hook_request(event) -> None:
-    """Une requête de webhook ne part jamais entière vers Sentry : son ADRESSE
-    est le credential d'un agent sans preuve (`hook_auth=none`), et son CORPS
-    porte le porteur d'un agent `body_secret` (le secret renvoyé par la source).
-    Le chemin est masqué, le corps retiré — la pile suffit au diagnostic."""
+    """L'ADRESSE d'un webhook ne part jamais entière vers Sentry : elle est le credential
+    d'un agent sans preuve (`hook_auth=none`)."""
     from urllib.parse import urlsplit
 
     req = (event or {}).get("request") if isinstance(event, dict) else None
     if not isinstance(req, dict):
         return
-    url = str(req.get("url") or "")
-    parts = urlsplit(url)
-    if parts.path == WEBHOOK_LOGTO:
-        # Le corps du webhook Logto est l'entité utilisateur (adresse, téléphone) : lu
-        # par l'intégration Starlette AVANT le handler, il partirait sur toute erreur
-        # de la route. Le chemin, lui, ne porte rien.
-        req.pop("data", None)
-        return
+    parts = urlsplit(str(req.get("url") or ""))
     if not parts.path.startswith("/api/hooks/"):
         return
     req["url"] = f"{parts.scheme}://{parts.netloc}/api/hooks/[redacted]" if parts.netloc \
         else "/api/hooks/[redacted]"
-    req.pop("data", None)
-    req.pop("query_string", None)
-
-
-def _redact_sensitive_query(event) -> None:
-    """Retire la query string des routes qui REÇOIVENT un secret en query
-    (`journal_secrets.routes_a_requete_secrete`, la même liste que le journal
-    d'accès). `send_default_pii=False` ne couvre pas la query d'une requête."""
-    from urllib.parse import urlsplit
-
-    from .journal_secrets import requete_secrete
-    req = (event or {}).get("request") if isinstance(event, dict) else None
-    if not isinstance(req, dict):
-        return
-    url = str(req.get("url") or "")
-    if requete_secrete(urlsplit(url).path):
-        req["url"] = url.split("?", 1)[0]
-        req["query_string"] = "[redacted]"
 
 
 def _release() -> Optional[str]:
@@ -359,6 +424,9 @@ def init_sentry() -> bool:
         release=_release(),
         # RGPD : pas d'IP / cookies / headers auto-collectés.
         send_default_pii=False,
+        # Le contenu des requêtes n'est jamais joint (`_retirer_le_contenu` : seconde
+        # barrière).
+        max_request_body_size="never",
         # ⚠️ NE PAS RETIRER — le défaut du SDK est `True` (vérifié sentry-sdk 2.63.0),
         # et `send_default_pii=False` ne couvre PAS le contenu des frames : chaque
         # exception repartait avec les variables locales de toute la pile, dont
@@ -475,8 +543,10 @@ class SentryToolErrorMiddleware(Middleware):
                         # Hors boucle : construction de l'event (pile, in-app,
                         # linecache) sur un thread du pool. L'id retourné (None si
                         # Sentry est off ou l'event droppé par `before_send`)
-                        # devient le lien journal → traceback.
-                        event_id = await run_in_threadpool(sentry_sdk.capture_exception, e)
+                        # devient le lien journal → traceback. À l'abri de l'annulation
+                        # de l'appel : elle prendrait ici la place de l'erreur de l'outil.
+                        with anyio.CancelScope(shield=True):
+                            event_id = await run_in_threadpool(sentry_sdk.capture_exception, e)
                         _LAST_EVENT_ID.set(event_id)
                 # noqa: SILENT — la capture ne doit jamais masquer l'erreur d'origine
                 except Exception:

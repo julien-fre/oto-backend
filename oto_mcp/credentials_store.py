@@ -799,7 +799,7 @@ def clear_api_app_client(org_id: int, app_id: int) -> bool:
 #
 # L'app d'éditeur, sous la forme que prennent les connecteurs dont l'application est
 # celle de l'instance, sans région ni tenant (microsoft, jefacture, mento, instagram_meta,
-# hubspot, slack, linkedin_ads, meta_ads) : leurs secrets (`client_secret`,
+# hubspot, slack, linkedin_ads, meta_ads, stripe) : leurs secrets (`client_secret`,
 # `app_secret`, `user_client_secret`, `signing_secret`…) sont rangés ICI, chiffrés par
 # la clé maître ; leurs réglages publics (`client_id`, `app_id`, `config_id`) restent
 # dans `connector_settings`, qui refuse toute clé de forme secret
@@ -899,6 +899,13 @@ def _public_meta(meta: Optional[dict]) -> dict:
     recopie `meta` sur une autre ligne (un satellite scellé est lié par son AAD à SA
     ligne : recopié ailleurs, il ne se relirait pas)."""
     return {k: v for k, v in (meta or {}).items() if k not in _SECRET_META_KEYS}
+
+
+def _meta_lue(meta: Optional[dict]) -> dict:
+    """`_public_meta` d'une ligne LISTÉE : l'adresse qu'elle porte y est rendue sans ses
+    identifiants (`connectors/adresse_de_carte`)."""
+    from .connectors import adresse_de_carte
+    return adresse_de_carte.masquer_meta(_public_meta(meta))
 
 
 def public_meta(meta: Optional[dict]) -> dict:
@@ -1140,13 +1147,19 @@ def merge_with_existing(entity_type: str, entity_id: str, connector: str,
     repointer une `base_url` sans détenir le bearer — le piège à perte de données que
     formait « lecture impossible + écriture par remplacement total ».
 
+    Une adresse reposée avec ses identifiants masqués (`***@`) garde ceux du coffre ;
+    des identifiants nouveaux ne se posent que par une personne
+    (`connectors/adresse_de_carte.reprendre`, qui lève `CredentialFieldsInvalid`).
+
     Un existant ILLISIBLE (ligne écrite sous une clé de chiffrement périmée, ou blob
     qui ne se relit pas au format du connecteur) n'est pas
     une erreur ici : on rend la saisie telle quelle, et la validation nommera ce qui
     manque. Une repose complète doit rester possible quand le coffre ne se relit plus."""
     c = providers.REGISTRY.get(connector)
     declared = {f.name for f in (c.secret_fields if c is not None else ())}
-    if len(declared) < 2 or declared <= set(provided):
+    from .connectors import adresse_de_carte
+    adresse = adresse_de_carte.a_reprendre(connector, provided)
+    if not adresse and (len(declared) < 2 or declared <= set(provided)):
         return dict(provided)          # mono-champ, ou saisie déjà complète
     try:
         ligne = get_credential_with_meta(entity_type, entity_id, connector, account)
@@ -1160,7 +1173,9 @@ def merge_with_existing(entity_type: str, entity_id: str, connector: str,
         logger.warning("merge credential : coffre illisible pour %s/%s/%s (account=%r) "
                        "— saisie prise telle quelle",
                        entity_type, entity_id, connector, account, exc_info=True)
-        return dict(provided)
+        prior = None
+    if adresse:
+        provided = adresse_de_carte.reprendre(connector, provided, prior or {})
     if prior is None:
         return dict(provided)
     # Le chiffré ET les champs `in_meta` de la même ligne : un champ rangé dans `meta` se
@@ -1328,6 +1343,24 @@ def get_credential_with_meta(entity_type: str, entity_id: str, connector: str,
             "meta": meta, "set_at": row["set_at"], "set_by": row["set_by"]}
 
 
+def get_credential_for_update(conn, entity_type: str, entity_id: str, connector: str,
+                              account: str = "") -> Optional[dict]:
+    """La ligne telle qu'elle est MAINTENANT, verrouillée (`FOR UPDATE`) jusqu'à la fin
+    de la transaction de `conn` : `{secret (déchiffré), meta, set_at, set_by}`, ou None
+    si elle n'existe pas (rien n'est alors verrouillé). Pour appliquer à une ligne le
+    résultat d'un appel distant : l'appelant compare `secret` à celui qu'il a envoyé,
+    puis écrit sur le même `conn`."""
+    row = conn.execute(
+        "SELECT secret_enc, meta, set_at, set_by FROM connector_credentials "
+        "WHERE entity_type = %s AND entity_id = %s AND connector = %s AND account = %s "
+        "FOR UPDATE",
+        (entity_type, entity_id, connector, account)).fetchone()
+    if not row:
+        return None
+    return {"secret": _reveal(row, entity_type, entity_id, connector, account),
+            "meta": row["meta"] or {}, "set_at": row["set_at"], "set_by": row["set_by"]}
+
+
 def instance_suspended(entity_type: str, entity_id: str, connector: str, account: str = "") -> bool:
     """`meta.suspended` d'une instance — lecture SANS déchiffrer (chemin cascade/status).
     Une instance suspendue est SAUTÉE par la résolution (la cascade tombe au barreau
@@ -1441,6 +1474,33 @@ def aad_satellite(entity_type: str, entity_id: str, connector: str, account: str
     return f"{_aad(entity_type, entity_id, connector, account)}#{nom}"
 
 
+def satellites_suivent(meta: Optional[dict], ancienne: tuple, nouvelle: tuple) -> dict:
+    """`meta` pour la ligne qui change d'identité — `ancienne` et `nouvelle` sont
+    `(entity_type, entity_id, connector, account)` : chaque satellite scellé est rouvert
+    sous l'AAD de l'ancienne identité et rescellé sous celle de la nouvelle. Recopié tel
+    quel, il resterait lié à une ligne qui n'existe plus et ne se relirait jamais.
+
+    Un satellite qui ne s'ouvre déjà plus (`EnveloppeIndechiffrable`, ou pas une
+    enveloppe) est retiré, journalisé : c'est un cache, la session se reprend. Une clé
+    absente du trousseau (`CleInconnue`) LÈVE : la valeur se relira quand la clé sera là,
+    on ne la jette pas."""
+    meta = dict(meta or {})
+    for nom in SEALED_SATELLITES:
+        cle = f"{nom}_enc"
+        enc = meta.get(cle)
+        if not enc:
+            continue
+        try:
+            clair = crypto.decrypt(enc, aad_satellite(*ancienne, nom))
+        except (crypto.EnveloppeIndechiffrable, ValueError):
+            logger.warning("satellite scellé %s de %s/%s/%s (compte %r) illisible : retiré "
+                           "au changement d'identité de la ligne", nom, *ancienne)
+            del meta[cle]
+            continue
+        meta[cle] = crypto.encrypt(clair, aad_satellite(*nouvelle, nom))
+    return meta
+
+
 def seal_satellite(entity_type: str, entity_id: str, connector: str, account: str,
                    nom: str, valeur: str) -> bool:
     """Range `valeur` CHIFFRÉE dans `meta.<nom>_enc` de la ligne, par fusion JSONB
@@ -1481,7 +1541,7 @@ def list_accounts(entity_type: str, entity_id: str, connector: str) -> list[dict
             "WHERE entity_type=%s AND entity_id=%s AND connector=%s ORDER BY account",
             (entity_type, entity_id, connector),
         ).fetchall()
-    return [{"account": r["account"], "meta": _public_meta(r["meta"]), "set_at": r["set_at"]} for r in rows]
+    return [{"account": r["account"], "meta": _meta_lue(r["meta"]), "set_at": r["set_at"]} for r in rows]
 
 
 def slack_workspace_installs(team_id: str, app_id: str) -> list[dict]:
@@ -1520,7 +1580,7 @@ def credential_status(entity_type: str, entity_id: str, connector: str,
         ).fetchone()
     if not row:
         return None
-    return {"set_at": row["set_at"], "meta": _public_meta(row["meta"])}
+    return {"set_at": row["set_at"], "meta": _meta_lue(row["meta"])}
 
 
 def statuts_mono_compte(entity_type: str, entity_id: str) -> dict[str, dict]:
@@ -1892,7 +1952,9 @@ def rename_account(entity_type: str, entity_id: str, connector: str,
         moved, archivee, conservee = connector_instances.move_instance_to_account(
             c, entity_type, entity_id, connector, old_account, new_account)
         _upsert(c, entity_type, entity_id, connector, new_account, row["secret"],
-                None, row.get("meta"))
+                None, satellites_suivent(
+                    row.get("meta"), (entity_type, entity_id, connector, old_account),
+                    (entity_type, entity_id, connector, new_account)))
         _delete(c, entity_type, entity_id, connector, old_account)
     return RenameOutcome(renamed=True, moved=moved, archived_instance_id=archivee,
                          kept_instance_id=conservee)
@@ -1917,7 +1979,7 @@ def list_credentials(entity_type: str, entity_id: str) -> list[dict]:
     orphelins.signaler("connector_credentials",
                        (r["connector"] for r in rows
                         if not (r["meta"] or {}).get("base_url")))
-    return [{**dict(r), "meta": _public_meta(r["meta"])} for r in rows]
+    return [{**dict(r), "meta": _meta_lue(r["meta"])} for r in rows]
 
 
 @lecture_d_appel
@@ -1947,7 +2009,7 @@ def list_credentials_many(entity_type: str, entity_ids: Sequence[str]) -> dict[s
     out: dict[str, list[dict]] = {}
     for r in rows:
         ligne = {k: v for k, v in dict(r).items() if k != "entity_id"}
-        out.setdefault(r["entity_id"], []).append({**ligne, "meta": _public_meta(r["meta"])})
+        out.setdefault(r["entity_id"], []).append({**ligne, "meta": _meta_lue(r["meta"])})
     return out
 
 
@@ -2109,7 +2171,7 @@ def rekey_personal_credentials(conn, old_sub: str, new_sub: str) -> dict:
     if not old_sub or not new_sub or old_sub == new_sub:
         return bilan
     rows = conn.execute(
-        "SELECT entity_type, entity_id, connector, account, secret_enc "
+        "SELECT entity_type, entity_id, connector, account, secret_enc, meta "
         "FROM connector_credentials "
         "WHERE (entity_type = %s AND entity_id = %s) "
         "   OR (entity_type = %s AND entity_id ~ '^[0-9]+:' "
@@ -2139,6 +2201,8 @@ def rekey_personal_credentials(conn, old_sub: str, new_sub: str) -> dict:
         try:
             secret = crypto.decrypt(r["secret_enc"],
                                     _aad(etype, ancien, connector, account))
+            meta = satellites_suivent(r["meta"], (etype, ancien, connector, account),
+                                      (etype, nouveau, connector, account))
         except Exception:
             logger.warning(
                 "rekey clés personnelles : %s %s/%s (compte %r) indéchiffrable — "
@@ -2147,11 +2211,11 @@ def rekey_personal_credentials(conn, old_sub: str, new_sub: str) -> dict:
             bilan["illisibles"] += 1
             continue
         conn.execute(
-            "UPDATE connector_credentials SET entity_id = %s, secret_enc = %s "
+            "UPDATE connector_credentials SET entity_id = %s, secret_enc = %s, meta = %s "
             "WHERE entity_type = %s AND entity_id = %s AND connector = %s "
             "AND account = %s",
             (nouveau, crypto.encrypt(secret, _aad(etype, nouveau, connector, account)),
-             etype, ancien, connector, account))
+             json.dumps(meta), etype, ancien, connector, account))
         connector_instances.move_instance_to_owner(conn, etype, ancien, nouveau,
                                                    connector, account)
         loan_events.suivre_la_ligne(conn, etype, ancien, nouveau, connector, account)
@@ -2397,15 +2461,17 @@ def backfill_member_scope() -> dict:
                            sub, connector)
             counts["skipped"] += 1
             continue
+        meta = r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}")
         try:
             secret = crypto.decrypt(r["secret_enc"], _aad(USER, sub, connector, account))
+            meta = satellites_suivent(meta, (USER, sub, connector, account),
+                                      (MEMBER, member_id(home, sub), connector, account))
         except Exception:
             logger.warning("backfill_member_scope: %s/%s (account=%r) indéchiffrable — "
                            "laissé en scope user (inerte)", sub, connector, account,
                            exc_info=True)
             counts["skipped"] += 1
             continue
-        meta = r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}")
         with _connect() as conn:
             _upsert(conn, MEMBER, member_id(home, sub), connector, account,
                     secret, r["set_by"] or sub, meta)

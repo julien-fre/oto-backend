@@ -106,6 +106,39 @@ def test_un_facultatif_declare_est_tire(tmp_path):
     assert noms[-1] == "MISTRAL_API_KEY" and env["MISTRAL_API_KEY"] == "m"
 
 
+# --- le mode du coffre : la clé plate n'est dispensée que par une déclaration explicite
+def test_sans_declaration_la_cle_plate_est_tiree_meme_avec_un_trousseau(tmp_path):
+    """Transition : rien de neuf à déclarer, la clé plate reste requise et tirée."""
+    valeurs = {**_tous_requis(), "OTO_MCP_TROUSSEAU": '{"02": "x"}'}
+    env, noms = lanceur.preparer(_env(tmp_path, OTO_SECRETS_OPTIONNELS="OTO_MCP_TROUSSEAU"),
+                                 _gestionnaire(valeurs, []))
+    assert "OTO_MCP_MASTER_KEY" in noms and "OTO_MCP_TROUSSEAU" in noms
+
+
+def test_sous_key_manager_seul_la_cle_plate_n_est_ni_tiree_ni_lue(tmp_path):
+    appels = []
+    valeurs = {n: v for n, v in _tous_requis().items() if n != "OTO_MCP_MASTER_KEY"}
+    env, noms = lanceur.preparer(
+        _env(tmp_path, OTO_MCP_COFFRE_MODE="key_manager",
+             OTO_SECRETS_OPTIONNELS="OTO_MCP_TROUSSEAU"),
+        _gestionnaire({**valeurs, "OTO_MCP_TROUSSEAU": '{"02": "x"}'}, appels))
+    assert "OTO_MCP_MASTER_KEY" not in noms and "OTO_MCP_MASTER_KEY" not in env
+    assert all(q["secret_name"] != ["OTO_MCP_MASTER_KEY"] for _, q, _, _ in appels)
+
+
+@pytest.mark.parametrize("mode, optionnels, motif", [
+    ("key_manager", "", "OTO_MCP_COFFRE_MODE=key_manager sans OTO_MCP_TROUSSEAU"),
+    ("key_manager", "MISTRAL_API_KEY", "sans OTO_MCP_TROUSSEAU"),
+    ("key_manager", "OTO_MCP_TROUSSEAU OTO_MCP_MASTER_KEY",
+     "OTO_MCP_MASTER_KEY déclarée alors que OTO_MCP_COFFRE_MODE=key_manager"),
+    ("kms", "OTO_MCP_TROUSSEAU", "seule valeur admise « key_manager »"),
+])
+def test_un_mode_du_coffre_incoherent_refuse(tmp_path, mode, optionnels, motif):
+    with pytest.raises(lanceur.Refus, match=motif):
+        lanceur.preparer(_env(tmp_path, OTO_MCP_COFFRE_MODE=mode,
+                              OTO_SECRETS_OPTIONNELS=optionnels), _gestionnaire({}, []))
+
+
 def test_un_secret_introuvable_refuse_en_le_nommant(tmp_path):
     valeurs = _tous_requis()
     del valeurs["OTO_MCP_MASTER_KEY"]

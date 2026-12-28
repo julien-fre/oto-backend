@@ -36,3 +36,27 @@ def test_un_secret_conditionnel_est_un_secret_facultatif_de_l_inventaire():
     assert env_secrets.secrets_conditionnels({"OTO_FERME_URL": "http://x"}) == ("OTO_FERME_TOKEN",)
     assert env_secrets.secrets_conditionnels({"OTO_FERME_URL": ""}) == ()
     assert env_secrets.secrets_conditionnels({}) == ()
+
+
+def test_seule_la_declaration_key_manager_dispense_de_la_cle_plate():
+    assert env_secrets.REQUIS_SAUF_SI == {
+        "OTO_MCP_MASTER_KEY": ("OTO_MCP_COFFRE_MODE", "key_manager")}
+    assert inv.par_nom()["OTO_MCP_COFFRE_MODE"].classe is inv.Classe.REGLAGE
+    assert not env_secrets.est_secret("OTO_MCP_COFFRE_MODE")
+    for secret, (variable, _) in env_secrets.REQUIS_SAUF_SI.items():
+        assert secret in env_secrets.secrets_requis() and variable in inv.par_nom()
+    assert "OTO_MCP_MASTER_KEY" in env_secrets.secrets_requis({})
+    assert "OTO_MCP_MASTER_KEY" in env_secrets.secrets_requis({"OTO_MCP_COFFRE_MODE": ""})
+    assert "OTO_MCP_MASTER_KEY" not in env_secrets.secrets_requis(
+        {"OTO_MCP_COFFRE_MODE": "key_manager"})
+
+
+def test_le_mode_du_coffre_se_juge_avant_de_tirer():
+    juge = env_secrets.refus_du_mode_coffre
+    assert juge({}, []) is None
+    assert juge({}, ["OTO_MCP_TROUSSEAU"]) is None
+    assert juge({"OTO_MCP_COFFRE_MODE": "key_manager"}, ["OTO_MCP_TROUSSEAU"]) is None
+    assert "sans OTO_MCP_TROUSSEAU" in juge({"OTO_MCP_COFFRE_MODE": "key_manager"}, [])
+    assert "la clé plate est retirée" in juge({"OTO_MCP_COFFRE_MODE": "key_manager"},
+                                              ["OTO_MCP_TROUSSEAU", "OTO_MCP_MASTER_KEY"])
+    assert "seule valeur admise" in juge({"OTO_MCP_COFFRE_MODE": "plate"}, [])

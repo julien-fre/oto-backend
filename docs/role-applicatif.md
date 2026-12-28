@@ -12,9 +12,9 @@ description: >-
 
 # Le rôle applicatif
 
-> Suivi : otomata-tech/socle#30. **Statut** : appliqué par le code, bascule à faire.
-> Aucune instance n'a le régime posé : tant que `OTO_MCP_APP_ROLE` est absente, tout
-> tourne exactement comme avant.
+> Suivi : otomata-tech/socle#30. **Statut** : appliqué, bascule faite en prod : le
+> service y joint la base sous le rôle applicatif. Une instance où `OTO_MCP_APP_ROLE`
+> est absente tourne exactement comme avant.
 
 ## La règle
 
@@ -45,13 +45,20 @@ cible (`docs/instance-cible.md`). Le tout sous `DATABASE_URL`, celle du proprié
 
 ## Deux régimes
 
-| | `OTO_MCP_APP_ROLE` absente (aujourd'hui) | `OTO_MCP_APP_ROLE` posée |
+| | `OTO_MCP_APP_ROLE` absente | `OTO_MCP_APP_ROLE` posée |
 |---|---|---|
 | le démarrage | joue `init_db` sous `DATABASE_URL` | ne joue AUCUN DDL ; le dit au journal (`boot: schéma non joué`) |
 | le schéma du démarrage | — | `oto-mcp base preparer`, par la livraison, avant le démarrage de la couleur |
 | `oto-mcp migrer`, la garde des migrations d'une cible, les commandes d'exploitation du propriétaire (ci-dessous) | sous `DATABASE_URL` | sous `OTO_MCP_MIGRATION_DATABASE_URL`, qui remplace `DATABASE_URL` dans CE processus ; sans elle, refus nommé |
 | `oto-mcp migrer upgrade/downgrade/stamp` | — | rejoue la table des droits juste après (`role_applicatif.rejouer_les_droits`) |
 | `OTO_MCP_MIGRATION_DATABASE_URL` dans l'environnement du service | refus de démarrer | refus de démarrer |
+
+**Une instance basculée le déclare** : `OTO_MCP_ROLE_APPLICATIF_EXIGE=1` (interrupteur
+oui/non, `interrupteurs.oui_non` ; une autre valeur refuse le démarrage). Posée, le régime y
+est obligatoire : sans `OTO_MCP_APP_ROLE`, ou sous une connexion qui n'est pas celle du rôle,
+le démarrage refuse et la sonde échoue. Elle se lit d'abord, toujours : une valeur illisible
+refuse, rôle déclaré ou non. Absente, un avertissement au journal, et rien d'autre ne change :
+une instance non basculée tourne comme avant.
 
 `role_applicatif.prendre_l_url_des_migrations` est le seul lieu qui lit l'URL du
 propriétaire. Il la substitue à `DATABASE_URL` pour tout le processus de l'étape des
@@ -76,6 +83,11 @@ UPDATE` qui exige `UPDATE`), qu'un relevé textuel ne voit pas — un premier re
 sans `UPDATE` des tables écrites par `ON CONFLICT DO UPDATE`. Resserrer une table (ajout
 seul, `UPDATE` par colonne) se fera table par table, prouvé par la suite jouée sous le rôle.
 
+**Les fonctions** se déclarent à part (`FONCTIONS`, « nom(arguments) » → `EXECUTE`) : la
+livraison retire tout `EXECUTE` accordé au rôle dans le schéma, puis les accorde ; la sonde
+les compare comme les autres droits. **Les droits tolérés** (`TOLERES`) sont accordés par
+la livraison en plus de la table, mais le contrôle ne les compte ni en manque ni en trop.
+
 **Une séquence possédée par une colonne se déclare « table.colonne »** (`"tool_calls.id":
 SEQUENCE`), jamais par son nom. Possédée : née d'un `SERIAL`, d'un `OWNED BY` ou d'une
 identité (dépendance `a` ou `i` dans `pg_depend`). Son nom suit la table à sa naissance,
@@ -96,7 +108,10 @@ Rôle déclaré, `oto-mcp base preparer` rejoue la table DANS la transaction du 
 (`init_db(apres=…)` → `role_applicatif.appliquer`) : contrôle que le rôle désigné est un
 rôle applicatif (ni `public`, ni `pg_*`, ni le rôle des migrations, ni superutilisateur,
 ni membre de ce rôle), puis `REVOKE ALL` sur toutes les tables et séquences du schéma —
-ce qui emporte aussi les droits par colonne —, puis les `GRANT` de la table. Un objet du
+ce qui emporte aussi les droits par colonne —, puis les `GRANT` de la table. Le service ne
+crée aucune table temporaire : `TEMPORARY` sur la base est retiré au rôle et à `PUBLIC`
+quand le rôle des migrations possède la base ; sinon, le contrôle qui suit le nomme et la
+livraison échoue, jusqu'à ce que le propriétaire de la base le retire. Un objet du
 schéma absent de la table, ou l'inverse, fait échouer la livraison et rien n'est appliqué :
 **une table neuve déclare ses droits dans le commit qui la crée**. Jamais d'`ALTER DEFAULT
 PRIVILEGES` : une table née d'une migration reçoit ses droits dans la même transaction.
@@ -106,6 +121,14 @@ Le droit de connexion à la base n'est pas dans cette table. En prod, la base ne
 <rôle>`. Le code ne l'accorde pas. C'est un geste d'exploitation, fait à la création du rôle
 (étape 2 de la bascule).
 
+**Un test qui lit le catalogue ou écrit par SQL composé se joue sous le rôle.** Les bancs
+à base (`live`) se connectent sous le propriétaire, superutilisateur du serveur de test :
+ils ne voient ni un droit manquant, ni ce qu'`information_schema` cache au rôle (toute
+table où il n'a aucun droit). La fixture `dsn_role_applicatif` (`tests/conftest.py`)
+accorde la table des droits par `appliquer` et y pointe `DATABASE_URL`. S'y jouent
+l'effacement d'org et la purge de tenant. Un code du service qui lit la liste des tables la
+lit dans `pg_catalog`.
+
 ## Le contrôle au démarrage et la sonde
 
 - **Un seul prédicat** (`role_applicatif.exces_du_role`), évalué par le propriétaire
@@ -114,12 +137,27 @@ Le droit de connexion à la base n'est pas dans cette table. En prod, la base ne
   - superutilisateur, `CREATEROLE`, `CREATEDB`, `BYPASSRLS` ou `REPLICATION` ;
   - membre d'un autre rôle, `NOINHERIT` compris (`SET ROLE` suffit à en prendre les
     droits), sauf liste blanche explicite `APPARTENANCES_ADMISES`, vide ;
-  - qui a `CREATE` sur un schéma, quel qu'il soit, ou sur la base ;
+  - qui a `CREATE` sur un schéma, quel qu'il soit, ou `CREATE` ou `TEMPORARY` sur la
+    base ;
   - propriétaire (ou membre d'un propriétaire) d'une relation, d'une fonction, d'un type
     ou d'un schéma ;
   - qui reçoit sur une relation, à lui ou à `PUBLIC`, un droit hors `SELECT`, `INSERT`,
-    `UPDATE`, `DELETE`, `USAGE` (`PRIVILEGES_ADMIS`). Les fonctions n'entrent pas dans
-    ce contrôle : `EXECUTE` y est donné à `PUBLIC` par défaut.
+    `UPDATE`, `DELETE`, `USAGE` (`PRIVILEGES_ADMIS`) ;
+  - dont le schéma de l'application donne un droit à `PUBLIC` sur une relation, même
+    dans `PRIVILEGES_ADMIS` (`alembic_version` compris) ;
+  - qui reçoit un droit sur une relation ou un schéma hors du schéma de l'application ;
+  - dont le schéma de l'application porte une fonction `SECURITY DEFINER`, hors liste
+    nommée `SECURITY_DEFINER_ADMISES` : nom et arguments exacts, possédée par le
+    propriétaire de la table qu'elle sert, en plpgsql, corps égal au texte attendu, pour
+    seul réglage `search_path = <schéma>, pg_temp`, fermée à `PUBLIC` ;
+  - hors du schéma de l'application, si une fonction `SECURITY DEFINER` y est exécutable
+    par `PUBLIC`, ou si une relation y donne un droit DML à `PUBLIC` ; les objets d'une
+    extension (`pg_depend`, `deptype = 'e'`) n'y entrent pas ;
+  - qui reçoit un droit avec `GRANT OPTION`, sur une relation, une colonne, une fonction,
+    un schéma ou la base ;
+  - qui pose, ou reçoit, un privilège par défaut (`pg_default_acl`).
+  `EXECUTE`, donné à `PUBLIC` par défaut sur les fonctions ordinaires, n'entre pas dans
+  le contrôle.
 - **Démarrage** (`role_applicatif.controler_le_demarrage`, en tête de
   `_prepare_database`) : sous le régime, refus si la session n'est pas ouverte ET jouée
   sous `OTO_MCP_APP_ROLE` (`session_user` = `current_user` = le rôle), si le prédicat
@@ -128,10 +166,20 @@ Le droit de connexion à la base n'est pas dans cette table. En prod, la base ne
   refuser : c'est l'état d'un retour arrière, dont le code précède une table accordée
   depuis.
 - **Sonde** : `oto-mcp maintenance role-applicatif` relit sous la connexion du service les droits
-  réels (ACL de `pg_class` et `pg_attribute`) et lève sur tout écart, manquant ou en trop.
+  réels (ACL de `pg_class`, `pg_attribute` et `pg_namespace`, droits à `PUBLIC` dans le
+  schéma compris) et lève sur tout écart, manquant ou en trop. Quel que soit le régime,
+  elle lève si cette connexion est jouée sous le propriétaire du schéma.
   Elle est dans `maintenance all` (timer quotidien) ; `--strict` rend 1, pour un contrôle
-  après un geste de l'hébergeur sur les droits d'un rôle, qui REMPLACE ses `GRANT`.
-- Régime d'avant la bascule : le démarrage le dit au journal, la sonde n'a rien à comparer.
+  après un geste de l'hébergeur sur les droits d'un rôle, qui REMPLACE ses `GRANT`. Un
+  écart (hors `--dry-run`) alerte l'équipe : courriel aux admins de plateforme de
+  l'instance (`alertes_equipe`) et suivi d'erreurs ; la sortie du minuteur reste 0.
+  L'alerte ne part que sur une instance qui déclare le régime (`OTO_MCP_APP_ROLE` posée,
+  ou `OTO_MCP_ROLE_APPLICATIF_EXIGE` à oui ou illisible) ; ailleurs, un avertissement au
+  journal. Une base injoignable n'est pas un écart : elle a son propre message, au
+  journal et au suivi d'erreurs, sans courriel.
+- Régime d'avant la bascule : le démarrage le dit au journal, la sonde ne compare pas les
+  droits. Sur une instance déclarée basculée (`OTO_MCP_ROLE_APPLICATIF_EXIGE`), ce régime
+  est un refus.
 
 ## Les commandes d'exploitation du propriétaire
 
@@ -186,7 +234,7 @@ décision du dirigeant) ; sous le régime, la ligne `systemd-run` de §5 prend e
 `migration.env`, migre sous le propriétaire, puis `base preparer` joue le schéma, avant le
 démarrage. La garde du retour arrière lit aussi sous le propriétaire.
 
-## Ce que la bascule demandera (exploitant), dans l'ordre
+## Ce que la bascule demande (exploitant), dans l'ordre
 
 Pour notre box ; une cible, au même ordre, avec `$ETC_ROLE` et sa déclaration.
 
@@ -232,14 +280,7 @@ la refuse au serveur, qui la refuse aussi lui-même.
 
 ## Risques
 
-- **Le service tourne en root sur notre box** (`deploy/oto-mcp.service`, `User=root`) :
-  il peut lire `/etc/oto-mcp/migration.env` sur le disque. La règle 4 tient pour son
-  ENVIRONNEMENT, pas contre une faille qui lirait des fichiers ; la fermer demande de faire
-  tourner les couleurs sous un utilisateur dédié.
-- La table au grain de la table laisse au service `UPDATE` et `DELETE` partout où il les
-  avait (journaux et preuves compris) ; c'est le resserrement suivant.
-- Le retour arrière vers un code d'AVANT ce régime, régime posé, rejouerait le schéma au
-  démarrage sous le rôle et échouerait : d'où l'étape 1 de la bascule.
+Les risques résiduels sont suivis au registre de sécurité privé.
 
 ## Conflits avec la règle, ouverts
 
@@ -272,3 +313,11 @@ propriétaire (section plus haut).
 - 2026-12-21 : une séquence possédée par une colonne se déclare « table.colonne » ; le
   `GRANT` vise son nom réel. Une base historique refusait la livraison :
   `tool_call_log_id_seq` (table renommée) contre `tool_calls_id_seq` déclaré.
+- 2026-12-22 : `OTO_MCP_ROLE_APPLICATIF_EXIGE`, la déclaration d'une instance basculée ;
+  prédicat étendu (droits à `PUBLIC` dans le schéma, droits hors du schéma, `TEMPORARY`
+  sur la base, fonctions `SECURITY DEFINER` hors liste nommée, `GRANT OPTION`, privilèges
+  par défaut) ; la livraison retire `TEMPORARY` ; la sonde refuse le propriétaire du
+  schéma dans tous les régimes et alerte l'équipe sur un écart, sur une instance qui
+  déclare le régime ; les objets d'extension sortent du contrôle hors du schéma.
+- 2026-12-22 : l'effacement d'org et la purge de tenant se jouent sous le rôle, et leurs
+  bancs aussi (`dsn_role_applicatif`) ; le schéma se lit dans `pg_catalog`.

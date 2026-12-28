@@ -124,6 +124,15 @@ Ils sont ici, chacun nommé, chacun jouable seul :
                                             Logto, sans jamais fermer de session —
                                             À BLANC par défaut — PAS un travail : voir
                                             plus bas
+    oto-mcp maintenance rechiffrer-coffre [--apply | --verifier] [--lot N]
+                                            passe sous la clé d'écriture du coffre
+                                            (`OTO_MCP_CLE_ECRITURE`) toute valeur de
+                                            `COLONNES_CHIFFREES` qui n'y est pas encore,
+                                            par lots validés un à un, sous condition —
+                                            À BLANC par défaut ; relancée sous
+                                            l'écriture `01`, c'est le retour arrière
+                                            (docs/connector-vault.md) — PAS un travail :
+                                            voir plus bas
     oto-mcp maintenance cles-en-doublon     fusionne les lignes d'un même tableau qui
                                             portent la même clé métier (la révision de
                                             `bkey` les refuse) — À BLANC par défaut,
@@ -151,9 +160,9 @@ Trois propriétés qu'aucun de ces travaux ne perd en changeant de porte :
 est journalisé, les autres continuent, le code de sortie reste 0 sauf `--strict`),
 **journalisés** (une ligne par travail, avec sa durée et son compte).
 
-⚠️ **La base est PARTAGÉE prod/preprod.** Le timer n'est posé que côté PROD
-(`deploy/oto-backend.sh`) : deux exécutants sur la même base ne feraient que se
-disputer les mêmes lignes.
+⚠️ **Un seul exécutant par base.** Le timer est posé par la livraison
+(`deploy/oto-backend.sh`), une fois par instance : deux exécutants sur la même base ne
+feraient que se disputer les mêmes lignes.
 """
 from __future__ import annotations
 
@@ -336,8 +345,8 @@ def journal_tokens(*, dry_run: bool = True) -> dict:
     quel code, quelle durée) reste, elle cesse seulement de nommer le secret.
 
     ⚠️ **À BLANC PAR DÉFAUT, et hors de `all`.** Elle réécrit des lignes servies
-    aux lentilles de supervision sur une base PARTAGÉE prod/preprod : la lancer est
-    une décision, pas un effet de bord de sortie de maintenance. `--apply` pour
+    aux lentilles de supervision de l'instance : la lancer est une décision, pas un
+    effet de bord de sortie de maintenance. `--apply` pour
     écrire.
 
     Ce qu'elle purge est DÉRIVÉ de la table de routes servie et du registre de
@@ -938,8 +947,8 @@ def cles_plateforme_au_format(*, dry_run: bool = True) -> dict:
     passe par `preparer_pose` (`cles_plateforme_format`). Le rapport ne porte que
     connecteur, libellé, compte et verdict — jamais une valeur.
 
-    ⚠️ **À BLANC PAR DÉFAUT, et hors de `all`** : elle réécrit le coffre d'une base
-    PARTAGÉE prod/preprod, une fois. Une clé illisible lève AVANT toute écriture : rien
+    ⚠️ **À BLANC PAR DÉFAUT, et hors de `all`** : elle réécrit le coffre de l'instance,
+    une fois. Une clé illisible lève AVANT toute écriture : rien
     n'est réécrit, et `--strict` en fait un code de sortie 1."""
     from . import cles_plateforme_format
     return cles_plateforme_format.remettre_au_format(dry_run=dry_run)
@@ -983,8 +992,7 @@ def slack_agent_posts(*, dry_run: bool = False) -> dict:
 def lectures_sensibles(*, dry_run: bool = False) -> dict:
     """Purge le journal des lectures sensibles (#2029, `docs/lectures-sensibles.md`) au-delà
     de la durée posée pour CHAQUE org, ou d'un an sans durée posée — la seule suppression
-    de ce journal en ajout seul. Timer quotidien, prod seulement : la préprod partage la
-    base."""
+    de ce journal en ajout seul. Timer quotidien."""
     from .db import lectures_sensibles as journal
     if dry_run:
         return {"purgeables": journal.compter_purgeables()}
@@ -1097,9 +1105,90 @@ def role_applicatif(*, dry_run: bool = False) -> dict:
     EXACTEMENT ceux de la table (`db/droits_du_role.py`). Lève sur tout écart — un geste de
     l'hébergeur sur les droits d'un rôle REMPLACE ses GRANT ; seule l'étape des migrations
     les rejoue. Lecture seule : `--dry-run` n'y change rien. Régime d'avant la bascule :
-    rien à comparer."""
+    rien à comparer.
+
+    **Un écart alerte l'équipe** (hors `--dry-run`), sur une instance qui déclare le régime
+    (`_instance_basculee`) : le courriel d'équipe aux admins de plateforme de l'instance
+    (`alertes_equipe`), et le suivi d'erreurs. Ailleurs, un avertissement au journal. Une
+    base injoignable n'est pas un écart : son propre message, sans courriel. Puis l'erreur
+    remonte, journalisée par `run`, dont la sortie reste 0 hors `--strict`."""
     from . import role_applicatif as regime
-    return regime.sonde()
+    try:
+        return regime.sonde()
+    except Exception as e:
+        if not dry_run:
+            _signaler_role_applicatif(e)
+        raise
+
+
+def _instance_basculee() -> bool:
+    """L'instance déclare le régime du rôle applicatif : `OTO_MCP_APP_ROLE` posée, ou
+    `OTO_MCP_ROLE_APPLICATIF_EXIGE` à oui — ou illisible, une déclaration tout de même."""
+    from . import interrupteurs, role_applicatif as regime
+    if regime.role_declare() is not None:
+        return True
+    try:
+        return regime.regime_exige()
+    except interrupteurs.InterrupteurIllisible:
+        return True
+
+
+#: Les SQLSTATE d'une base qui ne répond pas : connexion (classe 08), arrêt ou démarrage
+#: du serveur (57P01 à 57P03). Sans SQLSTATE : l'échec est côté client (pool, réseau).
+_INJOIGNABLE_ETATS = ("57P01", "57P02", "57P03")
+
+
+def _base_injoignable(e: BaseException) -> bool:
+    import psycopg
+    if not isinstance(e, psycopg.OperationalError):
+        return False
+    etat = getattr(e, "sqlstate", None)
+    return etat is None or etat.startswith("08") or etat in _INJOIGNABLE_ETATS
+
+
+def _signaler_role_applicatif(e: BaseException) -> None:
+    """Ce que la sonde du rôle applicatif dit d'un échec : rien de plus que l'erreur au
+    journal sur une instance qui ne déclare pas le régime ; une base injoignable, au
+    journal et au suivi d'erreurs ; un écart, l'alerte de l'équipe."""
+    if not _instance_basculee():
+        logger.warning("maintenance role-applicatif : instance qui ne déclare pas le régime "
+                       "du rôle applicatif — aucune alerte (%s)", type(e).__name__)
+        return
+    if _base_injoignable(e):
+        logger.error("maintenance role-applicatif : base injoignable, la sonde n'a rien "
+                     "relu (%s)", type(e).__name__)
+        _suivi_role_applicatif(f"role-applicatif : base injoignable ({type(e).__name__})")
+        return
+    _alerter_role_applicatif(f"{type(e).__name__} : {e}")
+
+
+def _suivi_role_applicatif(message: str) -> None:
+    try:
+        import sentry_sdk
+        sentry_sdk.capture_message(message, level="error")
+    except Exception:  # noqa: SILENT — le suivi indisponible n'empêche pas le reste
+        pass
+
+
+def _alerter_role_applicatif(ecart: str) -> None:
+    """Le courriel d'équipe et le suivi d'erreurs d'un écart de la sonde du rôle
+    applicatif. Personne à qui écrire, ou un envoi refusé : une ligne ERROR. Ne lève pas :
+    l'écart lui-même remonte par l'appelant."""
+    _suivi_role_applicatif(f"role-applicatif : {ecart}")
+    try:
+        from . import alertes_equipe, email_templates
+        equipe = alertes_equipe.destinataires()
+        if not equipe:
+            logger.error("maintenance role-applicatif : aucun admin de plateforme actif sur "
+                         "l'instance — alerte NON envoyée")
+            return
+        for adresse in equipe:
+            if not email_templates.send_role_applicatif_email(adresse, ecart=ecart):
+                logger.error("maintenance role-applicatif : alerte refusée pour une adresse "
+                             "de l'équipe")
+    except Exception as e:  # noqa: SILENT — dit au journal, l'écart remonte par l'appelant
+        logger.error("maintenance role-applicatif : alerte NON envoyée (%s)",
+                     type(e).__name__)
 
 
 _TRAVAUX: dict[str, Callable[..., dict]] = {
@@ -1145,15 +1234,16 @@ _ACTES = ("journal-tokens", "residu-projete", "cles-plateforme-au-format",
 # ⚠️ `unipile-fin-de-droit` aussi : tiré chaque jour, fermé par
 # `OTO_UNIPILE_FIN_DE_DROIT` — c'est ce tir quotidien qui compte le délai, pas un
 # événement de fin de droit.
-# ⚠️ `unipile-orphelins` aussi : fermé par `OTO_UNIPILE_ORPHELINS`, et il lève tant que
+# ⚠️ `unipile-orphelins` aussi : fermé par `OTO_UNIPILE_ORPHELINS` et
+# `OTO_UNIPILE_CLE_EXCLUSIVE` (les deux sont exigés), et il lève tant que
 # la borne `OTO_UNIPILE_ORPHELINS_DEPUIS` n'est pas posée (une clé plateforme existe).
 # ⚠️ `activation` aussi : fermé par `OTO_ACTIVATION_ENVOI`, et sans réglage
 # (`OTO_ACTIVATION` vide) il ne lit rien.
 # Elle lit `org_entitlements`, qu'oto-commerce tient seul (#1097) : aucun travail d'ici
 # ne le réaligne avant elle.
-# ⚠️ `effacements` aussi, et c'est le timer quotidien (prod seulement) qui le tire : la
-# préprod partage la base, elle ne doit jamais purger. Une purge attend l'échéance des
-# jetons des comptes supprimés (une heure) : elle se termine au tir du lendemain.
+# ⚠️ `effacements` aussi, et c'est le timer quotidien qui le tire. Une purge attend
+# l'échéance des jetons des comptes supprimés (une heure) : elle se termine au tir du
+# lendemain.
 # ⚠️ `journal-jour` est EN TÊTE de `_ALL` : la veille doit être consolidée tôt, avant
 # qu'un travail plus long (re-projection, index) ne consomme la fenêtre du timer.
 _ALL = ("journal-jour", "retention", "revisions", "blocks", "key-indexes", "alertes-credential",
@@ -1420,6 +1510,63 @@ def jetons_de_lien(argv: list[str]) -> int:
     if rangement.refus(rapport):
         return LIENS_REFUS
     return LIENS_RESTE if rangement.reste(rapport) else LIENS_FAIT
+
+
+# Codes de sortie de `rechiffrer-coffre` — ceux de `jetons-de-lien`. Un geste
+# d'exploitant joué sous le lanceur de l'instance (il lui faut le trousseau entier).
+RECHIFFRER_FAIT = 0
+RECHIFFRER_REFUS = 1     # des valeurs illisibles : appliqué, arrêt nommé sur la première
+                         # (les lots déjà validés le restent, le lot en cours n'a rien
+                         # écrit) ; à blanc et `--verifier`, la liste entière
+RECHIFFRER_ERREUR = 2    # aucune clé, déclaration incohérente, base injoignable
+RECHIFFRER_RESTE = 3     # à blanc : il y a à rechiffrer ; appliqué : relancer
+
+
+def rechiffrer_coffre(argv: list[str]) -> int:
+    """`oto-mcp maintenance rechiffrer-coffre` : le rechiffrement de fond du coffre sous
+    la clé d'écriture (`rechiffrement_coffre.py`). À blanc par défaut."""
+    from . import crypto
+    from . import rechiffrement_coffre as rc
+    p = argparse.ArgumentParser(
+        prog="oto-mcp maintenance rechiffrer-coffre",
+        description=("Passe sous la clé d'écriture du coffre (OTO_MCP_CLE_ECRITURE) toute "
+                     "valeur chiffrée qui n'y est pas encore : déchiffrée par le trousseau, "
+                     "rechiffrée, vérifiée, puis écrite sous condition, par lots validés un "
+                     "à un. À blanc par défaut ; n'imprime que des comptes, et les valeurs "
+                     "illisibles par leur table et leur clé primaire."))
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true",
+                      help="écrit ; sans lui, tout est vérifié et rien n'est écrit")
+    mode.add_argument("--verifier", action="store_true",
+                      help=("ouvre TOUTES les valeurs, celles déjà sous la clé d'écriture "
+                            "comprises, et n'écrit rien"))
+    p.add_argument("--lot", type=int, default=rc.LOT_PAR_DEFAUT,
+                   help=f"lignes par transaction ({rc.LOT_PAR_DEFAUT} par défaut)")
+    args = p.parse_args(argv)
+    if args.lot < 1:
+        p.error("--lot : un entier positif")
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        rapport = rc.rechiffrer(appliquer=args.apply, verifier=args.verifier, lot=args.lot)
+    except crypto.TrousseauRefuse as e:
+        print(f"REFUS : {e}", file=sys.stderr)
+        return RECHIFFRER_ERREUR
+    except rc.ValeurIllisible as e:
+        print(f"REFUS : {e} — arrêt ; le lot en cours n'a rien écrit, les lots déjà "
+              "validés le restent (relancer à blanc pour les lister toutes)", file=sys.stderr)
+        return RECHIFFRER_REFUS
+    except Exception as e:
+        # Le type seul, sans trace : un message de pilote pourrait citer une valeur de la
+        # requête (une enveloppe), et le rapport n'en porte jamais.
+        logger.error("rechiffrer-coffre : ERREUR %s — les lots déjà validés le restent ; "
+                     "relancer à blanc pour voir ce qui reste", type(e).__name__)
+        return RECHIFFRER_ERREUR
+    print("\n".join(rc.lignes_du_rapport(rapport)))
+    if rapport["illisibles"]:
+        return RECHIFFRER_REFUS
+    return RECHIFFRER_RESTE if rc.reste(rapport) else RECHIFFRER_FAIT
 
 
 # ── Les copies du coffre des connecteurs renommés ─────────────────────────────────────
@@ -1691,6 +1838,8 @@ def main(argv: list[str] | None = None) -> int:
         return secrets_d_application(argv[1:])
     if argv and argv[0] == "jetons-de-lien":
         return jetons_de_lien(argv[1:])
+    if argv and argv[0] == "rechiffrer-coffre":
+        return rechiffrer_coffre(argv[1:])
     if argv and argv[0] == "copies-du-coffre":
         return copies_du_coffre(argv[1:])
     if argv and argv[0] == "apps-lecteurs-actifs":

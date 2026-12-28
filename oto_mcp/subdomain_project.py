@@ -9,20 +9,23 @@ postures :
 
 - **anonymous** — AUCUN login. Le sous-domaine est servi par la **face anonyme** du
   registre MCP (`anon_visibility.face_anonyme` : le même serveur, monté sans auth —
-  oto-backend#534) ; la visibilité y fige l'**allowlist** du preset (`AnonymousVisibilityMiddleware`)
+  oto-backend#534) ; la visibilité y fige l'**allowlist** du preset (`VisibiliteAnonyme`)
   et la résolution de credential tape l'org **propriétaire** du projet (pas de `sub` —
   cf. `access._resolve_credential_anon`). Contourne 100 % du blocage OAuth de #44. LISTÉ
   dans l'annuaire public (`db.list_published_mcp_projects`).
 - **secret** — identique à `anonymous` côté serving (même instance, même résolution), mais
   **non listé** dans l'annuaire et **slug non devinable** (généré serveur) : une URL secrète.
-  Les deux propriétés vivent côté publication → transparent pour ce dispatch.
+  Les deux propriétés vivent côté publication → transparent pour ce dispatch. **En pause**
+  (`db.projects.MCP_ACCESS_EN_PAUSE`) : ni publiable ni résolu, comme un slug inconnu.
 - **org** — JWT Logto + **épingle l'org** (comme `subdomain_org`, garde d'appartenance en
   aval par `access.current_org`). Servi par l'instance authentifiée canonique.
 
 `HostDispatch` = l'app ASGI racine : résout le Host UNE fois, pose le contexte
-(contextvar + dict keyé `mcp-session-id`, comme `session_org` — le contextvar ne
-propage pas au threadpool des tools sync), puis délègue à l'app anonyme ou authentifiée.
-Host canonique / slug inconnu / projet dé-publié → pass-through vers l'authentifiée.
+(contextvar), puis délègue à l'app anonyme ou authentifiée. Une session MCP ne sert que
+l'endpoint qui l'a ouverte (`_session_admise`) ; ailleurs elle est inconnue.
+Host canonique → pass-through vers l'authentifiée. Un nom de la zone des projets
+(`_nom_de_projet`) n'y va que pour un projet `org` : sans projet servi, 404 sur tous les
+chemins, le même que le projet ait existé ou non ; base illisible, 503.
 """
 from __future__ import annotations
 
@@ -37,8 +40,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 
-from . import client_trace, config, project_exposure, session_org
+from . import client_trace, config, journal_secrets, project_exposure, session_org
 from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
@@ -94,8 +98,9 @@ DOCS_READ_TOOLS = frozenset({"oto_doc"})
 # Jamais servis sans `sub`, quoi que porte l'allowlist du preset : `oto_search` balaie
 # des sources qui débordent le projet, `oto_doc_app` est une surface de rendu qui n'a
 # pas de chemin anonyme. Les laisser listés = un outil qui plante à 100 % chez le
-# destinataire (le symptôme même de #310).
-NEVER_ANON_TOOLS = frozenset({"oto_search", "oto_doc_app"})
+# destinataire (le symptôme même de #310). `oto_call` et `oto_tool_schema` atteignent le
+# catalogue entier par son nom : ils exigent un compte, une liste ne les ouvre pas.
+NEVER_ANON_TOOLS = frozenset({"oto_search", "oto_doc_app", "oto_call", "oto_tool_schema"})
 
 
 @dataclass(frozen=True)
@@ -109,20 +114,49 @@ class AnonContext:
     docs_exposed: bool = False       # opt-in `secret` : oto_doc en LECTURE, scopé aux pages DU projet
 
 
-# Contexte anonyme : contextvar (même requête, ex. l'initialize qui calcule la
-# visibilité en async) + dict keyé mcp-session-id (lectures hors-contextvar des
-# appels d'outils sync en threadpool). Borné pour ne pas fuir.
+# Contexte anonyme de la REQUÊTE. Le SDK MCP traite chaque message dans le contexte de la
+# requête HTTP qui l'apporte, et le threadpool des outils sync le copie : aucun repli par
+# session n'est nécessaire.
 _CTX: contextvars.ContextVar[Optional[AnonContext]] = contextvars.ContextVar(
     "oto_anon_ctx", default=None)
-_ANON_BY_SID: dict[str, AnonContext] = {}
+
+# Une session MCP ouverte sur l'endpoint d'un projet ne sert que ce projet :
+# `Mcp-Session-Id` → id du projet, écrit quand la réponse rend l'identifiant, relu à
+# chaque requête (`HostDispatch._http`). Bornée par le plus anciennement servi : une
+# entrée évincée est une session inconnue, que le client rouvre.
+_PROJET_DE_SESSION: dict[str, int] = {}
 _CAP = 100_000
 
 
-def _store_ctx(sid: str, ctx: AnonContext) -> None:
-    _ANON_BY_SID.pop(sid, None)
-    _ANON_BY_SID[sid] = ctx
-    while len(_ANON_BY_SID) > _CAP:
-        del _ANON_BY_SID[next(iter(_ANON_BY_SID))]
+def _lier_session(sid: str, project_id: int) -> None:
+    _PROJET_DE_SESSION.pop(sid, None)
+    _PROJET_DE_SESSION[sid] = project_id
+    while len(_PROJET_DE_SESSION) > _CAP:
+        del _PROJET_DE_SESSION[next(iter(_PROJET_DE_SESSION))]
+
+
+def _session_admise(sid: str, project_id: Optional[int]) -> bool:
+    """La session `sid` a-t-elle été ouverte sur l'endpoint de ce projet ? `None` = un hôte
+    qui n'est pas celui d'un projet publié : toute session y passe, sauf celle d'un projet."""
+    lie = _PROJET_DE_SESSION.get(sid)
+    if lie != project_id:
+        logger.warning("session MCP refusée : ouverte pour le projet %s, présentée pour le "
+                       "projet %s (session %s)", lie, project_id, journal_secrets.mask(sid))
+        return False
+    if lie is not None:
+        _lier_session(sid, lie)     # la plus récemment servie, évincée en dernier
+    return True
+
+
+def _liant_la_session(send, project_id: int):
+    """`send` qui retient l'identifiant de session que la réponse d'ouverture rend."""
+    async def _send(message):
+        if message["type"] == "http.response.start":
+            sid = Headers(raw=message.get("headers") or []).get("mcp-session-id")
+            if sid:
+                _lier_session(sid, project_id)
+        await send(message)
+    return _send
 
 
 # ── Rate-limit anti-abus (endpoint anonyme public, ADR 0032 barreau 3) ───────
@@ -229,6 +263,37 @@ async def _send_suspendu(send) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
+async def _send_session_inconnue(send) -> None:
+    """La réponse du SDK MCP à un `Mcp-Session-Id` qu'il ne connaît pas, à l'octet près :
+    le client rouvre une session."""
+    body = (b'{"jsonrpc":"2.0","id":null,'
+            b'"error":{"code":-32600,"message":"Session not found"}}')
+    await send({"type": "http.response.start", "status": 404,
+                "headers": [(b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode("ascii"))]})
+    await send({"type": "http.response.body", "body": body})
+
+
+async def _send_non_publie(send) -> None:
+    """Aucun projet servi à cette adresse — la même réponse que le nom soit inconnu,
+    dépublié, archivé ou d'un mode en pause."""
+    body = json.dumps({"error": "not_found",
+                       "message": "Aucun projet publié à cette adresse."}).encode()
+    await send({"type": "http.response.start", "status": 404,
+                "headers": [(b"content-type", b"application/json"),
+                            (b"cache-control", b"no-store")]})
+    await send({"type": "http.response.body", "body": body})
+
+
+async def _send_indisponible(send) -> None:
+    body = json.dumps({"error": "unavailable",
+                       "message": "Service momentanément indisponible. Réessaie."}).encode()
+    await send({"type": "http.response.start", "status": 503,
+                "headers": [(b"content-type", b"application/json"),
+                            (b"cache-control", b"no-store"), (b"retry-after", b"5")]})
+    await send({"type": "http.response.body", "body": body})
+
+
 async def _send_429(send) -> None:
     body = json.dumps({"error": "rate_limited",
                        "message": "Trop de requêtes sur cet endpoint anonyme. Réessaie plus tard."}).encode()
@@ -239,12 +304,8 @@ async def _send_429(send) -> None:
 
 
 def current_anon_context() -> Optional[AnonContext]:
-    """Contexte anonyme de la requête/session courante, ou None (endpoint authentifié)."""
-    v = _CTX.get()
-    if v is not None:
-        return v
-    sid = session_org.current_session_id()
-    return _ANON_BY_SID.get(sid) if sid else None
+    """Contexte anonyme de la requête courante, ou None (endpoint authentifié)."""
+    return _CTX.get()
 
 
 def current_anon_org() -> Optional[int]:
@@ -301,16 +362,27 @@ def current_anon_project_id() -> Optional[int]:
     return ctx.project_id if ctx else None
 
 
+def _nom_d_hote(host: str) -> str:
+    """Le nom seul : minuscules, sans port ni point final."""
+    return (host or "").split(":")[0].strip().lower().rstrip(".")
+
+
+def _nom_de_projet(host: str) -> bool:
+    """Ce Host est-il dans la zone des projets (`*.{mcp,share}.<D>`), quel que soit le
+    nombre d'étiquettes ? Structurel, sans lecture en base."""
+    return _nom_d_hote(host).endswith(_suffixes())
+
+
 def hote_de_projet(host: str) -> Optional[str]:
     """L'hôte normalisé (minuscules, sans port) s'il a la FORME d'un endpoint de projet
     (`<slug>.{mcp,share}.<D>`, slug au motif de `_org_aud_re`), sinon None. Purement
     structurel — ne lit pas la base : c'est `HostDispatch` qui prouve le projet."""
-    h = (host or "").split(":")[0].strip().lower()
+    h = _nom_d_hote(host)
     return h if _org_aud_re().match(f"https://{h}/mcp") else None
 
 
 def _slug_from_host(host: str) -> Optional[str]:
-    h = (host or "").split(":")[0].strip().lower()
+    h = _nom_d_hote(host)
     for suffix in _suffixes():
         if h.endswith(suffix):
             slug = h[: -len(suffix)]
@@ -322,7 +394,7 @@ def _slug_from_host(host: str) -> Optional[str]:
 def _is_share_host(host: str) -> bool:
     """True si le Host est sur le domaine de PARTAGE navigable (`.share.<D>`) — la racine
     y sert l'UI et le MCP vit au path `/mcp` ; sur `.mcp.<D>` le MCP est à la racine."""
-    return (host or "").split(":")[0].strip().lower().endswith(f".share.{config.project_domain()}")
+    return _nom_d_hote(host).endswith(f".share.{config.project_domain()}")
 
 
 def _connect_url(host: str) -> str:
@@ -340,16 +412,13 @@ def _org_suspendue(org_id: int) -> bool:
 def resolve_project(host: str) -> Optional[dict]:
     """Projet publié pour ce Host, ou None (host canonique / slug inconnu / dé-publié).
     Pas de cache : la requête est indexée et le trafic anonyme faible ; une dé-publication
-    (unpublish) prend effet immédiatement (pas de fuite d'un endpoint retiré)."""
+    (unpublish) prend effet immédiatement (pas de fuite d'un endpoint retiré). Base
+    illisible → l'erreur remonte : elle ne se confond pas avec un slug inconnu."""
     slug = _slug_from_host(host)
     if slug is None:
         return None
-    try:
-        from . import db
-        return db.get_project_by_mcp_slug(slug)
-    except Exception as e:  # DB indispo → pass-through, jamais de 500 sur le dispatch
-        logger.warning("resolve_project(%s) failed: %s", slug, type_de(e))
-        return None
+    from . import db
+    return db.get_project_by_mcp_slug(slug)
 
 
 async def resolve_project_async(host: str) -> Optional[dict]:
@@ -411,10 +480,21 @@ class HostDispatch:
     async def _http(self, scope, receive, send):
         headers = dict(scope.get("headers") or [])
         host = headers.get(b"host", b"").decode("latin-1")
-        proj = await resolve_project_async(host)
+        try:
+            proj = await resolve_project_async(host)
+        except Exception as e:  # noqa: BLE001 — base illisible : refusé, jamais aiguillé
+            logger.warning("résolution du projet publié impossible : %s", type_de(e))
+            return await _send_indisponible(send)
+        if proj is None and _nom_de_projet(host):
+            return await _send_non_publie(send)
+        # Lu comme le SDK le lit (la PREMIÈRE valeur d'un en-tête répété) : la session
+        # vérifiée ici est celle qu'il sert.
+        sid = Headers(scope=scope).get("mcp-session-id")
+        if sid and not _session_admise(sid, int(proj["id"]) if proj else None):
+            return await _send_session_inconnue(send)
         if proj is None:
             return await self.authed(scope, receive, send)
-        sid = headers.get(b"mcp-session-id", b"").decode("latin-1") or None
+        send = _liant_la_session(send, int(proj["id"]))
         access_mode = proj.get("mcp_access")
         org_id = int(proj["owner_id"]) if proj.get("owner_type") == "org" else None
 
@@ -471,8 +551,6 @@ class HostDispatch:
                         offset=_offset_from_query(scope), connect_url=_connect_url(host))
                     if html_out is not None:
                         return await _send_html(send, html_out, status)
-                if sid:
-                    _store_ctx(sid, ctx)
                 # Sur un sous-domaine DÉDIÉ, le MCP est servi à la RACINE : claude.ai/
                 # Mistral POSTent l'initialize sur l'URL nue (`…mcp.oto.cx`, sans `/mcp`)
                 # → on réécrit `/`→`/mcp`. Les routes OAuth/well-known (chemins propres)
@@ -485,8 +563,6 @@ class HostDispatch:
             # Épingle l'org (réemploi du seam sous-domaine → garde d'appartenance
             # dans access.current_org). Servi par l'app AUTHENTIFIÉE (JWT requis).
             tok = session_org.set_subdomain_cv(org_id)
-            if sid:
-                session_org.store_subdomain_org(sid, org_id)
             try:
                 return await self.authed(scope, receive, send)
             finally:
@@ -506,7 +582,12 @@ def make_routes():
 
     async def _tls_check(request):
         domain = request.query_params.get("domain", "")
-        return (PlainTextResponse("ok") if await resolve_project_async(domain) is not None
+        try:
+            proj = await resolve_project_async(domain)
+        except Exception as e:  # noqa: BLE001 — base illisible : pas de certificat
+            logger.warning("contrôle de certificat impossible : %s", type_de(e))
+            return PlainTextResponse("unavailable", status_code=503)
+        return (PlainTextResponse("ok") if proj is not None
                 else PlainTextResponse("not published", status_code=404))
 
     async def _public_mcp_projects(request):
