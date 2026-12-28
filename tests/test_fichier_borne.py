@@ -134,7 +134,7 @@ def test_l_outil_gmail_rend_le_meme_refus(google, monkeypatch):
         return gmail_client.GmailClient(credentials=None)
 
     monkeypatch.setattr(gmail, "_client_for_user_async", client)
-    monkeypatch.setattr(gmail, "_ATTACHMENT_MAX", 2 * MO)
+    monkeypatch.setattr(gmail, "GMAIL_PIECE_MAX", 2 * MO)
     m = FastMCP("t")
     gmail.register(m)
 
@@ -171,10 +171,12 @@ class Corps:
 @pytest.fixture
 def telecharge(monkeypatch):
     """`telecharge(nom, taille, annonce=…, meta=…)` : l'outil sur un fichier de `taille`
-    octets ; `(réponse ou refus, corps servi)`. La limite est ramenée à 2 Mo."""
+    octets ; `(réponse ou refus, corps servi)`. Les limites sont ramenées à 2 Mo, 4 Mo pour
+    un document converti."""
     from oto.tools.microsoft import FilesClient
 
-    monkeypatch.setattr(sharepoint, "_DOWNLOAD_MAX", 2 * MO)
+    monkeypatch.setattr(sharepoint, "SHAREPOINT_FICHIER_MAX", 2 * MO)
+    monkeypatch.setattr(sharepoint, "SHAREPOINT_PDF_MAX", 4 * MO)
     monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "s")
     monkeypatch.setattr("oto_mcp.file_content.render_for_agent",
                         lambda data, nom, mime, **_: {"filename": nom, "size": len(data)})
@@ -230,10 +232,17 @@ def test_sharepoint_sans_taille_annoncee_s_arrete_a_la_limite(telecharge):
     assert corps.servis < 3 * MO
 
 
-def test_sharepoint_un_document_converti_n_est_juge_que_sur_sa_source(telecharge):
+def test_sharepoint_un_document_converti_a_sa_propre_limite(telecharge):
     """La conversion en PDF peut peser plus que le document : il reste rendu."""
     rendu, _ = telecharge("a.docx", 3 * MO, annonce=True, meta=MO)
     assert (rendu["filename"], rendu["size"]) == ("a.pdf", 3 * MO)
+
+
+def test_sharepoint_un_document_converti_au_dela_s_arrete_a_la_limite(telecharge):
+    refus, corps = telecharge("a.docx", 40 * MO, annonce=False, meta=MO)
+    assert corps.servis < 5 * MO
+    for attendu in ("a.docx (as PDF)", "4.0 MB", WEB):
+        assert attendu in str(refus)
 
 
 # ── Le message ─────────────────────────────────────────────────────────────────
