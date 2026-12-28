@@ -58,6 +58,7 @@ from ._microsoft_graph import (EXCHANGE_ATTACHMENT_MAX, attachment, bad, cause, 
                                markdown_html, may_be_done, need, raw, read_mailbox,
                                refuse_ignored, run, run_write)
 from .lecture import ACTE, SIMULATION, documente
+from ..mcp_errors import McpError
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +201,20 @@ def _body_html(body: Optional[str], html: Optional[str],
 #: (`MailClient._completing`, `_created_draft`), and what the draft lacks — its own words,
 #: no data. An error without it was met before any draft existed.
 _DRAFT_LEFT = re.compile(r"A draft was created, not sent, (?P<lacks>with(?:out)? [a-z ]+)[.:]")
+
+
+def _cause_dite(e: BaseException) -> str:
+    """What to quote of an error inside a sentence of ours: Microsoft's status and code, found
+    along its chain (`run` wraps it in a refusal that quotes Microsoft's own words, which may
+    name a file, a subject or a recipient). A refusal made here, before any request, keeps
+    its text."""
+    vue: Optional[BaseException] = e
+    while vue is not None:
+        dite = cause(vue)
+        if dite:
+            return dite
+        vue = vue.__cause__ or vue.__context__
+    return str(e) if isinstance(e, McpError) else type(e).__name__
 
 
 def _draft_left(e: Exception) -> Optional[str]:
@@ -406,7 +421,7 @@ def register(mcp: FastMCP) -> None:
                 raise bad(
                     f"PARTIAL move to `{destination}` — it stops at the first failure, "
                     f"but what precedes did happen. ALREADY moved ({len(faits)}): "
-                    f"{faits}. FAILED on `{mid}`: {e}. NOT ATTEMPTED "
+                    f"{faits}. FAILED on `{mid}`: {_cause_dite(e)}. NOT ATTEMPTED "
                     f"({len(restants)}): {restants}. Only replay the not-attempted "
                     "ones.") from e
             faits.append({"id": mid, "new_id": (moved or {}).get("id")})
@@ -480,7 +495,7 @@ def register(mcp: FastMCP) -> None:
                            envoye, type(e).__name__)
             return {**envoi, "webLink": None,
                     "note": f"The mail LEFT, but reading its copy in Sent Items failed "
-                            f"({e}): no link to give."}
+                            f"({_cause_dite(e)}): no link to give."}
         if copie is None:
             return {**envoi, "webLink": None,
                     "note": "The mail LEFT; its copy in Sent Items was not visible yet "
