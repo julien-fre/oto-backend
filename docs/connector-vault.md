@@ -482,7 +482,8 @@ plate.
   `POST https://api.scaleway.com/key-manager/v1alpha1/regions/{region}/keys/{id}/decrypt`,
   corps `{"ciphertext": …}`, réponse `{"plaintext": <base64>}`, en-tête `X-Auth-Token`
   (`urllib`, comme `deploy/lanceur_secrets.py`). Délai de 15 s par essai, 3 essais sur une
-  panne réseau, un 429 ou un 5xx ; un autre refus (403, 404, 400) ne se rejoue pas. La clé
+  panne réseau, une réponse coupée, un 429 ou un 5xx ; un autre refus (403, 404, 400) ne se
+  rejoue pas. La clé
   de données ne vit qu'en RAM : ni disque, ni environnement, ni journal. Le lanceur ne
   déchiffre rien : la clé en clair ne passe jamais par `/proc/<pid>/environ`.
 - **La clé d'API** de `Decrypt` (une application IAM dont la seule permission est

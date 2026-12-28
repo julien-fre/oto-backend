@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -91,7 +92,8 @@ KEY_REF_ECRITURE = CLE_PLATE
 # `pages/key-manager/api-cli/encrypt-decrypt-data-with-km-dek.mdx` : `… | base64 -d`).
 KMS_API = ("https://api.scaleway.com/key-manager/v1alpha1/regions/{region}"
            "/keys/{cle}/decrypt")
-#: Délai d'un essai, comme `DELAI_S` du lanceur ; puis `KMS_ESSAIS` essais au plus.
+#: Délai d'un essai, comme `DELAI_S` du lanceur ; puis `KMS_ESSAIS` essais au plus. Il
+#: borne chaque attente du réseau, et aussi la lecture ENTIÈRE du corps (`_lire_reponse`).
 KMS_DELAI_S = 15
 KMS_ESSAIS = 3
 KMS_PAUSE_S = 2.0
@@ -337,12 +339,31 @@ def _refus_de_key_manager(code: int, cle: str, region: str) -> TrousseauRefuse:
     return TrousseauRefuse(_texte_du_refus(raison, precision), raison=raison, code=code)
 
 
+class ReponseCoupee(http.client.HTTPException):
+    """Un corps qui n'est pas du JSON entier : la connexion s'est fermée avant la fin."""
+
+
+def _lire_reponse(reponse):
+    """L'objet JSON de la réponse. Le délai du socket repart à chaque morceau reçu : la
+    lecture est bornée à `KMS_DELAI_S` s dans son ensemble."""
+    limite = time.monotonic() + KMS_DELAI_S
+    morceaux = []
+    while morceau := reponse.read1(65536):
+        morceaux.append(morceau)
+        if time.monotonic() > limite:
+            raise TimeoutError
+    try:
+        return json.loads(b"".join(morceaux).decode("utf-8"))
+    except ValueError:
+        raise ReponseCoupee from None
+
+
 def dechiffrer_par_key_manager(chiffre: str, cle: str, region: str, jeton: str) -> bytes:
     """`Decrypt` de Scaleway Key Manager : la clé de données en clair, en octets.
 
-    `KMS_ESSAIS` essais de `KMS_DELAI_S` s sur une panne de réseau, un 429 ou un 5xx,
-    puis `KeyManagerInjoignable`. Un autre refus (4xx : droits, clé inconnue, chiffré
-    refusé) ne se rejoue pas. Aucun message ne porte le jeton."""
+    `KMS_ESSAIS` essais de `KMS_DELAI_S` s sur une panne de réseau, une réponse coupée,
+    un 429 ou un 5xx, puis `KeyManagerInjoignable`. Un autre refus (4xx : droits, clé
+    inconnue, chiffré refusé) ne se rejoue pas. Aucun message ne porte le jeton."""
     url = KMS_API.format(region=urllib.parse.quote(region, safe=""),
                          cle=urllib.parse.quote(cle, safe=""))
     corps = json.dumps({"ciphertext": chiffre}).encode("utf-8")
@@ -353,15 +374,16 @@ def dechiffrer_par_key_manager(chiffre: str, cle: str, region: str, jeton: str) 
             headers={"X-Auth-Token": jeton, "Content-Type": "application/json"})
         try:
             with _ouvrir(requete, timeout=KMS_DELAI_S) as reponse:
-                brut = reponse.read()
+                objet = _lire_reponse(reponse)
         except urllib.error.HTTPError as erreur:
             if erreur.code != 429 and erreur.code < 500:
                 raise _refus_de_key_manager(erreur.code, cle, region) from None
             dernier = f"HTTP {erreur.code}"
-        except OSError as erreur:   # URLError, délai dépassé, connexion refusée
+        # URLError, délai dépassé, connexion refusée ou fermée ; réponse coupée
+        except (OSError, http.client.HTTPException) as erreur:
             dernier = type(erreur).__name__
         else:
-            return _clair_de_la_reponse(brut, cle, region)
+            return _clair_de_la_reponse(objet, cle, region)
         logger.warning("Key Manager : essai %d/%d en échec (clé %s, région %s : %s)",
                        essai, KMS_ESSAIS, _cle_abregee(cle), region, dernier)
         if essai < KMS_ESSAIS:
@@ -372,10 +394,9 @@ def dechiffrer_par_key_manager(chiffre: str, cle: str, region: str, jeton: str) 
         raison="injoignable")
 
 
-def _clair_de_la_reponse(brut: bytes, cle: str, region: str) -> bytes:
+def _clair_de_la_reponse(objet, cle: str, region: str) -> bytes:
     try:
-        clair = base64.b64decode(json.loads(brut.decode("utf-8"))["plaintext"],
-                                 validate=True)
+        clair = base64.b64decode(objet["plaintext"], validate=True)
     except (ValueError, KeyError, TypeError):
         raise TrousseauRefuse(f"Key Manager : réponse illisible pour la clé {_cle_abregee(cle)}, "
                               f"région {region} — démarrage refusé",
