@@ -706,7 +706,9 @@ def register(mcp: FastMCP) -> None:
           `language_code` optional. `previous_text` / `next_text` make a line sound
           continuous with its neighbours when a script is read line by line. With
           `timestamps=true` the answer also carries `words` (each word's start and
-          end, seconds) and the raw per-character `alignment`.
+          end, seconds) and the raw per-character `alignment`; `text` is then at most
+          20,000 characters per call on any key, fewer in pcm or wav
+          (`audio_too_large`): cut a longer script beforehand.
         - `create_music` — a track from a `prompt` (length `music_length_ms`, 3,000
           to 300,000) or from a `composition_plan` (sections, each with its
           duration and positive and negative styles), never both;
