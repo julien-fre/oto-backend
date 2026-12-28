@@ -959,3 +959,52 @@ def test_the_description_gives_the_limit_of_a_timed_speech(client):
     said = " ".join(tools["elevenlabs_act"].description.split())
     assert f"at most {E.MAX_TIMED_CHARS:,} characters per call on any key" in said
     assert E.AUDIO_TOO_LARGE in said
+
+
+BILLED = [
+    ("create_speech", {**SPEECH, "text": "Hello there", "model_id": "eleven_flash_v2_5"}, 6),
+    ("create_music", {"op": "create_music", "prompt": "calm", "music_length_ms": 20_000}, 300),
+    ("create_sound", {"op": "create_sound", "text": "a soft click"}, 12),
+    ("create_voice_design", {**DESIGN, "text": "Read this."}, 10),
+]
+
+
+def _too_large(client, method):
+    from oto.tools.common import FileTooLarge
+
+    def generate(*a, max_bytes, **k):
+        raise FileTooLarge("audio", max_bytes)
+    getattr(client, method).side_effect = generate
+
+
+@pytest.mark.parametrize("method,kwargs,credits", BILLED)
+def test_on_the_shared_key_a_billed_audio_too_large_counts(client, platform, trace, setting,
+                                                           method, kwargs, credits):
+    setting["value"] = "elevenlabs_act"
+    _too_large(client, method)
+    out = _tool("elevenlabs_act")(**kwargs)
+    assert out["error"] == "audio_too_large" and out["credits"] == credits
+    assert "generated and billed" in out["message"] and "url" not in out
+    assert trace == [{"units": credits, "quantity": credits}] and client.deposits == []
+
+
+@pytest.mark.parametrize("method,kwargs,credits", BILLED)
+def test_on_your_own_key_it_stays_a_refusal_and_notes_nothing(client, trace, method, kwargs,
+                                                              credits):
+    _too_large(client, method)
+    with pytest.raises(McpError, match="generated and billed"):
+        _tool("elevenlabs_act")(**kwargs)
+    assert trace == []
+
+
+def test_the_quota_is_debited_of_what_the_refused_audio_noted(client, platform, setting,
+                                                              monkeypatch):
+    from oto_mcp.access import quotas, reglement
+
+    debited, record = [], {"platform_carrier": "elevenlabs"}
+    monkeypatch.setattr(quotas, "debiter_plateforme", lambda *a: debited.append(a))
+    monkeypatch.setattr("oto_mcp.session_org.note_call_trace", record.update)
+    _too_large(client, "create_speech")
+    _tool("elevenlabs_act")(**SPEECH, text="Hello")
+    reglement.regler_appel("user-sub", "elevenlabs_act", record)
+    assert debited == [("user-sub", "elevenlabs", 5)]
