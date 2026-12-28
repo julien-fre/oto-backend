@@ -31,7 +31,10 @@ Code (web) ciblaient la branche de prod par défaut et se faisaient refuser par 
   déclarée des capacités, façade d'erreur MCP, contrat servi, concordance carte/client,
   portée, inventaire d'env, silences, SQL hors boucle, surfaces figées) : table
   `tests/volets.toml`, script `scripts/selection_tests.py`, le résumé du run dit ce qui a été
-  retenu et pourquoi. Base inconnue, fichier transverse ou hors volet : suite complète. On ne
+  retenu et pourquoi. Base inconnue, fichier transverse ou hors volet : suite complète. **Une PR en
+  brouillon** n'a qu'un contrôle court : socle et tests que le diff touche, jamais la suite complète
+  (`--brouillon`) ; son agrégateur s'appelle « Contrôle court (brouillon) », pas `test`, qui paraît
+  quand la PR est marquée prête : un vert de brouillon n'autorise aucune fusion. On ne
   commite sur `main` que du livrable : le prochain tag le prendra. Une PR fusionnée dans
   `main` ne sert rien tant qu'aucun tag ne la porte.
 - **tag `vX.Y.Z` = PROD, et c'est le SEUL déploiement.** La mise en prod est un **acte

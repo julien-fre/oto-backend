@@ -24,7 +24,7 @@ uv pip install --python .venv/bin/python "pytest>=8.0" "pytest-asyncio>=0.24"
 # La CI lance la MÊME commande : au tag, si elle n'est pas déjà verte sur ce commit, sans chemin (suite complète) ;
 # au push sur `main`, suivie des fichiers que retient `scripts/selection_tests.py` (volets
 # touchés + socle, `tests/volets.toml`, #1185) — le même script se lance à la main :
-# `python3 scripts/selection_tests.py --base origin/main --tete HEAD`. Globber (`tests/*.py tests/*/`)
+# `python3 scripts/selection_tests.py --base origin/main --tete HEAD` (`--brouillon` : ce que joue une PR en brouillon). Globber (`tests/*.py tests/*/`)
 # reste permis (#508) : `tests/conftest.py` passé en argument est remplacé par un nœud vide
 # (`pytest_collect_file`, tests/conftest.py) — sans lui, `import file mismatch` (trois
 # `conftest.py` partagent le basename) interrompait toute la collecte.
