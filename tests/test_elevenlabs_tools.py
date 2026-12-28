@@ -20,6 +20,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from oto_mcp.fichier_borne import (ELEVENLABS_APERCUS_MAX, ELEVENLABS_AUDIO_MAX,
+                                  ELEVENLABS_MINUTAGE_MAX)
 from oto_mcp.connectors import verify as cv
 from oto_mcp.mcp_errors import McpError
 
@@ -128,7 +130,8 @@ def test_speech_is_served_as_a_signed_url(client):
                                   model_id="eleven_v3", seed=7)
     client.create_speech.assert_called_once_with(
         "v1", "Hello there", model_id="eleven_v3", voice_settings=None, previous_text=None,
-        next_text=None, seed=7, language_code=None, output_format=None, timestamps=False)
+        next_text=None, seed=7, language_code=None, output_format=None, timestamps=False,
+        max_bytes=ELEVENLABS_AUDIO_MAX)
     assert client.deposits == [("elevenlabs-audio", "user-sub", AUDIO, "audio/mpeg", "speech.mp3")]
     assert out["encoding"] == "url" and out["url"].startswith("https://media.test/speech.mp3")
     assert out["size"] == len(AUDIO) and out["character_count"] == 11
@@ -154,7 +157,8 @@ def test_music_from_a_plan(client):
                                   respect_sections_durations=True, seed=3)
     client.create_music.assert_called_once_with(
         prompt=None, composition_plan=plan, music_length_ms=None, model_id=None, seed=3,
-        force_instrumental=None, respect_sections_durations=True, output_format=None)
+        force_instrumental=None, respect_sections_durations=True, output_format=None,
+        max_bytes=ELEVENLABS_AUDIO_MAX)
     assert out["filename"] == "music.mp3"
 
 
@@ -169,7 +173,7 @@ def test_sound(client):
     _tool("elevenlabs_act")(op="create_sound", text="a soft click", duration_seconds=1.0)
     client.create_sound.assert_called_once_with(
         "a soft click", duration_seconds=1.0, prompt_influence=None, loop=None,
-        model_id=None, output_format=None)
+        model_id=None, output_format=None, max_bytes=ELEVENLABS_AUDIO_MAX)
 
 
 def test_voice_design_serves_each_preview(client):
@@ -872,3 +876,77 @@ def test_transcribe_intent_refusals(client, clip, kwargs):
 def test_speech_refuses_a_source(client):
     with pytest.raises(McpError, match="does not use `source`"):
         _tool("elevenlabs_act")(op="create_speech", voice_id="v1", text="Hi", source=_SRC)
+
+
+# --- size of the audio -------------------------------------------------------------
+
+SPEECH = {"op": "create_speech", "voice_id": "v1"}
+DESIGN = {"op": "create_voice_design", "voice_description": "calm"}
+
+
+@pytest.mark.parametrize("fmt,per_second", [
+    (None, 16_000), ("mp3_44100_192", 24_000), ("mp3_44100", 24_000), ("opus_48000_64", 8_000),
+    ("pcm_44100", 88_200), ("wav_48000", 96_000), ("ulaw_8000", 8_000), ("pcm_x", 0)])
+def test_weight_of_a_second_of_speech(fmt, per_second):
+    from oto_mcp.tools import elevenlabs as E
+    assert E.speech_bytes_per_second(fmt) == per_second
+
+
+@pytest.mark.parametrize("kwargs,limit", [
+    ({**SPEECH, "text": "a" * 40_000}, ELEVENLABS_AUDIO_MAX),
+    ({**SPEECH, "text": "a" * 10_000, "output_format": "pcm_44100"}, ELEVENLABS_AUDIO_MAX),
+    ({**SPEECH, "text": "a" * 20_000, "timestamps": True}, ELEVENLABS_MINUTAGE_MAX),
+    ({**SPEECH, "text": "a" * 5_000, "timestamps": True, "output_format": "wav_44100"},
+     ELEVENLABS_MINUTAGE_MAX),
+    ({**DESIGN, "text": "a" * 1_000}, ELEVENLABS_APERCUS_MAX),
+    ({**DESIGN, "auto_generate_text": True, "output_format": "pcm_44100"},
+     ELEVENLABS_APERCUS_MAX),
+])
+def test_a_text_that_fits_is_generated_under_its_limit(client, kwargs, limit):
+    client.create_speech.return_value = _audio(alignment={})
+    client.create_voice_design.return_value = {"text": "x", "previews": []}
+    _tool("elevenlabs_act")(**kwargs)
+    (call,) = client.method_calls
+    assert call.kwargs["max_bytes"] == limit
+
+
+@pytest.mark.parametrize("kwargs,said", [
+    ({**SPEECH, "text": "a" * 20_000, "output_format": "pcm_44100"},
+     ("20000 characters", "128.0 MB", "previous_text", "mp3")),
+    ({**SPEECH, "text": "a" * 20_001, "timestamps": True},
+     ("At most here: 20000 characters", "leave out `timestamps`")),
+    ({**SPEECH, "text": "a" * 10_000, "timestamps": True, "output_format": "wav_44100"},
+     ("64.0 MB", "previous_text", "mp3", "leave out `timestamps`")),
+    ({**DESIGN, "text": "a" * 1_000, "output_format": "pcm_44100"}, ("16.0 MB", "mp3")),
+])
+def test_a_text_too_long_for_its_format_is_refused_before_the_call(client, trace, kwargs, said):
+    with pytest.raises(McpError) as e:
+        _tool("elevenlabs_act")(**kwargs)
+    for expected in ("audio_too_large", *said, "Nothing was done."):
+        assert expected in str(e.value)
+    assert not client.method_calls and trace == []
+
+
+@pytest.mark.parametrize("method,kwargs", [
+    ("create_speech", {**SPEECH, "text": "Hi"}),
+    ("create_music", {"op": "create_music", "prompt": "calm"}),
+    ("create_sound", {"op": "create_sound", "text": "a click"}),
+    ("create_voice_design", {**DESIGN, "text": "Hi"}),
+])
+def test_an_audio_above_the_limit_says_it_was_billed(client, method, kwargs):
+    from oto.tools.common import FileTooLarge
+
+    def generate(*a, max_bytes, **k):
+        raise FileTooLarge("audio", max_bytes)
+    getattr(client, method).side_effect = generate
+    with pytest.raises(McpError) as e:
+        _tool("elevenlabs_act")(**kwargs)
+    for expected in ("generated and billed", "do not retry", "shorter", "mp3 rather than wav"):
+        assert expected in str(e.value)
+    assert client.deposits == []
+
+
+def test_the_shared_key_keeps_its_own_text_limit(client, platform):
+    with pytest.raises(McpError, match="text_too_long"):
+        _tool("elevenlabs_act")(**SPEECH, text="a" * 30_000, timestamps=True)
+    assert not client.method_calls
