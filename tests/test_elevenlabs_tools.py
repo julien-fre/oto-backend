@@ -45,6 +45,7 @@ def client(monkeypatch):
     monkeypatch.setattr("oto_mcp.access.resolve_api_key",
                         lambda provider, account=None, units=1: ("key-de-test", False))
     monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise", lambda: "user-sub")
+    monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: 1)
     monkeypatch.setattr("oto_mcp.media_store.upload_private", upload_private)
     inst.built, inst.deposits = built, deposits
     return inst

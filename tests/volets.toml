@@ -813,6 +813,7 @@ sources = [
   "oto_mcp/liens_fichiers.py",
   "oto_mcp/fichiers_echus.py",
   "oto_mcp/fichier_borne.py",
+  "oto_mcp/places_audio.py",
   "oto_mcp/capabilities/uploads.py",
   "oto_mcp/api/uploads.py",
   "oto_mcp/api/upload_page.py",
@@ -823,7 +824,7 @@ sources = [
   "oto_mcp/tools/images_base64.py",
   "oto_mcp/formula_backfill_worker.py",
 ]
-tests = ["tests/**/test_file*.py", "tests/test_fichier_borne.py", "tests/**/test_upload*.py", "tests/**/test_csv*.py", "tests/**/test_media*.py",
+tests = ["tests/**/test_file*.py", "tests/test_fichier_borne.py", "tests/test_places_audio.py", "tests/**/test_upload*.py", "tests/**/test_csv*.py", "tests/**/test_media*.py",
          "tests/test_transit.py", "tests/test_large_uploads.py",
          "tests/**/test_liens_fichiers*.py",
          "tests/test_migration_20261202_file_expiry.py",
