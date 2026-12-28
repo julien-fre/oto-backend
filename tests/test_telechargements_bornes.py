@@ -11,34 +11,12 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
 
 RACINE = Path(__file__).resolve().parents[1]
-
-#: Les appels sans limite à ce jour : `(fichier, méthode) -> nombre`. Cette table ne peut que
-#: décroître ; un appel neuf passe `max_bytes=` (`oto_mcp/fichier_borne.py`).
-SANS_LIMITE = {
-    ("oto_mcp/tools/drive.py", "get_file_bytes"): 1,
-    ("oto_mcp/tools/grain.py", "download_recording"): 1,
-    ("oto_mcp/tools/payfit_paie.py", "get_accounting_export"): 1,
-    ("oto_mcp/tools/payfit_paie.py", "get_payment_file"): 1,
-    ("oto_mcp/tools/payfit_paie.py", "get_payslip"): 2,
-    ("oto_mcp/tools/payfit_social.py", "get_document"): 1,
-    ("oto_mcp/tools/sharepoint.py", "download"): 1,          # le document converti en PDF
-    ("oto_mcp/tools/silae_documents.py", "contenu_partiel_dsn"): 1,
-    ("oto_mcp/tools/silae_documents.py", "edition_detail_cotisations"): 1,
-    ("oto_mcp/tools/silae_documents.py", "edition_tableau_charges"): 1,
-    ("oto_mcp/tools/silae_documents.py", "recap_declarations"): 1,
-    ("oto_mcp/tools/silae_documents.py", "statut_edition"): 1,
-    ("oto_mcp/tools/teams.py", "get_hosted_content"): 2,
-    ("oto_mcp/tools/threecx.py", "download_recording"): 1,
-    ("oto_mcp/tools/yousign.py", "download_document"): 1,
-    ("oto_mcp/tools/zohosign.py", "download_completion_certificate"): 1,
-    ("oto_mcp/tools/zohosign.py", "download_pdf"): 1,
-}
 
 #: Un nom trop courant pour désigner la méthode d'un client à lui seul : gardé dans les
 #: seuls fichiers de ce client.
@@ -109,14 +87,11 @@ def test_les_signatures_de_la_bibliotheque_sont_lues(signatures):
 
 
 def test_un_fichier_se_lit_avec_max_bytes(signatures):
-    vus = Counter()
-    for f in sorted((RACINE / "oto_mcp").rglob("*.py")):
-        chemin = f.relative_to(RACINE).as_posix()
-        for nom in sans_limite(f.read_text(encoding="utf-8"), f.stem, *signatures):
-            vus[chemin, nom] += 1
-    assert dict(vus) == SANS_LIMITE, (
-        "un appel de trop : passe `max_bytes=` (`fichier_borne.sous_plafond` traduit le "
-        "refus). Un appel de moins : retire-le de SANS_LIMITE.")
+    vus = [(f.relative_to(RACINE).as_posix(), nom)
+           for f in sorted((RACINE / "oto_mcp").rglob("*.py"))
+           for nom in sans_limite(f.read_text(encoding="utf-8"), f.stem, *signatures)]
+    assert not vus, ("passe `max_bytes=`, une limite de `oto_mcp/fichier_borne.py`, dans "
+                     "`sous_plafond`, qui traduit le refus")
 
 
 AVEC, SANS = {"lire": {"acme"}, "piece": {"acme"}, "call": {"acme"}}, {"piece": {"autre"}}
