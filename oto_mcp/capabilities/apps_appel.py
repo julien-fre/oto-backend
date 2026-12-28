@@ -1431,6 +1431,7 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
     faire — et rend `(faire, résumé)` : de quoi le faire, et ce que l'écran hôte
     affiche avant d'accepter. Le consentement est émis après ce jugement ; l'appel le
     refait, puis brûle le jeton, puis agit."""
+    from . import apps_roles
     from .datastore import rows as R
 
     if inp.action == "write_cell":
@@ -1590,6 +1591,11 @@ def _geste(ctx: ResolvedCtx, app: dict, inp: AppCallInput):
                          "delete_file names the file's `table`, `row_id` and `file_id`.")
         if inp.file_id is None:
             raise _refus(400, "missing_file_id", "`file_id` is required.")
+        # Le même refus que `_ligne_aux_fichiers`, dit ici : c'est le seul geste de `me.app.call`
+        # qui le rend, et son contrat le déclare.
+        t = (app["manifest"].get("tables") or {}).get(inp.table)
+        if isinstance(t, dict) and t.get("files") and not apps_roles.joint(t):
+            raise AuthzDenied(403, "files_read_only", _lecture_seule(inp.table))
         ns, _t, preteur = _ligne_aux_fichiers(ctx, app, inp.table, inp.row_id, "write")
         if not _retrait_ouvert():
             raise AuthzDenied(403, "file_delete_unavailable",
@@ -1746,6 +1752,11 @@ def _place(app: dict, sub: str, size: int) -> None:
         raise _plein("viewer")
 
 
+def _lecture_seule(alias: str) -> str:
+    return (f"You can open the files on the rows of “{alias}”, not add or delete one: "
+            "your role doesn't change this table.")
+
+
 def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
                        row_id: Optional[str], want: str) -> tuple[str, dict, Optional[str]]:
     """La ligne dont on lit (`want="read"`) ou écrit (`"write"`) les fichiers JOINTS :
@@ -1765,9 +1776,7 @@ def _ligne_aux_fichiers(ctx: ResolvedCtx, app: dict, alias: Optional[str],
         raise _refus(403, "files_not_allowed",
                      f"This app keeps no files on the rows of “{alias}”.")
     if want == "write" and isinstance(t, dict) and not apps_roles.joint(t):
-        raise AuthzDenied(403, "files_read_only",
-                          f"You can open the files on the rows of “{alias}”, not add or delete one: "
-                          "your role doesn't change this table.")
+        raise AuthzDenied(403, "files_read_only", _lecture_seule(alias))
     if not isinstance(row_id, str) or not row_id or len(row_id) > 200:
         raise _refus(400, "missing_row_id", "Name the row: `row_id`, with its `table`.")
     ns, t, preteur = _table(app, alias, ctx.sub, want)
