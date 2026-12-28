@@ -345,10 +345,25 @@ def _palmares_neufs(monkeypatch: pytest.MonkeyPatch) -> None:
                         {lim: top.Palmares(lim) for lim in top.PALMARES_BORNES})
     monkeypatch.setattr(top, "PALMARES_CREDITS", top.Palmares(top.CREDITS))
     monkeypatch.setattr(top, "PALMARES_BLOCAGES", top.Palmares(top.BLOCAGES))
+    monkeypatch.setattr(top, "PALMARES_JOURNAL", top.Palmares(top.JOURNAL))
+    monkeypatch.setattr(top, "PALMARES_ANNULES", top.Palmares(top.ANNULES))
 
 
 #: La clé maître d'un banc qui scelle des jetons de lien (`db/jetons_de_lien.py`).
 CLE_MAITRE_DE_BANC = "5" * 64
+
+
+@pytest.fixture
+def session_de_personne(monkeypatch) -> Iterator[None]:
+    """Ce que pose l'authentification REST pour une personne connectée au tableau de bord
+    (`session_tableau_de_bord`), pour les bancs qui appellent un handler sans la route."""
+    from oto_mcp import garde_admin
+    emetteur, client = "https://auth.exemple.test/oidc", "spa-tableau-de-bord"
+    monkeypatch.setenv("OTO_DASHBOARD_CLIENT_IDS", f"{emetteur}#{client}")
+    jeton = garde_admin.poser(garde_admin.Porteur(
+        garde_admin.SESSION, "u-session", client_id=client, emetteur=emetteur))
+    yield
+    garde_admin._PORTEUR_REST.reset(jeton)
 
 
 @pytest.fixture
@@ -834,6 +849,48 @@ def live(pg_module_dsn):
             os.environ["DATABASE_URL"] = url_avant
 
 
+@pytest.fixture(scope="module")
+def dsn_role_applicatif(live, pg_module_dsn: str, pg_dsn: str) -> Iterator[str]:
+    """La base de `live`, jointe comme le service la joint en régime de rôle applicatif
+    (`docs/role-applicatif.md`) — rend le DSN du rôle, et y pointe `DATABASE_URL`.
+
+    `live` se connecte sous le propriétaire, superutilisateur du serveur de test : un banc
+    qui ne connaît que lui ne voit ni un droit manquant, ni ce qu'`information_schema`
+    cache à un rôle. Ici, la table des droits est accordée par le geste de la livraison
+    (`role_applicatif.appliquer`). `pg_module_dsn` reste celui du propriétaire, pour semer
+    et pour lire ce que le rôle ne lit pas."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from oto_mcp import role_applicatif
+    from oto_mcp.db import _conn as dbconn
+
+    role, passe = "oto_test_app_" + uuid.uuid4().hex[:8], uuid.uuid4().hex
+    with psycopg.connect(pg_dsn, autocommit=True) as root:
+        root.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{passe}'")
+    dsn = f"postgresql://{role}:{passe}@" + pg_module_dsn.split("@", 1)[1]
+
+    def _pool_neuf() -> None:
+        if dbconn._pool is not None:
+            dbconn._pool.close()
+        dbconn._pool = None
+
+    url_avant = os.environ["DATABASE_URL"]
+    try:
+        with psycopg.connect(pg_module_dsn, row_factory=dict_row) as proprio:
+            role_applicatif.appliquer(proprio, role)
+        _pool_neuf()
+        os.environ["DATABASE_URL"] = dsn
+        yield dsn
+    finally:
+        os.environ["DATABASE_URL"] = url_avant
+        _pool_neuf()
+        with psycopg.connect(pg_module_dsn, autocommit=True) as proprio:
+            proprio.execute(f"DROP OWNED BY {role}")
+        with psycopg.connect(pg_dsn, autocommit=True) as root:
+            root.execute(f"DROP ROLE IF EXISTS {role}")
+
+
 @pytest.fixture
 def connecteurs_tous_disponibles(monkeypatch):
     """Aucun connecteur coupé, sans lire la base : pour les bancs SANS base qui
@@ -853,6 +910,14 @@ def projets_sans_partages(monkeypatch):
     lui-même est couvert par `test_projects.py`."""
     from oto_mcp import ownership
     monkeypatch.setattr(ownership, "list_grants", lambda rtype, rid: [])
+
+
+@pytest.fixture
+def sans_mode_en_pause(monkeypatch):
+    """Aucun mode de publication en pause : pour les bancs de la mécanique d'un mode qui
+    l'est (`db.projects.MCP_ACCESS_EN_PAUSE`), dont le code reste."""
+    from oto_mcp.db import projects as db_projects
+    monkeypatch.setattr(db_projects, "MCP_ACCESS_EN_PAUSE", ())
 
 
 @pytest.fixture

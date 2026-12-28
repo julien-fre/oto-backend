@@ -29,7 +29,7 @@ from fastmcp.server.auth.providers.jwt import JWTVerifier
 from pydantic import AnyHttpUrl
 from starlette.concurrency import run_in_threadpool
 
-from . import db, instructions, tenancy
+from . import db, fin_d_appel, instructions, tenancy
 from .api import routes as api_routes
 from .config import require_env, mcp_audience_alts
 from .tools import register_all
@@ -907,9 +907,7 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     # Journalisation des appels MCP (middleware inliné `calllog.py`, table tool_calls,
     # lue par /api/admin/monitoring/*). Identité via auth_hooks (auth Logto custom —
     # le get_access_token fastmcp par défaut ne la voit pas).
-    import asyncio
-
-    from .calllog import ToolCallLogger
+    from .calllog import ToolCallLogger, ecrire_ligne
 
     from .auth.hooks import current_user_sub_from_token
 
@@ -982,9 +980,8 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
         # noqa: SILENT — dette déclarée : tout l'enrichissement du journal tombe d'un bloc (#424, verdict C)
         except Exception:
             pass
-        # to_thread : l'INSERT PG (pool psycopg sync) ne doit pas bloquer
-        # l'event loop sur le chemin chaud de chaque tool call.
-        await asyncio.to_thread(db.insert_tool_call, row)
+        # Hors de la boucle (l'INSERT psycopg est sync), dans un fil réservé.
+        await ecrire_ligne(row)
 
     instance.add_middleware(
         ToolCallLogger(_calllog_sink, server="oto", identity=_calllog_identity)
@@ -999,7 +996,7 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     instance.add_middleware(LectureSensibleMiddleware())
 
     # 8. Capture des exceptions de tools vers Sentry (no-op si OTO_SENTRY_DSN absent) —
-    # INNERMOST des appels d'outil (la visibilité anonyme, sous lui, n'agit qu'au handshake) :
+    # INNERMOST des appels d'outil :
     # au plus près du handler, capture le vrai traceback AVANT le calllog
     # (qui pourra stamper l'event_id) et l'enveloppe (qui scrubbe). Les erreurs de tool
     # sont des erreurs JSON-RPC en HTTP 200 → invisibles à l'intégration Starlette.
@@ -1014,12 +1011,11 @@ def _build_mcp(transport: str, verifier: JWTVerifier | None = None) -> FastMCP:
     instance.add_middleware(SentryToolErrorMiddleware())
 
     # 9. Visibilité de la FACE ANONYME (ADR 0032, oto-backend#534) — un registre, deux
-    # faces : ce middleware ne restreint que les sessions nées sur `face_anonyme`, à
-    # l'allowlist du projet publié ; ailleurs il ne fait rien. Le plus INTERNE, comme
-    # quand il était seul sur une instance anonyme construite à part : il masque APRÈS
-    # que tout le reste de la chaîne a servi l'`initialize`.
-    from .anon_visibility import AnonymousVisibilityMiddleware
-    instance.add_middleware(AnonymousVisibilityMiddleware())
+    # faces : sur `face_anonyme`, l'allowlist du projet publié, relue à chaque requête ;
+    # ailleurs elle ne masque rien. Une TRANSFORMATION du registre, pas un middleware :
+    # le listage et l'appel résolvent l'outil par elle, un seul contrôle pour les deux.
+    from .anon_visibility import VisibiliteAnonyme
+    instance.add_transform(VisibiliteAnonyme())
 
     logger.info("boot: middleware_chain[%s] %.0f ms", transport,
                 (time.monotonic() - _debut_middlewares) * 1000)
@@ -1240,6 +1236,11 @@ def main():
     from . import egress
     egress.verifier_reglages()
 
+    # Le tableau de bord de l'instance (`OTO_DASHBOARD_CLIENT_IDS`) : non déclaré, les
+    # gestes qui lui sont réservés sont refusés — dit ici, au démarrage.
+    from . import session_tableau_de_bord
+    session_tableau_de_bord.avertir()
+
     # L'ancienne clé de signature (`OTO_MCP_OAUTH_STATE_SECRET_PREVIOUS`), posée le temps
     # d'une rotation : égale à la clé courante, elle refuse le démarrage ici, jamais une
     # rotation qui n'en est pas une en silence. Cf. `cle_de_signature`.
@@ -1373,6 +1374,9 @@ def main():
                 for t in tasks:
                     with contextlib.suppress(asyncio.CancelledError):
                         await t
+                # Les règlements et les lignes de journal des appels en cours : après la
+                # sortie du transport (les deux faces), qui annule ce qui reste.
+                await fin_d_appel.vider()
                 # Le client HTTP partagé de l'embedding de requête (créé à la 1ʳᵉ
                 # recherche, sur cette boucle) : ses connexions se ferment ici.
                 from . import embeddings
