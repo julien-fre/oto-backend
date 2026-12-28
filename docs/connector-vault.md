@@ -524,11 +524,21 @@ plate.
 - `OTO_MCP_TROUSSEAU` illisible ou vide, qui porte `01`, un `key_ref` mal écrit ou une
   valeur vide ; trousseau sans `OTO_MCP_KMS_CLE` ou sans `OTO_MCP_KMS_REGION` ;
   `OTO_MCP_KMS_CLE` ou `OTO_MCP_KMS_REGION` sans trousseau ;
-- clé d'API absente (`LoadCredential=scw-kms`), Key Manager qui refuse (HTTP 4xx), clé
-  ouverte qui ne fait pas 32 octets ;
-- « Key Manager injoignable : clé <id>, région <r> — démarrage refusé » après 3 essais.
+- « accès non fourni » : la clé d'API n'est pas arrivée au processus
+  (`LoadCredential=scw-kms`) ;
+- « droit refusé » (HTTP 401, 403) : clé d'API inactive, ou sans `KeyManagerKeyDecrypt` sur
+  le projet de la clé ;
+- « clé désactivée ou introuvable » (HTTP 404, 409, 410, 412) : l'identifiant ou la région
+  déclarés, ou l'état de la clé ;
+- « demande refusée » (autre 4xx) ; clé ouverte qui ne fait pas 32 octets ;
+- « Key Manager injoignable : clé <début de l'id>…, région <r> — démarrage refusé » après
+  3 essais.
   En bleu/vert, la couleur qui sert garde son trousseau en RAM : la bascule échoue
   proprement, rien ne s'arrête.
+
+Quand une clé enveloppée ne s'ouvre pas, la raison et le geste à faire sont au journal, sur
+la ligne « coffre : REFUS — … », pour le serveur comme pour une commande (la trace qui la
+suit, elle, s'écrit sans message).
 
 **L'ordre de bascule** (chaque étape est réversible jusqu'au retrait de la clé plate) :
 

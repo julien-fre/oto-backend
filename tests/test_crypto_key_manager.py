@@ -12,6 +12,10 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import pathlib
+import re
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -268,7 +272,7 @@ def test_aucune_cle_refuse_de_demarrer(kms, monkeypatch):
 def test_sans_credential_scw_kms_refus_nomme(kms, monkeypatch, tmp_path):
     _mode_kms(monkeypatch)
     (tmp_path / "scw-kms").unlink()
-    with pytest.raises(crypto.TrousseauRefuse, match=r"LoadCredential=scw-kms:/etc/oto-mcp/scw-kms.key"):
+    with pytest.raises(crypto.TrousseauRefuse, match=r"accès non fourni.*LoadCredential=scw-kms:"):
         crypto.charger_trousseau()
     monkeypatch.delenv("CREDENTIALS_DIRECTORY")
     with pytest.raises(crypto.TrousseauRefuse, match=r"aucune clé d'API"):
@@ -280,12 +284,57 @@ def test_un_refus_de_key_manager_ne_se_rejoue_pas(kms, monkeypatch):
     _mode_kms(monkeypatch)
     kms.codes = [403]
     with pytest.raises(crypto.TrousseauRefuse,
-                       match=rf"Key Manager refuse le déchiffrement : clé {CLE_KMS}, "
-                             rf"région {REGION}, HTTP 403 — démarrage refusé") as e:
+                       match=rf"^Key Manager : droit refusé \(HTTP 403, clé {CLE_KMS[:8]}…, "
+                             rf"région {REGION}\) — .* — démarrage refusé$") as e:
         crypto.charger_trousseau()
     assert not isinstance(e.value, crypto.KeyManagerInjoignable)
     assert len(kms.appels) == 1
     assert JETON not in str(e.value) and e.value.__cause__ is None
+
+
+@pytest.mark.parametrize("cas, constat, geste", [
+    ("sans dossier", "accès non fourni", "LoadCredential=scw-kms:"),
+    ("sans fichier", "accès non fourni", "LoadCredential=scw-kms:"),
+    ("vide", "accès non fourni", "LoadCredential=scw-kms:"),
+    (401, "droit refusé", "KeyManagerKeyDecrypt"),
+    (403, "droit refusé", "KeyManagerKeyDecrypt"),
+    (404, "clé désactivée ou introuvable", "la réactiver"),
+    (412, "clé désactivée ou introuvable", "la réactiver"),
+    (400, "demande refusée", "OTO_MCP_TROUSSEAU"),
+    ("injoignable", "injoignable", "sortie réseau"),
+    ("clé courte", "réponse inattendue", "32 octets"),
+])
+def test_un_demarrage_refuse_dit_au_journal_lequel_et_quoi_faire(kms, monkeypatch, tmp_path,
+                                                                 cas, constat, geste):
+    """Le journal d'un vrai processus : la trace y reste sans message (`journal_erreurs`),
+    la raison y est quand même, sans jeton, ni clé, ni identifiant entier."""
+    _mode_kms(monkeypatch)
+    if cas == "sans dossier":
+        monkeypatch.delenv("CREDENTIALS_DIRECTORY")
+    elif cas == "sans fichier":
+        (tmp_path / "scw-kms").unlink()
+    elif cas == "vide":
+        (tmp_path / "scw-kms").write_text("\n")
+    elif cas == "injoignable":
+        kms.codes = [503] * 3
+    elif cas == "clé courte":
+        kms.clair = b"\x01" * 16
+    else:
+        kms.codes = [cas]
+    fini = subprocess.run(
+        [sys.executable, "-c",
+         "from oto_mcp import crypto, journal_erreurs\n"
+         "journal_erreurs.configurer()\n"
+         f"crypto.KMS_API = {crypto.KMS_API!r}\n"
+         "crypto.charger_trousseau()"],
+        cwd=pathlib.Path(__file__).resolve().parents[1], capture_output=True, text=True)
+    journal = fini.stdout + fini.stderr
+    assert fini.returncode == 1
+    assert re.search(r"(TrousseauRefuse|KeyManagerInjoignable) \(message withheld\)", journal)
+    [ligne] = [l for l in journal.splitlines() if "coffre : REFUS" in l]
+    assert constat in ligne and geste in ligne and "démarrage refusé" in ligne
+    for interdit in (JETON, CLE_KMS, DEK_ENVELOPPEE, CLE_PLATE.hex()):
+        assert interdit not in journal
 
 
 def test_une_dek_qui_n_a_pas_32_octets_refuse(kms, monkeypatch):
@@ -309,7 +358,7 @@ def test_injoignable_trois_essais_puis_refus(kms, monkeypatch, caplog):
     kms.codes = [503, 502, 500]
     with caplog.at_level(logging.DEBUG):
         with pytest.raises(crypto.KeyManagerInjoignable,
-                           match=rf"^Key Manager injoignable : clé {CLE_KMS}, région "
+                           match=rf"^Key Manager injoignable : clé {CLE_KMS[:8]}…, région "
                                  rf"{REGION} — démarrage refusé") as e:
             crypto.charger_trousseau()
     assert len(kms.appels) == 3 == crypto.KMS_ESSAIS
