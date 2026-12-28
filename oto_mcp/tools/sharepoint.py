@@ -38,10 +38,11 @@ from fastmcp import FastMCP
 
 from .. import access, file_source
 from ..fichier_borne import SHAREPOINT_FICHIER_MAX, SHAREPOINT_PDF_MAX, sous_plafond
+from ..lost_answer import retry_is_safe
 from ..path_ids import absent_if_blank
 from ._microsoft_graph import bad as _bad, need as _need, raw as _brut
 from ._microsoft_graph import refuse_ignored as _refuse_ignored
-from ._microsoft_graph import client_for, raise_refusal, run, run_write
+from ._microsoft_graph import client_for, raise_refusal, run, run_replayable, run_write
 from .lecture import ACTE, LECTURE
 
 # Read as PDF by default: Graph converts them, and it is the PDF's text that the agent
@@ -155,7 +156,7 @@ def register(mcp: FastMCP) -> None:
         refused for the name the first one took, and that refusal suggests renaming.
         "replace" made twice leaves the same item: nothing to say."""
         if conflict == "replace":
-            return _run(fn)
+            return run_replayable(fn, _LABEL, _CONFLIT)
         return run_write(
             fn, _LABEL, conflict=_CONFLIT, doubt=f"The {quoi}",
             check="list the destination folder (sharepoint_file op='list'). If it is "
@@ -531,7 +532,8 @@ def register(mcp: FastMCP) -> None:
         if op != "update_range":
             raise _bad("op must be 'update_range'.")
         w, drive = _classeur(drive_id, user, item_id, path)
-        r = _run_excel(lambda: w.update_range(drive, _need(sheet, "sheet", op),
-                                              _need(address, "address", op), values,
-                                              item_id=item_id, path=path), ecrire=True)
+        with retry_is_safe():  # the same values in the same cells
+            r = _run_excel(lambda: w.update_range(drive, _need(sheet, "sheet", op),
+                                                  _need(address, "address", op), values,
+                                                  item_id=item_id, path=path), ecrire=True)
         return _plage(r, len(values), False)

@@ -53,6 +53,7 @@ from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 
 from .. import access, file_content, file_source, output_projection
+from ..lost_answer import retry_is_safe
 from ._microsoft_graph import (EXCHANGE_ATTACHMENT_MAX, attachment, bad, cause, client_for,
                                markdown_html, may_be_done, need, raw, read_mailbox,
                                refuse_ignored, run, run_write)
@@ -462,7 +463,8 @@ def register(mcp: FastMCP) -> None:
                         "Sent Items after a few minutes: it did not, and that draft is sent "
                         "by its `draft_id`, never by writing the message again.") from e
                 if not ecrit_a_l_instant and not isinstance(e, OSError):
-                    raise
+                    with retry_is_safe():
+                        raise
                 raise bad(f"The draft {draft_id} was SAVED but sending it failed "
                           f"({cause(e) or e}). Nothing left the mailbox; send that draft by "
                           "its `draft_id`, or leave it for the person.") from e

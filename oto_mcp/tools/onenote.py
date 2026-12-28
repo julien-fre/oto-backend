@@ -26,7 +26,7 @@ from fastmcp import FastMCP
 from .. import output_projection
 from ..path_ids import absent_if_blank
 from ._microsoft_graph import (bad, markdown_html, need, raw, refuse_ignored, run,
-                               run_write, token)
+                               run_replayable, run_write, token)
 from .lecture import ACTE, LECTURE
 
 #: The Microsoft service these tools call: its scopes, its card (`auth/microsoft`).
@@ -300,7 +300,7 @@ def register(mcp: FastMCP) -> None:
                 commande["position"] = position or "after"
             c = _client(group_id, site_id)
             if action == "replace":  # made twice, it leaves the same page
-                _run(lambda: c.update_page(pid, [commande]))
+                run_replayable(lambda: c.update_page(pid, [commande]), _LABEL)
             else:
                 run_write(lambda: c.update_page(pid, [commande]), _LABEL,
                           doubt="The content MAY have been added to the page",
@@ -313,8 +313,9 @@ def register(mcp: FastMCP) -> None:
                            body=body, html=html)
             nid = need(notebook_id, "notebook_id", op)
             c = _client(group_id, site_id)
-            return _section(_run(lambda: c.create_section(nid, nom)))
+            # OneNote wants unique names, here and for a notebook: a second one is refused.
+            return _section(run_replayable(lambda: c.create_section(nid, nom), _LABEL))
         refuse_ignored(op, section_id=section_id, page_id=page_id, notebook_id=notebook_id,
                        title=title, body=body, html=html)
         c = _client(group_id, site_id)
-        return _notebook(_run(lambda: c.create_notebook(nom)))
+        return _notebook(run_replayable(lambda: c.create_notebook(nom), _LABEL))
