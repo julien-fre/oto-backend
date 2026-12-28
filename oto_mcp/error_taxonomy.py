@@ -171,7 +171,7 @@ def outil_de_signature(exc) -> Optional[str]:
 
 def _op_deplacee(exc) -> Optional["outils_retires.Retrait"]:
     """The WRITTEN refusal of an `op` a still-served tool gave to its `<ns>_act`
-    (`outils_retires.OPS_DEPLACEES`), or None. The signature refuses it as an unknown
+    (`outils_retires.OPS_DEPLACEES`) or lost (`OPS_RETIREES`), or None. The signature refuses it as an unknown
     literal (`literal_error` on `op`); FastMCP 3 titles the error `call[<tool>]`, the
     function's name — that is the tool's canonical name, whatever a tenant prefix."""
     err = validation_error_in_chain(exc)
