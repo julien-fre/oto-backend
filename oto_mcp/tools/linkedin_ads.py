@@ -258,6 +258,17 @@ def _client() -> LinkedInAdsClient:
     return li_auth._paquet().LinkedInAdsClient(jeton)
 
 
+def _meme_compte(sub: str, depart: dict) -> None:
+    """Before the replay: a renewed token, of the account the call started on."""
+    from ..auth import linkedin_ads as li_auth
+
+    try:
+        li_auth.access_token_for(sub)
+        li_auth.exiger_le_compte(sub, depart)
+    except RuntimeError as e:
+        raise _bad(str(e))
+
+
 def _run(fn, *, analytics: bool = False):
     from oto.tools.common.errors import UpstreamHTTPError
 
@@ -265,13 +276,17 @@ def _run(fn, *, analytics: bool = False):
 
     sub = access.current_user_sub_or_raise()
     _GARDE.entrer(sub, analytics)
+    depart = None
     for tentative in (1, 2):
         try:
+            if depart is None:
+                depart = li_auth.compte(sub)
             return fn()
         except UpstreamHTTPError as e:
             if e.status_code == 401:
                 li_auth.oublier_jeton(sub)
                 if tentative == 1:
+                    _meme_compte(sub, depart)
                     continue
                 message = ("LinkedIn rejects the authorization (HTTP 401) even with a "
                            "renewed token: reconnect from your connectors, « LinkedIn "

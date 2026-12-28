@@ -3,11 +3,13 @@ VRAIE base, connecteur par connecteur (`credentials_store.remplacer_secret`)."""
 from __future__ import annotations
 
 import base64
+import json
 import threading
+import types
 
 import pytest
 
-from _coffre_relu import ENTITE, TOUS, Amont
+from _coffre_relu import ENTITE, TOUS, Amont, Salesforce
 
 
 @pytest.fixture(params=TOUS, ids=lambda c: c.connecteur)
@@ -136,3 +138,35 @@ def test_remplacer_ne_cree_jamais(cas):
     with _connect() as conn:
         assert not cs.remplacer_secret(conn, *cas.cle, attendu=lu, nouveau="x")
     assert cas.lire() is None and ENTITE[0] == "member"
+
+
+@pytest.mark.parametrize("cas", [Salesforce], indirect=True, ids=["salesforce"])
+@pytest.mark.parametrize("compte", ["A", "B"], ids=["même compte", "autre compte"])
+def test_le_compte_au_second_envoi(cas, compte):
+    """Le second envoi d'une requête, selon le compte de la ligne."""
+    from oto_mcp.tools import salesforce_session as m
+
+    rc = types.SimpleNamespace(entity_type=ENTITE[0], entity_id=ENTITE[1], account="",
+                               fields=json.loads(cas.secret("RT1")))
+    session = m.Session(rc)
+    envois: list = []
+
+    def request(method, url, headers, **k):
+        envois.append(headers["Authorization"])
+        premier = len(envois) == 1
+        if premier:
+            cas.poser("NEUF", compte)
+        return types.SimpleNamespace(status_code=401 if premier else 204, headers={},
+                                     content=b"", text="", is_redirect=False,
+                                     raise_for_status=lambda: None)
+    cas.http.request = request
+    client = session.brancher(cas.lib.SalesforceClient(
+        client_id="ci", client_secret="cs", refresh_token="RT1",
+        on_refresh=session.recu, session=cas.http))
+    if compte == "A":
+        client._request("POST", "sobjects/Account/", json={})
+        assert envois == ["Bearer AT-RT1", "Bearer AT-NEUF"]
+    else:
+        with pytest.raises(m.SalesforceConnectionChanged):
+            client._request("POST", "sobjects/Account/", json={})
+        assert envois == ["Bearer AT-RT1"] and cas.amont.recus == ["RT1"]
