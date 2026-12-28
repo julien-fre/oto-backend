@@ -20,6 +20,11 @@ il se compte (`compter_anciens`) et n'entre dans la règle que par `reprendre_an
 la maintenance ne joue que sur un réglage explicite. Seule la suppression de sa page, un
 geste de la personne, le vide sans attendre.
 
+**Le réglage d'installation `OTO_CONTENUS_REDUITS`** (`contenus_reduits`). Éteint, un travail
+garde tout, vocabulaire compris, et la suppression de sa page n'y touche pas. Sa marque est
+`ENTIERE` : les vidages d'ici le tiennent pour un travail d'avant la règle, mais son AUDIO
+s'efface comme celui de tout travail fini (`sort_des_audios`), réglage allumé ou non.
+
 `updated_at` ne bouge dans aucun de ces vidages : il date la fin du travail.
 """
 from __future__ import annotations
@@ -27,18 +32,19 @@ from __future__ import annotations
 import json
 from typing import Iterable
 
-from .. import transcript
+from .. import contenus_reduits, transcript
 from ._conn import _connect, transaction_d_ecriture
 
 #: Combien de jours un travail fini garde de quoi être relu en détail.
 RETENTION_JOURS = 7
 
-#: La clé de `result` qui dit où est le texte, et ses trois valeurs.
+#: La clé de `result` qui dit où est le texte, et ses valeurs. `ENTIERE` : le travail a fini
+#: réglage éteint, réussi ou non, et garde tout ; seul son audio suit la règle.
 CONSERVATION = "conservation"
-PAGE, COPIE, ECHEC = "page", "copie", "echec"
+PAGE, COPIE, ECHEC, ENTIERE = "page", "copie", "echec", "entiere"
 
 #: Une seconde clé de `result`, posée par le seul échec d'un travail
-#: (`db/transcription._RESULTAT_ECHEC`) : l'audio effacé garde une ancienne version, à retirer
+#: (`resultat_d_un_echec`) : l'audio effacé garde une ancienne version, à retirer
 #: au terme. `reprendre_anciens` ne la pose pas : l'audio d'un travail d'avant n'est jamais
 #: atteint. Elle part quand le retrait est demandé.
 AUDIO_ECHOUE = "audio_echoue"
@@ -50,7 +56,9 @@ ERREUR_ECHUE = "Échec ; son détail n'est plus gardé."
 LOT = 200
 
 _FINI = "j.status IN ('done', 'failed')"
-_MARQUE = f"COALESCE(j.result ? '{CONSERVATION}', false)"
+# Fini sous la règle ; et, pour l'audio seul, fini depuis qu'elle existe, réglage éteint compris.
+_MARQUE = f"COALESCE(j.result->>'{CONSERVATION}' <> '{ENTIERE}', false)"
+_AUDIO_SUIVI = f"COALESCE(j.result ? '{CONSERVATION}', false)"
 _ECHU = "j.updated_at < NOW() - make_interval(days => %(jours)s)"
 # Il reste un détail à vider : le nom du fichier est obligatoire à la création, il tombe
 # avec les autres.
@@ -66,11 +74,17 @@ _VIDER_DETAIL = (
     "  #- '{page,title}' #- '{page,url}'")
 
 
+def resultat_d_un_echec() -> str:
+    """Un travail échoué n'a pas de résultat : seulement les marques de sa conservation."""
+    marque = ECHEC if contenus_reduits.actif() else ENTIERE
+    return json.dumps({CONSERVATION: marque, AUDIO_ECHOUE: True})
+
+
 def vider_des_pages(conn, page_ids: list[int]) -> int:
     """Les pages `page_ids` disparaissent : rien de leur transcription ne reste sur les
     travaux qui les ont écrites, marqués ou non ; ils le sont tous ensuite. Dans la
-    transaction de l'appelant."""
-    if not page_ids:
+    transaction de l'appelant. Sans effet si l'installation garde les contenus entiers."""
+    if not page_ids or not contenus_reduits.actif():
         return 0
     return conn.execute(
         f"UPDATE transcription_jobs j SET transcript = NULL, {_VIDER_DETAIL} "
@@ -225,7 +239,7 @@ def sort_des_audios(cles: Iterable[str]) -> dict[str, list[str]]:
     with _connect() as conn:
         etats = {r["audio_key"]: r["etat"] for r in conn.execute(
             f"SELECT j.audio_key, CASE WHEN NOT {_FINI} THEN 'vivant' "
-            f"       WHEN {_MARQUE} THEN 'fini' ELSE 'ancien' END AS etat "
+            f"       WHEN {_AUDIO_SUIVI} THEN 'fini' ELSE 'ancien' END AS etat "
             "  FROM transcription_jobs j WHERE j.audio_key = ANY(%s)", (cles,)).fetchall()}
     out: dict[str, list[str]] = {"vivant": [], "fini": [], "ancien": [], "sans_travail": []}
     for cle in cles:

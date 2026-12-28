@@ -60,14 +60,16 @@ Ils sont ici, chacun nommé, chacun jouable seul :
     oto-mcp maintenance emails-planifies  réduit les emails planifiés finis depuis 7 jours
                                           (envoyés) ou 30 (échoués, annulés) ; ceux finis
                                           avant cette règle sont COMPTÉS, pas touchés, tant
-                                          qu'OTO_EMAILS_PLANIFIES_ANCIENS n'est pas posé
+                                          qu'OTO_EMAILS_PLANIFIES_ANCIENS n'est pas posé ;
+                                          rien n'est réduit sans OTO_CONTENUS_REDUITS
     oto-mcp maintenance higgsfield-jobs facture les travaux Higgsfield de la clé plateforme
                                           aboutis que personne n'a relus, sous l'org qui
                                           les a soumis
     oto-mcp maintenance transcriptions  durée de conservation des travaux de
                                           transcription ; les travaux finis avant cette
                                           règle sont COMPTÉS, pas touchés, tant que
-                                          OTO_TRANSCRIPTIONS_ANCIENNES n'est pas posé
+                                          OTO_TRANSCRIPTIONS_ANCIENNES n'est pas posé ;
+                                          rien n'est vidé sans OTO_CONTENUS_REDUITS
     oto-mcp maintenance transcriptions-audio  l'audio de travail resté après la fin de
                                           son travail — même réglage pour les anciens
     oto-mcp maintenance all           ceux du timer quotidien, dans l'ordre
@@ -1002,8 +1004,12 @@ def emails_planifies(*, dry_run: bool = False) -> dict:
     les durées et la règle).
 
     Ceux finis AVANT cette règle sont comptés à chaque passage (`anciens`), et n'y entrent
-    que si `OTO_EMAILS_PLANIFIES_ANCIENS` est posé."""
+    que si `OTO_EMAILS_PLANIFIES_ANCIENS` est posé. Sans `OTO_CONTENUS_REDUITS`, rien n'est
+    réduit, ce second réglage posé ou non."""
+    from . import contenus_reduits
     from .db import conservation_emails as c
+    if not contenus_reduits.actif():
+        return {"contenus_reduits": False, "anciens": c.compter_anciens()}
     ouvert = os.environ.get("OTO_EMAILS_PLANIFIES_ANCIENS", "").strip().lower() in (
         "1", "true", "yes", "on")
     out: dict = {"jours": dict(c.JOURS), "anciens_ouvert": ouvert, "anciens": c.compter_anciens()}
@@ -1028,8 +1034,12 @@ def transcriptions(*, dry_run: bool = False) -> dict:
 
     Les travaux finis AVANT cette règle n'en portent pas la marque : ils sont comptés à
     chaque passage (`anciens`), et n'y entrent que si `OTO_TRANSCRIPTIONS_ANCIENNES` est
-    posé. `--dry-run` détaille ce que ce réglage ferait d'eux, réglage posé ou non."""
+    posé. `--dry-run` détaille ce que ce réglage ferait d'eux, réglage posé ou non. Sans
+    `OTO_CONTENUS_REDUITS`, rien n'est vidé, l'un ou l'autre posé ou non."""
+    from . import contenus_reduits
     from .db import conservation_transcriptions as c
+    if not contenus_reduits.actif():
+        return {"contenus_reduits": False, "anciens": c.compter_anciens()}
     ouvert = _transcriptions_anciennes()
     out: dict = {"retention_days": c.RETENTION_JOURS, "anciens_ouvert": ouvert}
     if dry_run:

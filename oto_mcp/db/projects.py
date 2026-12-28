@@ -1605,7 +1605,7 @@ def delete_doc(doc_id: int) -> int:
     supprimer une page retire ses liens sortants ET les mentions vers elle. Les favoris
     d'org des pages retirées partent dans la même transaction (`favoris.purger`), et ce
     que les travaux de transcription gardaient de ces pages aussi
-    (`conservation_transcriptions.vider_des_pages`).
+    (`conservation_transcriptions.vider_des_pages`), si l'installation réduit les contenus gardés.
     """
     with _connect() as conn, conn.transaction():
         rows = conn.execute(

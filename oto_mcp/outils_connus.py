@@ -9,7 +9,11 @@ se réduit à `unknown_tool`.
 tout ce qui est monté, y compris masqué, désactivé, d'un connecteur privé ou non installé, ou
 d'un serveur monté sous celui-ci. Un ancien nom et un nom au préfixe d'un tenant valent leur
 outil. S'il ne se lit pas (`Catalogue.illisible`), l'appel suit son cours : sa ligne ne garde
-que le nom de l'outil et le nombre de ses champs, et de l'erreur que sa nature.
+que le nom de l'outil et le nombre de ses champs, et de l'erreur que sa nature. Un outil de
+messagerie se reconnaît alors à sa déclaration (`journal_messages`), si l'installation garde
+les messages entiers (`contenus_reduits`) : sa ligne suit la règle ordinaire.
+
+Pour un outil inconnu, ce réglage ne change rien : rien n'y distingue un message d'un secret.
 
 **Un appel cité** plus profond dans les arguments (relais dans un relais, corps et étapes d'une
 recette, tour d'un déroulé) suit la même règle s'il vise un outil inconnu : ses valeurs, et
@@ -169,6 +173,8 @@ async def reduire(context: Any) -> Optional[Reduit]:
     connus = await catalogue(context, outil, *vises.values())
     if connus is None:
         return None
+    if connus.illisible:
+        connus = _avec_la_messagerie(connus, outil, outil_vise(outil, recus))
     if connus.inconnu(outil):
         return Reduit(connus.nom(outil), connus.arguments(recus) or None,
                       None if connus.illisible else ERREUR)
@@ -192,6 +198,15 @@ async def reduire(context: Any) -> Optional[Reduit]:
         out["recipe"] = str({"tool": connus.nom(corps["tool"]),
                              "arguments": connus.arguments(corps.get("arguments"))})
     return Reduit(outil, out)
+
+
+def _avec_la_messagerie(connus: Catalogue, outil: str, vise: Optional[str]) -> Catalogue:
+    """Catalogue illisible, messages gardés entiers : `outil` et sa cible `vise` valent
+    connus si la cible est un outil de messagerie, dont les secrets sont déclarés."""
+    from . import contenus_reduits, journal_messages
+    if contenus_reduits.actif() or not journal_messages.champs(vise):
+        return connus
+    return replace(connus, noms=frozenset((outil, vise)))
 
 
 async def sans_les_cites(connus: Catalogue, context: Any, outil: str, recus: dict) -> dict:

@@ -12,6 +12,8 @@ import pytest
 from oto_mcp import calllog, outils_connus
 from oto_mcp.tools import meta
 
+pytestmark = pytest.mark.usefixtures("contenus_deux_positions")
+
 VALEUR = "valeur-d-essai-0123456789"
 CLE = "sk_live_abcdefgh"
 #: `secret` et `op` sont des champs qu'un outil du banc déclare ; `cadre` non.

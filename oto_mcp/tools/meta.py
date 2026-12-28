@@ -424,7 +424,8 @@ async def executer_cible(tool, sub: Optional[str], name: str, demande: str,
         # path, upstream URL fragment, technical id) went up as is to the
         # agent, whereas the same tool called normally sees its message
         # scrubbed (oto-backend#566).
-        ok, err, echec = False, calllog.erreur_journalisable(name, e, args), e
+        ok, err, echec = False, calllog.erreur_journalisable(
+            name, e, args, relaye=True), e
         # The envelope's row reads the served message back: it keeps the target's trace,
         # carried up below with the rest of the record.
         calllog.noter_refus_de_la_cible(target_trace, name, e, args)

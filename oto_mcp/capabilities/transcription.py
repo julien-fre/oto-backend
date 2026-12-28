@@ -33,7 +33,7 @@ from pydantic import BaseModel
 from .. import access, db, file_source, media_store
 from .. import transcript as _transcript
 from ..crypto import encrypt as _encrypt
-from ..db.conservation_transcriptions import CONSERVATION, PAGE
+from ..db.conservation_transcriptions import CONSERVATION, ENTIERE, PAGE
 from . import _refus_de_depense
 from . import projects as _projects
 from ._authz import SUB_ONLY
@@ -138,12 +138,13 @@ def _page_lisible(sub: str, job: dict) -> Optional[dict]:
 def _resultat(sub: str, job: dict, *, transcript: bool) -> dict:
     """Le résultat d'un travail abouti. Sa page se lit À LA PAGE : titre, adresse, et le
     texte des tours quand le travail n'en garde que les repères. Un travail d'avant cette
-    règle (sans marque de conservation) se rend tel qu'il est rangé."""
+    règle (sans marque de conservation), ou d'une installation qui garde les contenus entiers,
+    se rend tel qu'il est rangé."""
     from .docs import view
     out = dict(job["result"] or {})
     conservation = out.pop(CONSERVATION, None)
     tours = job.get("transcript")
-    if conservation is not None:
+    if conservation not in (None, ENTIERE):
         page = _page_lisible(sub, job)
         out["page"] = page and {"id": page["id"], "project_id": page["project_id"],
                                 "title": page["title"], "url": view.doc_url(sub, page)}
@@ -249,10 +250,10 @@ class TranscriptionTurn(BaseModel):
 
 class TranscriptionJob(BaseModel):
     """Les champs du résultat n'existent que sur `done`, `error` que sur `failed`.
-    Le texte vit dans la page : `transcript` le relit là, et vaut `null` si la page a été
+    Une instance qui réduit les contenus gardés relit `transcript` dans la page ; il vaut `null` si la page a été
     supprimée ou réécrite au point qu'un tour ne s'y retrouve plus (`page` vaut alors
-    `null` ou porte le texte à jour). Sept jours après la fin, `filename` est vide et le
-    détail d'un échec n'est plus donné."""
+    `null` ou porte le texte à jour) ; sept jours après la fin, `filename` est vide et le
+    détail d'un échec n'est plus donné. Une autre rend toujours ce que le travail a gardé."""
     job_id: int
     project_id: int
     status: Literal["pending", "running", "done", "failed"]

@@ -19,6 +19,8 @@ from oto_mcp import (db, fichiers_echus, maintenance, media_store, objets_a_reti
 from oto_mcp.capabilities import transcription as cap
 from oto_mcp.db._conn import _connect
 
+pytestmark = pytest.mark.usefixtures("contenus_deux_positions")
+
 SUB = "sub-audio"
 REPONSE = {"text": "Bonjour. Entendu.", "usage": {"prompt_audio_seconds": 9}, "segments": [
     {"speaker_id": "a", "start": 0.0, "end": 4.5, "text": "Bonjour."},
@@ -169,7 +171,8 @@ def _corps(page_id, corps):
 @pytest.mark.parametrize("geste", [
     db.delete_doc, lambda p: _corps(p, ""), lambda p: _corps(p, "Réécrite.")],
     ids=["supprimee", "videe", "reecrite"])
-def test_une_page_qui_ne_se_relit_pas_garde_l_ancienne_version(s3, pid, monkeypatch, geste):
+def test_une_page_qui_ne_se_relit_pas_garde_l_ancienne_version(
+        s3, pid, monkeypatch, geste, request, contenus_deux_positions):
     jid, cle, autre = _deposer(s3, pid)
     garder = w._a_garder
 
@@ -179,17 +182,23 @@ def test_une_page_qui_ne_se_relit_pas_garde_l_ancienne_version(s3, pid, monkeypa
         return out
     monkeypatch.setattr(w, "_a_garder", _puis_la_personne)
     w._transcribe_batch()
-    assert _lu(jid)["status"] == "done" and _efface_ordinaire(s3, cle, autre)
+    assert _lu(jid)["status"] == "done"
+    if "reecrite" in request.node.callspec.id and not contenus_deux_positions:
+        # Le travail porte tout le texte : la page réécrite ne lui enlève rien.
+        assert _lu(jid)["transcript"][0]["text"] == "Bonjour." and cle not in s3.versions
+    else:
+        assert _efface_ordinaire(s3, cle, autre)
 
 
-def test_une_page_supprimee_apres_l_enregistrement_ne_casse_rien(s3, pid):
+def test_une_page_supprimee_apres_l_enregistrement_ne_casse_rien(
+        s3, pid, contenus_deux_positions):
     jid, cle, _ = _deposer(s3, pid)
     s3.refus["DeleteObjectVersion"] = 1
     w._transcribe_batch()
     db.delete_doc(int(_lu(jid)["page"]["id"]))
     _echeance()
     fichiers_echus.reprendre()
-    assert _lu(jid)["page"] is None and cle not in s3.versions
+    assert (_lu(jid)["page"] is None) is contenus_deux_positions and cle not in s3.versions
 
 
 # ── Échouée ─────────────────────────────────────────────────────────────────────────

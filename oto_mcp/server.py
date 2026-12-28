@@ -1139,6 +1139,11 @@ def main():
     from .config import verifier_anciens_domaines
     verifier_anciens_domaines()
 
+    # Durée et contenu des copies gardées (`OTO_CONTENUS_REDUITS`) : illisible, refus ici ;
+    # l'état retenu s'écrit au journal.
+    from . import contenus_reduits
+    contenus_reduits.verifier_reglage()
+
     # Error tracking Sentry — AVANT tout build d'app : l'intégration Starlette
     # patche au moment de l'init. No-op si OTO_SENTRY_DSN absent.
     from .sentry_setup import init_sentry

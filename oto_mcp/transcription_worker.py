@@ -23,7 +23,9 @@ la page enregistrée et relue (`_conclure`) ; après un échec, il est effacé e
 version part sept jours après, la nuit (`_purger`, `AUDIO_ECHOUE`). La clé chiffrée et le vocabulaire
 ne restent pas non plus : chaque `mark_transcription_job_*` les vide dans la même écriture que le statut
 final. Le texte, lui, n'est gardé sur le travail que si la page ne le porte pas en entier
-(`_a_garder` ; durées : `db/conservation_transcriptions.py`).
+(`_a_garder` ; durées : `db/conservation_transcriptions.py`). Une installation qui garde les
+contenus entiers (`contenus_reduits`) laisse texte et vocabulaire sur le travail ; l'audio et
+la clé partent de même.
 
 **Hors de la boucle d'événements**, comme les autres workers (`docs/event-loop-perf.md`) :
 le tour est SYNC, passé par `run_in_threadpool`.
@@ -38,10 +40,10 @@ from datetime import datetime, timezone
 
 from starlette.concurrency import run_in_threadpool
 
-from . import db, media_store, transcript
+from . import contenus_reduits, db, media_store, transcript
 from .crypto import decrypt as _decrypt
 from .db._conn import transaction_d_ecriture
-from .db.conservation_transcriptions import CONSERVATION, COPIE, PAGE
+from .db.conservation_transcriptions import CONSERVATION, COPIE, ENTIERE, PAGE
 from .journal_erreurs import type_de
 
 logger = logging.getLogger(__name__)
@@ -105,7 +107,10 @@ def _purger(audio_key: str, jid: int) -> None:
 def _a_garder(page_id: int, tours: list[dict]) -> tuple[str, list[dict]]:
     """Où est le texte, et ce que le travail en garde. La page est RELUE telle que rangée :
     si elle rend chaque tour mot pour mot, le travail n'en garde que les repères (qui, de
-    quand à quand) ; sinon il garde tout, jusqu'à la suppression de la page."""
+    quand à quand) ; sinon il garde tout, jusqu'à la suppression de la page. Une installation
+    qui garde les contenus entiers ne lit pas la page : tout reste."""
+    if not contenus_reduits.actif():
+        return ENTIERE, tours
     page = db.get_doc_by_id(page_id)
     if page is not None and transcript.recomposer(page["body_md"] or "", tours) == tours:
         return PAGE, transcript.reperes(tours)

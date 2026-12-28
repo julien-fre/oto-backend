@@ -716,6 +716,7 @@ def _lu(rest, jid):
     return rest._read(_ctx(), rest.TranscriptionReadInput(job_id=jid))
 
 
+@pytest.mark.usefixtures("contenus_reduits")
 def test_le_travail_ne_garde_pas_les_mots_que_la_page_porte(rest, monde):
     jid, job = _abouti(rest, monde)
     assert [t["text"] for t in job["transcript"]] == ["", ""]
@@ -723,6 +724,7 @@ def test_le_travail_ne_garde_pas_les_mots_que_la_page_porte(rest, monde):
     assert "conservation" not in _lu(rest, jid), "la marque ne se sert pas"
 
 
+@pytest.mark.usefixtures("contenus_reduits")
 def test_une_page_incomplete_laisse_sa_copie_au_travail(rest, monde, monkeypatch):
     from oto_mcp import db
     creer = db.create_doc
@@ -733,6 +735,7 @@ def test_une_page_incomplete_laisse_sa_copie_au_travail(rest, monde, monkeypatch
     assert _lu(rest, jid)["transcript"] == job["transcript"]
 
 
+@pytest.mark.usefixtures("contenus_reduits")
 def test_les_tours_suivent_la_page_corrigee(rest, monde):
     jid, _ = _abouti(rest, monde)
     page = monde["pages"][0]
@@ -746,6 +749,7 @@ def test_les_tours_suivent_la_page_corrigee(rest, monde):
     assert out["transcript"] is None and out["page"]["title"] == "Visite"
 
 
+@pytest.mark.usefixtures("contenus_reduits")
 def test_une_page_supprimee_ou_passee_dans_un_projet_illisible_ne_rend_rien(
         rest, monde, monkeypatch):
     from oto_mcp import db, ownership

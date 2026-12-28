@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("contenus_reduits")
+
 CONTENU = ("to_email", "cc", "subject", "body_html", "reply_to")
 VIDE = {"to_email": "", "cc": None, "subject": "", "body_html": "", "reply_to": None}
 PLEIN = {"to_email": "a@exemple.test", "cc": ["b@exemple.test"], "subject": "objet",

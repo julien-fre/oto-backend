@@ -265,9 +265,11 @@ def test_sans_agent_vu_rien_n_est_lu(base, monkeypatch):
     assert vu["requetes"] == 0
 
 
-def test_un_destinataire_en_empreinte_compte_comme_en_clair(base, effets, monkeypatch):
-    """Le journal garde d'un destinataire une empreinte (`journal_messages`) : la même
-    valeur en a une seule, deux valeurs deux ; un appel relayé rejoint l'appel direct."""
+def test_un_destinataire_en_empreinte_compte_comme_en_clair(
+        base, effets, monkeypatch, contenus_deux_positions):
+    """Le journal garde d'un destinataire une empreinte (`journal_messages`) si
+    `OTO_CONTENUS_REDUITS=1`, sa valeur sinon : la même en a une seule, deux valeurs deux ;
+    un appel relayé rejoint l'appel direct."""
     from oto_mcp import calllog, db, time_saved, tool_registry
     monkeypatch.setitem(tool_registry._EFFETS, "crisp_act", "act")
     a, b = "un@exemple.test", "deux@exemple.test"
@@ -284,7 +286,7 @@ def test_un_destinataire_en_empreinte_compte_comme_en_clair(base, effets, monkey
                 (run, "crisp_act", ligne(email), True, minutes, "mcp")]
 
     assert ligne(a)["email"] == ligne(a)["email"] != ligne(b)["email"]
-    assert a not in json.dumps([ligne(a), relaye("r", a, 0)])
+    assert (a not in json.dumps([ligne(a), relaye("r", a, 0)])) is contenus_deux_positions
     # Tous les appels à la même minute : le même jour, quelle que soit l'heure de l'essai.
     _poser(base, [(ORG, {"trigger_id": 5}, "done", 9, "r1"),
                   (ORG, {"trigger_id": 5}, "done", 8, "r2")],
