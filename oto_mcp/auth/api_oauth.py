@@ -556,7 +556,9 @@ def _changee() -> "ApiOAuthRefused":
 def _meme_connexion(avant: dict, apres: dict) -> None:
     """Refuses when the row, replaced during the call, is another sign-in. A renewal keeps
     `meta` whole; a new sign-in dates its own (`connected_at`), and nothing says it is the
-    same account."""
+    same account. The same secret proves it: a key set by hand carries no date."""
+    if avant.get("secret") and avant["secret"] == apres.get("secret"):
+        return
     if not all(ligne_relue.meme_compte(avant.get("meta"), apres.get("meta"), cle,
                                        inconnu=False) for cle in ("api_app", "connected_at")):
         raise _changee()
