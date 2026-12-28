@@ -703,15 +703,17 @@ def job_of_org(org_id: int, job_id: int) -> Optional[dict]:
         ).fetchone()
 
 
-def run_results(run_ids: Iterable[str]) -> dict[str, dict]:
+def run_results(run_ids: Iterable[str], sub: str, org_id: int) -> dict[str, dict]:
     """`{run_id: {outcome, note}}` — ce que l'agent a conclu (`run_finish`), en une
-    requête sur la clé primaire."""
+    requête sur la clé primaire. Seulement les runs de `sub` dans `org_id` : un travail
+    qui nomme un run ne donne pas à le lire."""
     ids = sorted({r for r in run_ids if r})
     if not ids:
         return {}
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT run_id, outcome, note FROM runs WHERE run_id = ANY(%s)", (ids,)
+            "SELECT run_id, outcome, note FROM runs "
+            "WHERE run_id = ANY(%s) AND sub = %s AND org_id = %s", (ids, sub, int(org_id))
         ).fetchall()
     return {r["run_id"]: {"outcome": r["outcome"], "note": r["note"]} for r in rows}
 
