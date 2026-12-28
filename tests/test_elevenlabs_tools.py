@@ -950,3 +950,11 @@ def test_the_shared_key_keeps_its_own_text_limit(client, platform):
     with pytest.raises(McpError, match="text_too_long"):
         _tool("elevenlabs_act")(**SPEECH, text="a" * 30_000, timestamps=True)
     assert not client.method_calls
+
+
+def test_the_description_gives_the_limit_of_a_timed_speech(client):
+    from oto_mcp.tools import elevenlabs as E
+    tools = {t.name: t for t in asyncio.run(_mcp().list_tools())}
+    said = " ".join(tools["elevenlabs_act"].description.split())
+    assert f"at most {E.MAX_TIMED_CHARS:,} characters per call on any key" in said
+    assert E.AUDIO_TOO_LARGE in said
