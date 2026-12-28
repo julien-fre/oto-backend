@@ -44,6 +44,16 @@ def _colonne(c) -> bool:
         "AND column_name = 'acts_as_off'").fetchall())
 
 
+def _noms(c) -> int:
+    """Les colonnes de `db/app_ecrivains.py`, toutes nullables et sans défaut."""
+    return c.execute(
+        "SELECT count(*) AS n FROM information_schema.columns "
+        "WHERE table_name IN ('apps', 'app_revisions') AND is_nullable = 'YES' "
+        "AND column_default IS NULL AND column_name IN ('manifest_by', 'html_by', "
+        "'writers_at', 'draft_manifest_by', 'draft_html_by', 'draft_writers_at')"
+        ).fetchone()["n"]
+
+
 def _lecture(c, app, ns, access, n, jour="2026-12-27") -> None:
     c.execute("INSERT INTO app_reads (app_id, day, ns_id, sub, access, row_reads, "
               "aggregate_reads, rows_served) VALUES (%s, %s, %s, %s, %s, %s, 1, %s)",
@@ -68,7 +78,7 @@ def test_aller_retour_puis_rejeu(live, pg_module_dsn):
                              html="", thumbnail=None, by=SUB)["id"])
     command.stamp(_alembic(), _REVISION)
     with _connexion(pg_module_dsn) as c:
-        assert _check(c) == (_ELARGI, True) and _colonne(c)      # une base neuve
+        assert _check(c) == (_ELARGI, True) and _colonne(c) and _noms(c) == 8      # une base neuve
         _lecture(c, app, ns, "own", 1)
         _lecture(c, app, ns, "lent", 2)
         _lecture(c, app, ns, "app", 4)
@@ -78,13 +88,13 @@ def test_aller_retour_puis_rejeu(live, pg_module_dsn):
     apres = {("2026-12-27", "own"): (3, 2, 30), ("2026-12-27", "app"): (4, 1, 40),
              ("2026-12-26", "own"): (3, 1, 30)}
     with _connexion(pg_module_dsn) as c:
-        assert _check(c) == (_AVANT, True) and not _colonne(c)
+        assert _check(c) == (_AVANT, True) and not _colonne(c) and _noms(c) == 0
         assert _compteurs(c, app) == apres
         with pytest.raises(psycopg.errors.CheckViolation):
             _lecture(c, app, ns, "lent", 1)
 
     command.upgrade(_alembic(), _REVISION)
     with _connexion(pg_module_dsn) as c:
-        assert _check(c) == (_ELARGI, True) and _colonne(c)
+        assert _check(c) == (_ELARGI, True) and _colonne(c) and _noms(c) == 8
         assert _compteurs(c, app) == apres                       # rien n'est réécrit
         _lecture(c, app, ns, "lent", 1)

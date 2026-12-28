@@ -1263,6 +1263,7 @@ def _app_sur_la_ligne(ctx: ResolvedCtx, inp: AppInput, row: dict) -> dict:
             # vignette, la carte, n'en font pas partie.
             V.ecrire(ctx, row, expected_rev=inp.expected_rev, manifest=manifest,
                      html=old["html"], auteur_ou_refus=_devenir_auteur_ou_refus, auteur=a,
+                     noms=db.app_ecrivains.d_une_revision(row, old),
                      **({"fichiers": old["files"]} if old.get("files") else {}))
             return {"app": _view(sub, row), "target": "draft",
                     "draft": V.resume(db.app_versions.draft(row["id"])), **extra}
@@ -1271,6 +1272,7 @@ def _app_sur_la_ligne(ctx: ResolvedCtx, inp: AppInput, row: dict) -> dict:
         changed = _update(sub, row, inp.expected_rev, auteur=a, title=old["title"],
                           manifest=manifest, html=old["html"], thumbnail=old["thumbnail"],
                           published=True, note=V._note(inp.note),
+                          noms=db.app_ecrivains.d_une_revision(row, old),
                           **({"fichiers": old["files"]} if old.get("files") else {}))
         return {"app": _view(sub, changed), "target": "live",
                 **_avec(extra, _avertir_pret(row, changed))}
@@ -1340,7 +1342,8 @@ def _app_sur_la_ligne(ctx: ResolvedCtx, inp: AppInput, row: dict) -> dict:
                      geste="op=update")
     changed = _update(sub, row, inp.expected_rev, auteur=a,
                       title=inp.title.strip() if inp.title else None,
-                      manifest=manifest, html=inp.html, thumbnail=thumb)
+                      manifest=manifest, html=inp.html, thumbnail=thumb,
+                      html_entier=inp.html is not None)
     return {"app": _view(sub, changed), "target": "live",
             **_avec(extra, _avertir_pret(row, changed))}
 
@@ -1802,7 +1805,8 @@ def _update_brouillon(ctx: ResolvedCtx, row: dict, inp: AppInput,
     carte = inp.title is not None or thumb is not ...
     a_carte = _devenir_auteur_ou_refus(ctx, row) if carte else None
     V.ecrire(ctx, row, expected_rev=inp.expected_rev, manifest=manifest, html=inp.html,
-             auteur_ou_refus=_devenir_auteur_ou_refus, auteur=auteur_du_manifeste)
+             auteur_ou_refus=_devenir_auteur_ou_refus, auteur=auteur_du_manifeste,
+             html_entier=inp.html is not None)
     if carte:
         avant = row
         row = _update(ctx.sub, row, None, auteur=a_carte,

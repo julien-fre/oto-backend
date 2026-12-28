@@ -884,8 +884,17 @@ fait et jamais plus que lui : l'écran, un agent et l'API ont le même résultat
   et n'est pas suspendue, le standard de sécurité quand l'instance l'exige.
 - **Sur une version connue** : l'appelant passe `expected_rev` (la rev qu'il a lue), ou il
   a ÉCRIT la version en ligne (`a_ecrit`) — il en est à la fois l'écrivain (`edited_by`)
-  et l'auteur (`updated_by`). Chacun seul peut désigner qui n'a changé que le titre d'une
-  app dont le contenu est d'un autre.
+  et l'auteur (`updated_by`), et il en a envoyé le MANIFESTE (`manifest_by`). Les deux
+  premiers seuls peuvent désigner qui n'a changé que le titre, ou retouché le HTML, d'une
+  app dont un autre venait d'élargir le manifeste.
+- **Qui a écrit quoi** (`db/app_ecrivains.py`, posé par le seul point d'écriture de l'état
+  vivant) : `manifest_by` = qui a envoyé le manifeste en ligne (le renvoyer tel quel ne le
+  reprend pas) ; `html_by` = qui a envoyé le HTML entier (`op=update`) et l'a seul
+  retouché depuis — retoucher celui d'un autre (`patch`, ses fichiers) le laisse sans nom. Une publication reprend ceux du
+  brouillon, une restauration ceux de la version gardée. Un nom ne se lit que si
+  `writers_at` répond à `updated_at` : un code qui ignore ces colonnes le périme en
+  écrivant. Pas su = pas l'appelant, sauf une app que son créateur est À COUP SÛR seul à
+  avoir jamais écrite (`seul` : aucune révision d'un autre, aucune purgée, jamais publiée).
 - **Un prêt impossible n'annule ni ne fait échouer le partage** : la réponse dit pourquoi.
 - **Un prêt SUSPENDU n'est jamais renouvelé par un partage** tant que sa personne peut
   prêter : partager n'approuve pas ce qu'un autre a changé (`not_approved`).

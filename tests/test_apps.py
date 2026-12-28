@@ -52,6 +52,8 @@ def seams(monkeypatch):
     # Le rôle Use (`contributor`) : aucun par défaut ; `can_use` suit alors `can_edit`.
     monkeypatch.setattr(ownership, "has_role_grant", lambda sub, t, rid, roles: False)
     monkeypatch.setattr(db.apps, "get", lambda i: dict(ROW, id=i) if i == 5 else None)
+    # Personne n'est dit à coup sûr seul à avoir écrit l'app (`db/app_ecrivains.py`).
+    monkeypatch.setattr(db.app_ecrivains, "seul", lambda *a: None)
     # Aucun brouillon par défaut : une app d'avant, publiée à chaque écriture.
     monkeypatch.setattr(db.app_versions, "draft", lambda i: None)
     monkeypatch.setattr(db.apps, "create",

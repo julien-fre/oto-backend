@@ -42,10 +42,14 @@ def pret_vivant(row: dict) -> bool:
 
 
 def a_ecrit(sub: str, row: dict) -> bool:
-    """`sub` a-t-il écrit la version en ligne ? Il faut en être l'écrivain (`edited_by`)
-    ET l'auteur (`updated_by`) : chacun seul peut désigner qui n'a changé que le titre
-    d'une app dont le contenu est d'un autre (`db.apps.ecrire_sous_verrou`)."""
-    return row.get("updated_by") == sub and row.get("edited_by") in (None, sub)
+    """`sub` CONNAÎT-il la version en ligne pour l'avoir écrite ? Il faut en être
+    l'écrivain (`edited_by`) ET l'auteur (`updated_by`) : chacun seul peut désigner qui n'a
+    changé que le titre d'une app dont le contenu est d'un autre
+    (`db.apps.ecrire_sous_verrou`) — et avoir envoyé son MANIFESTE, c'est-à-dire ce que
+    l'app ouvre : retoucher le HTML n'apprend rien de ce qu'un autre y a élargi. Pas su
+    (`db.app_ecrivains`) : non."""
+    return (row.get("updated_by") == sub and row.get("edited_by") in (None, sub)
+            and db.app_ecrivains.connus(row).manifest_by == sub)
 
 
 def empechement(sub: str, row: dict) -> Optional[str]:

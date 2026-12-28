@@ -289,6 +289,22 @@ ALTER TABLE apps ADD COLUMN IF NOT EXISTS draft_edited_by TEXT;
 ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS author TEXT;
 """
 
+ECRIVAINS = """
+-- Qui a écrit le MANIFESTE en ligne, et de qui vient TOUT son HTML (`db/app_ecrivains.py`,
+-- `docs/apps.md` § Partager prête les données). NULL = pas su. Un nom ne vaut que si
+-- `writers_at` = `updated_at` (`draft_writers_at` = `draft_at`) : un code qui ne connaît
+-- pas ces colonnes écrit l'app sans les toucher, et le nom cesse alors de se lire.
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS manifest_by TEXT;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS html_by TEXT;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS writers_at TIMESTAMPTZ;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS draft_manifest_by TEXT;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS draft_html_by TEXT;
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS draft_writers_at TIMESTAMPTZ;
+-- Ceux de l'état gardé : une restauration les reprend. NULL = révision d'avant.
+ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS manifest_by TEXT;
+ALTER TABLE app_revisions ADD COLUMN IF NOT EXISTS html_by TEXT;
+"""
+
 IMAGES_CONNUES = """
 -- Les images CONNUES (`oto_mcp/images_connues.py`) : chaque adresse d'image apprise
 -- AVANT qu'une app ne soit ouverte (HTML enregistré d'une app, ligne écrite côté
