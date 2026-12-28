@@ -20,8 +20,8 @@ from ._model import _c
 #
 # Read-only BY ITS SCOPES at the default `read` level (`r_ads`, `r_ads_reporting`,
 # never `rw_ads`): even a bug in a tool cannot change an ad account. The `full` level
-# (ACCESS_LEVELS below) adds `rw_dmp_segments` — Matched Audiences only: segments,
-# members pushed hashed, never a campaign, a budget or a bid. Not the LinkedIn connectors already served
+# (ACCESS_LEVELS below) adds `rw_dmp_segments` — Matched Audiences only: segments and
+# their members (email hashed, the other fields in clear), never a campaign, a budget or a bid. Not the LinkedIn connectors already served
 # (`linkedin_unipile`: the member's session; `aiark`, `apify`: profile data) — none of
 # them reads Campaign Manager.
 CONNECTOR = _c(
@@ -30,12 +30,15 @@ CONNECTOR = _c(
     auth_modes={"byo_user"},
     # Consent comes from the person's LinkedIn account, not from their org.
     personal_session=True, secret_kind="oauth",
+    # A LinkedIn refusal may quote what it was sent (a contact of an audience): the call
+    # log and Sentry keep the code of an error, never its message (`lectures_sensibles`).
+    erreurs_tues=True,
     label="LinkedIn Ads",
     help="The LinkedIn ad accounts you have a role on (Campaign Manager): campaign "
          "groups, campaigns with their budgets and targeting, ads, and their "
          "performance; read-only by default. Where the organization opens it, also your "
-         "Matched Audiences (contact and company lists pushed hashed). You sign in with "
-         "LinkedIn.",
+         "Matched Audiences: contact lists (the email is sent hashed; names, title, "
+         "company and country in clear) and company lists. You sign in with LinkedIn.",
     href="https://www.linkedin.com/campaignmanager",
 )
 
@@ -52,8 +55,8 @@ DESCRIPTION = (
     "ad, day or audience (job function, seniority, company size, country). Read-only by "
     "default — nothing is created, edited, paused or spent. At the `full` access level "
     "(off unless the instance opens it): Matched Audiences — create an audience on an "
-    "account, add or remove contacts (emails sent SHA-256 hashed) or companies, follow "
-    "its matching, delete it. Campaigns, budgets and bids stay untouched."
+    "account, add or remove contacts (the email is sent SHA-256 hashed; names, title, "
+    "company and country are sent in clear) or companies, follow its matching, delete it. Campaigns, budgets and bids stay untouched."
 )
 
 # Access levels (connectors repo, `docs/conception/niveaux-d-acces.md`), DATA read by

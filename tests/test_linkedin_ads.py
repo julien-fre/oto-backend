@@ -875,6 +875,76 @@ def test_un_identifiant_non_numerique_est_refuse(acte):
         acte.fn(op="delete_audience", segment_id="../1")
 
 
+@pytest.mark.parametrize("valeur", ["²", "٣", "-1", ""])
+def test_un_nombre_qui_n_est_pas_ascii_est_refuse_lisiblement(env, outil, acte, valeur):
+    with pytest.raises(McpError, match="page_token"):
+        outil.fn(op="list_audiences", account_id=_COMPTE, page_token=valeur)
+    with pytest.raises(McpError, match="segment_id"):
+        acte.fn(op="delete_audience", segment_id=valeur)
+
+
+# ── ce que le journal d'appels et Sentry gardent d'un envoi de contacts ──
+
+_CONTACT = "jane@exemple.test"
+
+
+@pytest.mark.parametrize("cible", ["linkedin_ads", "linkedin_ads_act"])
+def test_les_deux_outils_taisent_leurs_messages_d_erreur(cible):
+    from oto_mcp.lectures_sensibles import garde
+
+    assert garde.erreur_tue(cible)
+
+
+def test_une_entree_mal_formee_ne_laisse_que_son_code_au_journal(acte):
+    """La lib cite la clé inconnue qu'elle refuse : un email placé en clé est dit à
+    l'appelant, jamais au journal ni à Sentry."""
+    from oto_mcp import calllog, sentry_setup
+
+    acte.client.stream_users.side_effect = ValueError(f"unknown member keys ['{_CONTACT}']")
+    args = {"op": "add_members", "segment_id": _SEGMENT, "members": [{_CONTACT: "x"}]}
+    with pytest.raises(McpError, match="unknown member keys") as e:
+        acte.fn(**args)
+    for outil, arguments in (("linkedin_ads_act", args),
+                             ("oto_call", {"name": "linkedin_ads_act", "arguments": args})):
+        texte = calllog.erreur_journalisable(outil, e.value, arguments)
+        assert _CONTACT not in texte and "linkedin_ads_bad_request" in texte
+    sorti = sentry_setup._before_send(
+        {"tags": {"mcp.tool": "linkedin_ads_act"},
+         "exception": {"values": [{"type": "McpError", "value": str(e.value)}]}}, {})
+    assert _CONTACT not in repr(sorti)
+
+
+def test_un_refus_de_linkedin_ne_laisse_que_son_statut_au_journal(acte):
+    from oto.tools.common.errors import UpstreamHTTPError
+    from oto_mcp import calllog
+
+    acte.client.stream_users.side_effect = UpstreamHTTPError(400, f"bad value {_CONTACT}")
+    with pytest.raises(McpError) as e:
+        acte.fn(op="add_members", segment_id=_SEGMENT, members=[{"email": _CONTACT}])
+    texte = calllog.erreur_journalisable("linkedin_ads_act", e.value)
+    assert _CONTACT not in texte and "linkedin_ads_http_400" in texte
+
+
+def test_les_personnes_et_les_entreprises_sont_masquees_au_journal():
+    from oto_mcp.calllog import truncated_args
+
+    garde = repr(truncated_args({
+        "op": "add_members", "segment_id": _SEGMENT, "members": [{"email": _CONTACT}],
+        "companies": [{"companyName": "Exemple SARL"}]}, tool="linkedin_ads_act"))
+    assert _CONTACT not in garde and "Exemple SARL" not in garde and _SEGMENT in garde
+
+
+def test_le_texte_servi_dit_que_seul_l_email_part_hache(acte):
+    from pathlib import Path
+
+    from oto_mcp.providers import linkedin_ads as decl
+
+    guide = (Path(decl.__file__).parents[1] / "connectors/docs/linkedin_ads.md").read_text(
+        encoding="utf-8")
+    for texte in (acte.tool.description, decl.DESCRIPTION, decl.CONNECTOR.help, guide):
+        assert "in clear" in " ".join(texte.split()).replace("**", "")
+
+
 @pytest.mark.exige_pin_oto_core
 def test_les_methodes_d_audience_existent_sur_la_lib():
     """Les noms et arguments que les deux outils passent existent sur la lib épinglée."""

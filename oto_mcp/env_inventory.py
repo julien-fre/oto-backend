@@ -154,7 +154,7 @@ _REQUISES: tuple[Variable, ...] = (
     Variable("LINKEDIN_ADS_AUDIENCES", Classe.REGLAGE, "0",
              "Interrupteur : ouvre le niveau d'accès `full` du connecteur `linkedin_ads`, "
              "qui demande en plus le scope `rw_dmp_segments` (Matched Audiences) et sert "
-             "`linkedin_ads_act` (créer une audience, y pousser des contacts hachés ou "
+             "`linkedin_ads_act` (créer une audience, y pousser des contacts, email haché, ou "
              "des entreprises, la supprimer). Éteint (défaut) : poser `full` est refusé, "
              "un `full` posé s'applique en `read`, aucun consentement ne demande "
              "`rw_dmp_segments`. À n'allumer qu'une fois le produit Matched Audiences "

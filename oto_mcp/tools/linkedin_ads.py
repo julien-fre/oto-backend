@@ -95,8 +95,9 @@ _FACETTE_MAX = 10
 _JOURS_QUOTIDIENS_MAX = 92
 
 
-def _bad(msg: str) -> McpError:
-    return McpError(ErrorData(code=INVALID_PARAMS, message=msg))
+def _bad(msg: str, code: str = "linkedin_ads_bad_request") -> McpError:
+    """A refusal; its `code` is what the call log and Sentry keep (`erreurs_tues`)."""
+    return McpError(ErrorData(code=INVALID_PARAMS, message=msg, data={"code": code}))
 
 
 # --- the per-person guard ---------------------------------------------------------
@@ -305,13 +306,14 @@ def _run(fn, *, analytics: bool = False, audiences: bool = False):
                            "level (read vs full) — LinkedIn keeps only the latest "
                            "consent's token.")
                 li_auth.marquer_rejet(sub, message)
-                raise _bad(message)
+                raise _bad(message, "linkedin_ads_http_401")
             if 400 <= e.status_code < 500:
-                raise _bad(_upstream_message(e, audiences))
+                raise _bad(_upstream_message(e, audiences),
+                           f"linkedin_ads_http_{e.status_code}")
             raise
         except RuntimeError as e:
             # Dead or expired grant, application refused or not configured, core missing.
-            raise _bad(str(e))
+            raise _bad(str(e), "linkedin_ads_not_available")
         except ValueError as e:
             # The client's argument check (ids, dates, closed choices, bounds).
             raise _bad(f"{e} Nothing was done.")
@@ -345,10 +347,11 @@ def _analytics(pivots, start, end, time_granularity, account_ids, campaign_group
 def _start(page_token: Optional[str]) -> Optional[int]:
     if page_token is None:
         return None
-    if not str(page_token).isdigit():
+    texte = str(page_token)
+    if not (texte.isascii() and texte.isdigit()):
         raise _bad("`page_token` of op='list_audiences' is the `next_page_token` of the "
                    "previous page (digits). Nothing was done.")
-    return int(page_token)
+    return int(texte)
 
 
 def _audiences(account_id: str, page_size: Optional[int],

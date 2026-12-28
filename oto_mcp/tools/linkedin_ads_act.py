@@ -30,8 +30,10 @@ VIEWER (403).
 Pacing: the same per-person guard as the reads (`linkedin_ads._GARDE`), no retry of a
 429 — far below LinkedIn's 600 (users) / 300 (companies) requests per minute per member.
 
-Personal data: `members` holds emails in clear as an ARGUMENT — masked in the call log
-(`journal_secrets`); nothing in an answer or an error quotes it.
+Personal data: `members` and `companies` are ARGUMENTS in clear — masked in the call log
+(`journal_secrets`). An error message may quote an entry or LinkedIn's answer: it reaches
+the caller, and the call log and Sentry keep its code only (`erreurs_tues`,
+`providers/linkedin_ads.py`).
 
 Client calls are written out (`_client().create_segment(…)`) so the version-skew probe
 (`test_tools_client_methods_exist`) can check them.
@@ -107,11 +109,12 @@ def _gates(sub: str) -> None:
     if gate is not None:
         raise _bad(f"LinkedIn Matched Audiences is off on this instance (instance setting "
                    f"{gate} is not on): a platform operator turns it on once LinkedIn has "
-                   f"granted the product to the instance's application. Nothing was done.")
+                   f"granted the product to the instance's application. Nothing was done.",
+                   "linkedin_ads_audiences_off")
     try:
         li_auth.require_audiences(sub)
     except RuntimeError as e:
-        raise _bad(str(e)) from None
+        raise _bad(str(e), "linkedin_ads_not_available") from None
 
 
 def _client() -> LinkedInAudiencesClient:
@@ -125,7 +128,7 @@ def _client() -> LinkedInAudiencesClient:
 
 def _digits(name: str, value: Any) -> str:
     text = str(value).strip() if value is not None and not isinstance(value, bool) else ""
-    if not text.isdigit() or len(text) > 20:
+    if not text.isascii() or not text.isdigit() or len(text) > 20:
         raise _bad(f"`{name}` must be digits; got {value!r}. Nothing was done.")
     return text
 
@@ -194,7 +197,9 @@ def register(mcp: FastMCP) -> None:
           `members` (people) or `companies`, at most 5,000 per call (split longer
           lists). A person: `{email, firstName, lastName, title, company, country}` —
           an `email` (sent SHA-256 hashed, never in clear; an already hashed SHA-256
-          hex is accepted) or both names; `country` ISO-2 (FR); texts beyond
+          hex is accepted) or both names. ONLY the email is hashed: names, title,
+          company and country reach LinkedIn in clear, leave them out if the email is
+          enough; `country` ISO-2 (FR); texts beyond
           LinkedIn's limits are cut (names 35, title 100, company 50). A company: at
           least one of `companyName`, `organizationUrn` (urn:li:organization:<id>),
           `companyWebsiteDomain`, `companyEmailDomain`, `companyPageUrl`. A removal

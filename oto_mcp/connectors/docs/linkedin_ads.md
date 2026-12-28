@@ -55,7 +55,7 @@ push contacts or companies to a LinkedIn audience to target them in campaigns. *
 ## usage — audiences: create, add, remove, delete
 
 - `linkedin_ads_act(op="create_audience", account_id=…, name=…, audience_type="USER")` — or `COMPANY`; wait ~5 s before adding members
-- `linkedin_ads_act(op="add_members", segment_id=…, members=[{email, firstName, lastName, title, company, country}])` — at most 5,000 per call; the **email is hashed (SHA-256, lowercased, no spaces) before it leaves**, never sent in clear; an already hashed SHA-256 hex is accepted. Companies: `companies=[{companyName, organizationUrn, companyWebsiteDomain, companyEmailDomain, companyPageUrl}]`, at least one key each
+- `linkedin_ads_act(op="add_members", segment_id=…, members=[{email, firstName, lastName, title, company, country}])` — at most 5,000 per call; the **email is hashed (SHA-256, lowercased, no spaces) before it leaves**, never sent in clear; an already hashed SHA-256 hex is accepted. ⚠️ **Only the email is hashed**: first name, last name, title, company and country are sent to LinkedIn **in clear** — leave them out if the email is enough. Companies: `companies=[{companyName, organizationUrn, companyWebsiteDomain, companyEmailDomain, companyPageUrl}]`, at least one key each
 - `op="remove_members"` takes the **same identifiers** as the addition; `op="delete_audience"` deletes the audience (refused by LinkedIn while an active campaign uses it). Every op takes `dry_run=true`: all checks, a preview, nothing written
 - follow the matching with `linkedin_ads(op="list_audiences", account_id=…)` and `op="audience_status", segment_id=…`
 
