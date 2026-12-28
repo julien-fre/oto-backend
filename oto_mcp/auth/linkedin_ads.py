@@ -261,8 +261,9 @@ def _verrou_ligne(ligne: tuple) -> Iterator[object]:
     the shared base, so it holds across processes and across instances. Yields the
     connection, for a rotation to be written under the lock."""
     from ..db import _connect
+    from . import ligne_relue
 
-    with _connect() as conn:
+    with ligne_relue.un_a_la_fois("LinkedIn Ads", ligne), _connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
                      ("linkedin_ads-refresh|" + "|".join(ligne),))
         yield conn

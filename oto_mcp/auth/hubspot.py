@@ -488,8 +488,9 @@ def _verrou_ligne(row: tuple) -> Iterator[object]:
     so it holds across processes and instances. Yields the connection: the rotation
     is written under the lock."""
     from ..db import _connect
+    from . import ligne_relue
 
-    with _connect() as conn:
+    with ligne_relue.un_a_la_fois("HubSpot", row), _connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
                      ("hubspot-refresh|" + "|".join(row),))
         yield conn
