@@ -22,9 +22,12 @@ the call to make (`outils_retires.RENOMMAGES_ACT`).
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
+import stat
 import tempfile
+import time
 from typing import Literal, Optional, Union
 from urllib.parse import quote
 
@@ -37,6 +40,9 @@ from .. import access, file_content, file_source, session_org
 from .lecture import ACTE, SIMULATION, documente
 from ..auth import google as google_oauth
 from ..fichier_borne import GMAIL_PIECE_MAX, sous_plafond
+from ..journal_erreurs import type_de
+
+logger = logging.getLogger(__name__)
 
 # The ops of each tool. Single source: input validation AND the refusal message derive
 # from it, so an added op cannot be accepted without being announced (nor the reverse).
@@ -103,6 +109,41 @@ async def _client_for_user_async(account: Optional[str] = None):
 _ATTACHMENTS_TIMEOUT_S = 90
 
 
+_ATTACHMENTS_DIR_PREFIX = "oto-gmail-att-"
+# Far above the longest send (`_ATTACHMENTS_TIMEOUT_S`, then the Gmail call): during a
+# switchover the previous instance may still be sending while this one starts.
+_ATTACHMENTS_ORPHAN_AGE_S = 3600
+
+
+def purge_orphan_attachments() -> int:
+    """Deletes, at server start, the attachment folders a brutal stop left behind
+    (`_resolve_attachments` removes its own in every other case). Only a real folder of
+    OUR prefix, owned by the service's user and untouched for `_ATTACHMENTS_ORPHAN_AGE_S`;
+    a symbolic link is never followed nor removed. Never raises: a failure is logged and
+    the start goes on. Returns the number of folders deleted."""
+    limit = time.time() - _ATTACHMENTS_ORPHAN_AGE_S
+    deleted = 0
+    try:
+        with os.scandir(tempfile.gettempdir()) as entries:
+            candidates = [e for e in entries if e.name.startswith(_ATTACHMENTS_DIR_PREFIX)]
+    except OSError as e:
+        logger.warning("orphan attachments: temporary folder unreadable: %s", type_de(e))
+        return 0
+    for entry in candidates:
+        try:
+            st = entry.stat(follow_symlinks=False)
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid()
+                    or st.st_mtime > limit):
+                continue
+            shutil.rmtree(entry.path)
+            deleted += 1
+        except OSError as e:
+            logger.warning("orphan attachments: %s not deleted: %s", entry.name, type_de(e))
+    if deleted:
+        logger.info("orphan attachments: %d folder(s) deleted", deleted)
+    return deleted
+
+
 def _resolve_attachments(attachments):
     """Resolves `file_source` refs into TEMPORARY files (the GmailClient expects
     local PATHS for its attachments, but the server does not have the user's disk).
@@ -112,7 +153,7 @@ def _resolve_attachments(attachments):
     cleans up the temp already written)."""
     if not attachments:
         return [], (lambda: None)
-    tmpdir = tempfile.mkdtemp(prefix="oto-gmail-att-")
+    tmpdir = tempfile.mkdtemp(prefix=_ATTACHMENTS_DIR_PREFIX)
 
     def cleanup():
         shutil.rmtree(tmpdir, ignore_errors=True)
