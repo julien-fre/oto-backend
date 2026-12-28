@@ -42,7 +42,7 @@ PAYFIT_DOCUMENT_MAX = 100 * _MO
 SILAE_DOCUMENT_MAX = 100 * _MO
 #: Les documents réunis dans un ZIP d'Inqom, chacun déjà limité par la bibliothèque.
 INQOM_ZIP_MAX = 200 * _MO
-#: Du texte : la bibliothèque le rend entier, il est jugé une fois reçu.
+#: Du texte, jugé à la lecture, puis une fois en UTF-8, où il peut peser plus.
 ZEENDOC_TEXTE_MAX = 10 * _MO
 #: L'audio qu'ElevenLabs génère : parole, musique et bruitage ; parole avec minutage ; les
 #: aperçus d'une voix, ensemble. `tools/elevenlabs.py` estime la parole avant de l'appeler.
@@ -71,7 +71,7 @@ def sous_plafond(lire: Callable[[], T], *, nom: Optional[str] = None,
 
 
 def juger(taille: int, limite: int, *, nom: str, sinon: str) -> None:
-    """Le refus de `sous_plafond`, pour un contenu que la bibliothèque rend sans limite."""
+    """Le refus de `sous_plafond`, pour un contenu déjà reçu."""
     if taille > limite:
         raise _refus(nom, taille, limite, None, sinon)
 
