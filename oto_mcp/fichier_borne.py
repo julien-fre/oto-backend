@@ -44,6 +44,11 @@ SILAE_DOCUMENT_MAX = 100 * _MO
 INQOM_ZIP_MAX = 200 * _MO
 #: Du texte : la bibliothèque le rend entier, il est jugé une fois reçu.
 ZEENDOC_TEXTE_MAX = 10 * _MO
+#: L'audio qu'ElevenLabs génère : parole, musique et bruitage ; parole avec minutage ; les
+#: aperçus d'une voix, ensemble. `tools/elevenlabs.py` estime la parole avant de l'appeler.
+ELEVENLABS_AUDIO_MAX = 128 * _MO
+ELEVENLABS_MINUTAGE_MAX = 64 * _MO
+ELEVENLABS_APERCUS_MAX = 16 * _MO
 
 
 class FichierTropGros(ValueError):
