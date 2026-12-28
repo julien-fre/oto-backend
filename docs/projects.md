@@ -417,7 +417,10 @@ Partage/transfert via **`oto_resource`** (resource_type=`project` ajouté au dis
 > (org active, ADR 0023) ET `can_access(read)` — et ⚠️ **un refus répond mot pour mot
 > comme un fichier inconnu** (ou rangé sur un autre projet) : distinguer les deux dirait
 > l'existence du fichier. Plafond = celui de `file_source` (`max_bytes`, 25 Mo par défaut),
-> vérifié AVANT de matérialiser (`head_object`).
+> vérifié AVANT de matérialiser (`head_object`). Les fichiers Drive et Gmail suivent la même
+> limite : la taille annoncée est jugée d'abord, sinon la lecture s'arrête à la limite (une
+> pièce Gmail sans taille annoncée est jugée une fois reçue) ; le refus donne le lien Drive
+> (`fichier_borne.py`).
 
 > **Déposer par référence, et un fichier PRODUIT par l'agent (oto-backend#1149).** Le
 > dépôt côté serveur est `oto_import(source=…, target="project_file", project_id=…)` :
