@@ -85,6 +85,7 @@ def _faux_coeur():
         return {"action": action, "companyName": company["companyName"]}
 
     audiences.user_element, audiences.company_element = user_element, company_element
+    audiences.SegmentNotConfirmed = type("SegmentNotConfirmed", (RuntimeError,), {})
     mod.audiences = audiences
     mod.LinkedInAdsClient.return_value.list_account_roles.return_value = {
         "elements": [{"account": f"urn:li:sponsoredAccount:{_COMPTE}", "role": "VIEWER",
@@ -812,16 +813,38 @@ def test_creer_appelle_la_lib_avec_la_plateforme_source(acte):
 
 
 def test_ajouter_des_personnes_rend_le_recu(acte):
-    acte.client.stream_users.return_value = {"total": 2, "succeeded": 1,
+    acte.client.stream_users.return_value = {"total": 2, "succeeded": 1, "unconfirmed": [],
                                              "failed": [{"index": 1, "error": "x"}]}
     membres = [{"email": "jane@exemple.test"}, {"email": "x@exemple.test"}]
     out = acte.fn(op="add_members", segment_id=_SEGMENT, members=membres)
     acte.client.stream_users.assert_called_once_with(_SEGMENT, "ADD", membres)
-    assert out["succeeded"] == 1 and out["action"] == "ADD"
+    assert out["succeeded"] == 1 and out["action"] == "ADD" and "next" not in out
+
+
+def test_une_entree_non_confirmee_est_montree_et_dit_quoi_faire(acte):
+    acte.client.stream_users.return_value = {"total": 2, "succeeded": 1, "unconfirmed": [1],
+                                             "failed": []}
+    out = acte.fn(op="add_members", segment_id=_SEGMENT,
+                  members=[{"email": "jane@exemple.test"}, {"email": "x@exemple.test"}])
+    assert out["unconfirmed"] == [1] and out["succeeded"] == 1
+    assert "op='add_members'" in out["next"] and "again" in out["next"]
+
+
+def test_une_creation_sans_identifiant_dit_de_chercher_avant_de_recreer(acte):
+    from oto_mcp import calllog
+
+    acte.client.create_segment.side_effect = acte.mod._lib().SegmentNotConfirmed("no id")
+    with pytest.raises(McpError, match="may exist.*op='list_audiences'") as e:
+        acte.fn(op="create_audience", account_id=_COMPTE, name="Prospects")
+    assert "Nothing was done" not in str(e.value) and _COMPTE in str(e.value)
+    acte.client.create_segment.assert_called_once()
+    assert "linkedin_ads_creation_unconfirmed" in calllog.erreur_journalisable(
+        "linkedin_ads_act", e.value)
 
 
 def test_retirer_des_entreprises(acte):
-    acte.client.stream_companies.return_value = {"total": 1, "succeeded": 1, "failed": []}
+    acte.client.stream_companies.return_value = {"total": 1, "succeeded": 1,
+                                                 "unconfirmed": [], "failed": []}
     acte.fn(op="remove_members", segment_id=_SEGMENT, companies=[{"companyName": "ACME"}])
     acte.client.stream_companies.assert_called_once_with(
         _SEGMENT, "REMOVE", [{"companyName": "ACME"}])
@@ -896,8 +919,8 @@ def test_les_deux_outils_taisent_leurs_messages_d_erreur(cible):
 
 
 def test_une_entree_mal_formee_ne_laisse_que_son_code_au_journal(acte):
-    """La lib cite la clé inconnue qu'elle refuse : un email placé en clé est dit à
-    l'appelant, jamais au journal ni à Sentry."""
+    """Un refus qui citerait ce qui a été envoyé le dit à l'appelant, jamais au journal
+    ni à Sentry."""
     from oto_mcp import calllog, sentry_setup
 
     acte.client.stream_users.side_effect = ValueError(f"unknown member keys ['{_CONTACT}']")
@@ -969,4 +992,21 @@ def test_les_methodes_d_audience_existent_sur_la_lib():
     assert li_act.SOURCE_PLATFORM in audiences.SOURCE_PLATFORMS
     assert li_act.MAX_PER_CALL <= audiences.MAX_BATCH
     assert callable(audiences.user_element) and callable(audiences.company_element)
+    assert issubclass(audiences.SegmentNotConfirmed, Exception)
+
+
+@pytest.mark.exige_pin_oto_core
+def test_la_lib_rend_les_formes_que_l_outil_lit():
+    """Une réponse 2xx vide : entrée non confirmée, et création non confirmée."""
+    from oto.tools.linkedin_ads import LinkedInAudiencesClient, audiences
+
+    client = LinkedInAudiencesClient("jeton")
+    reponse = MagicMock(status_code=201, ok=True, headers={}, is_redirect=False)
+    reponse.json.return_value = {}
+    client.session = MagicMock()
+    client.session.post.return_value = reponse
+    recu = client.stream_users(_SEGMENT, "ADD", [{"email": _CONTACT}])
+    assert recu == {"total": 1, "succeeded": 0, "unconfirmed": [0], "failed": []}
+    with pytest.raises(audiences.SegmentNotConfirmed):
+        client.create_segment(_COMPTE, "Prospects", source_platform="PARTNER_API")
 

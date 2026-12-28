@@ -10,13 +10,15 @@ Ops (each with `dry_run`: every check runs identically, only the LinkedIn write 
 skipped):
 
 - `create_audience`: an empty audience (DMP segment, USER or COMPANY) on an ad account,
-  onboarded to LinkedIn. LinkedIn needs ~5 s before it accepts members.
+  onboarded to LinkedIn. LinkedIn needs ~5 s before it accepts members. Accepted without
+  an id, it may exist: refused as `linkedin_ads_creation_unconfirmed` (`_creer`).
 - `add_members` / `remove_members`: people (`members`, email hashed SHA-256 BY THE LIB
   before anything leaves — `oto.tools.linkedin_ads.audiences.hash_email`) or companies
   (`companies`), at most `MAX_PER_CALL` per call — ONE LinkedIn request, well inside the
   45 s invoke timeout (`api_routes`) with the lib's 30 s read timeout. A REMOVE must repeat
-  the identifiers of the ADD. The answer is a receipt `{total, succeeded, failed:[{index,
-  error}]}`, never a member's value.
+  the identifiers of the ADD. The answer is a receipt `{total, succeeded, unconfirmed:
+  [index], failed: [{index, error}]}`, never a member's value; `unconfirmed` = accepted by
+  LinkedIn without a word on the entry, said in `next` (`_recu`).
 - `delete_audience`: deletes the audience; its `dry_run` reads it first and shows what
   would go.
 
@@ -133,6 +135,33 @@ def _digits(name: str, value: Any) -> str:
     return text
 
 
+def _creer(compte: str, name: str, genre: str, description: Optional[str]) -> dict:
+    """One creation. LinkedIn accepting it without an id is NOT a success nor a plain
+    failure: the audience may exist, and creating again could make a second one."""
+    non_confirmee = _lib().SegmentNotConfirmed
+    try:
+        return _client().create_segment(
+            compte, name, source_platform=SOURCE_PLATFORM, segment_type=genre,
+            description=description)
+    except non_confirmee:
+        raise _bad("LinkedIn accepted the creation but gave no id: the audience may exist. "
+                   "Before creating it again, look for its name with `linkedin_ads` "
+                   f"op='list_audiences', account_id='{compte}' (every page: follow "
+                   "`next_page_token`). Found: use its id. Create again only if it is not "
+                   "there.", "linkedin_ads_creation_unconfirmed") from None
+
+
+def _recu(recu: dict, sid: str, action: str, op: str) -> dict:
+    """The library's receipt, plus what to do with the entries LinkedIn said nothing of."""
+    out = {**recu, "segment_id": sid, "action": action}
+    if recu["unconfirmed"]:
+        out["next"] = (
+            "`unconfirmed`: LinkedIn took the call without saying whether these entries "
+            "(positions in your list) went through. Do not count them as done: send those "
+            f"entries again with op='{op}'; repeating an entry is harmless.")
+    return out
+
+
 def _batch(op: str, members: Optional[list], companies: Optional[list]):
     if (members is None) == (companies is None):
         raise _bad(f"op='{op}' takes exactly one of `members` (people, for a USER "
@@ -192,7 +221,8 @@ def register(mcp: FastMCP) -> None:
         `op`:
         - `create_audience`: `account_id`, `name`, `audience_type` USER (people,
           default) or COMPANY, optional `description` → `{id, account, name, type}`.
-          Wait ~5 s before adding members.
+          Wait ~5 s before adding members. If LinkedIn gives no id, the refusal says
+          so: look for the name with op='list_audiences' before creating again.
         - `add_members` / `remove_members`: `segment_id` and EXACTLY ONE of
           `members` (people) or `companies`, at most 5,000 per call (split longer
           lists). A person: `{email, firstName, lastName, title, company, country}` —
@@ -204,8 +234,9 @@ def register(mcp: FastMCP) -> None:
           least one of `companyName`, `organizationUrn` (urn:li:organization:<id>),
           `companyWebsiteDomain`, `companyEmailDomain`, `companyPageUrl`. A removal
           must repeat the identifiers of the addition. Sending the same entry twice
-          is harmless. → `{total, succeeded, failed: [{index, error}]}`, `index` being
-          the position in your list.
+          is harmless. → `{total, succeeded, unconfirmed: [index], failed: [{index,
+          error}]}`, `index` being the position in your list. `unconfirmed`: LinkedIn
+          did not say whether the entry went through; send those entries again.
         - `delete_audience`: `segment_id` — deletes the audience and its ad segment
           (LinkedIn refuses while an active campaign uses it).
 
@@ -244,9 +275,7 @@ def register(mcp: FastMCP) -> None:
                     "account": f"urn:li:sponsoredAccount:{compte}", "name": name.strip(),
                     "type": genre, "sourcePlatform": SOURCE_PLATFORM,
                     "description": description}}
-            res = _run(lambda: _client().create_segment(
-                compte, name, source_platform=SOURCE_PLATFORM, segment_type=genre,
-                description=description), audiences=True)
+            res = _run(lambda: _creer(compte, name, genre, description), audiences=True)
             return {**res, "next": "Wait ~5 s, then op='add_members' with this id.",
                     "hint": AUDIENCE_RULES}
 
@@ -267,4 +296,4 @@ def register(mcp: FastMCP) -> None:
         else:
             recu = _run(lambda: _client().stream_companies(sid, action, items),
                         audiences=True)
-        return {**recu, "segment_id": sid, "action": action}
+        return _recu(recu, sid, action, op)
