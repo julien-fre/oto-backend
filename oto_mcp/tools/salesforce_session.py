@@ -80,7 +80,7 @@ class Session:
         from ..db import _connect
 
         entity_type, entity_id, _, account = self.ligne
-        with _connect() as conn:
+        with ligne_relue.un_a_la_fois("Salesforce", self.ligne), _connect() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
                          (f"salesforce-refresh|{entity_type}|{entity_id}|{account}",))
             yield conn
@@ -147,8 +147,12 @@ class Session:
         """Marks the row rejected if it still carries the refresh token that was refused."""
         if self.ligne is None:
             return
+        from ..db import _connect
+
         etype, eid, _, account = self.ligne
-        with self._verrou() as conn:
+        # The row's own lock is enough, without waiting for a renewal in flight: nothing
+        # is sent here, and the token compared is read under it.
+        with _connect() as conn:
             row = credentials_store.get_credential_for_update(conn, *self.ligne)
             if row and (credentials_store.unpack_secret(CONNECTOR, row["secret"])
                         .get("refresh_token") == self.champs.get("refresh_token")):

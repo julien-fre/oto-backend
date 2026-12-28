@@ -358,6 +358,8 @@ async def appeler(geste: str, fn, *args):
     coeur = _coeur()
     try:
         return await asyncio.to_thread(fn, *args)
+    except McpError:
+        raise  # already a named refusal (the renewal is busy)
     except (InstagramReauthRequired, InstagramConnexionChangee) as e:
         # The catch-up tried and Meta refused: the message already carries the date.
         raise _bad(str(e)) from e

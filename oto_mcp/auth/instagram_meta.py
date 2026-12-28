@@ -236,8 +236,9 @@ def verrou_ligne(ligne: tuple) -> Iterator[object]:
     shared base, so it holds across processes and across instances (a call and the daily
     pass). Yields the connection, for the row to be written under the lock."""
     from ..db import _connect
+    from . import ligne_relue
 
-    with _connect() as conn:
+    with ligne_relue.un_a_la_fois("Instagram", ligne), _connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
                      ("instagram_meta-refresh|" + "|".join(ligne),))
         yield conn

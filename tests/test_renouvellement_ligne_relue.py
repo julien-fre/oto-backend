@@ -3,8 +3,10 @@ VRAIE base, connecteur par connecteur (`credentials_store.remplacer_secret`)."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import threading
+import time
 import types
 
 import pytest
@@ -170,3 +172,69 @@ def test_le_compte_au_second_envoi(cas, compte):
         with pytest.raises(m.SalesforceConnectionChanged):
             client._request("POST", "sobjects/Account/", json={})
         assert envois == ["Bearer AT-RT1"] and cas.amont.recus == ["RT1"]
+
+
+def test_connexions_tenues_pendant_l_appel(cas, monkeypatch):
+    """Les connexions à la base tenues pendant l'appel au fournisseur, vingt appels à la fois."""
+    from oto_mcp.db import _conn
+
+    pool, prendre = _conn._get_pool(), _conn._get_pool().connection
+    garde, tenues, releve = threading.Lock(), [0], []
+
+    @contextlib.contextmanager
+    def compter(*a, **k):
+        with prendre(*a, **k) as conn:
+            with garde:
+                tenues[0] += 1
+            try:
+                yield conn
+            finally:
+                with garde:
+                    tenues[0] -= 1
+    monkeypatch.setattr(pool, "connection", compter)
+
+    def pendant():
+        time.sleep(1.0)            # les dix-neuf autres ont le temps d'arriver
+        releve.append(tenues[0])
+    cas.amont.morts = {"RT1"}
+    cas.amont.pendant = pendant
+    rendus: list = []
+
+    def appel():
+        try:
+            rendus.append(cas.appeler())
+        except Exception as e:                 # noqa: BLE001 — lu par l'assertion
+            rendus.append(e)
+    fils = [threading.Thread(target=appel) for _ in range(20)]
+    for f in fils:
+        f.start()
+    for f in fils:
+        f.join(60)
+    assert len(rendus) == 20 and all(isinstance(r, Exception) for r in rendus), rendus
+    assert releve and releve[0] <= 2, releve
+
+
+def test_l_attente_de_la_meme_ligne_est_bornee(cas, monkeypatch):
+    """Au-delà de la borne : refus nommé, rien d'envoyé."""
+    if cas.connecteur in ("microsoft", "api"):
+        pytest.skip("rien n'y attend en tenant une connexion")
+    from oto_mcp.auth import ligne_relue
+    from oto_mcp.mcp_errors import McpError
+
+    monkeypatch.setattr(ligne_relue, "ATTENTE_MAX_S", 0.2)
+    entre, suite = threading.Event(), threading.Event()
+
+    def attendre():
+        entre.set()
+        suite.wait(10)
+    cas.amont.pendant = attendre
+    premier = threading.Thread(target=cas.appeler)
+    premier.start()
+    try:
+        assert entre.wait(5)
+        with pytest.raises(McpError, match="busy being renewed"):
+            cas.appeler()
+        assert cas.amont.recus == ["RT1"]
+    finally:
+        suite.set()
+        premier.join(20)
