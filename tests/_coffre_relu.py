@@ -288,6 +288,7 @@ class Api(Cas):
         from oto_mcp.auth import api_oauth as m
         self.m = m
         m._JETONS.clear()
+        m._SUITES.clear()
         for nom, valeur in {
                 "_app_de_la_ligne": {"id": 7}, "_secret_client": None, "_annoncee": True,
                 "_titulaire_du_jeton": None,
@@ -303,7 +304,7 @@ class Api(Cas):
         self.mp.setattr(m, "_demande_de_renouvellement", demander)
 
     def appeler(self):
-        return self.m._renouveler(self.ligne, {})
+        return self.m._renouveler(self.ligne, {"refresh_token": "RT1"})
 
 
 TOUS = (InstagramMeta, Hubspot, Jefacture, Mento, LinkedinAds, Ubersuggest, Salesforce,

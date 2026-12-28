@@ -36,6 +36,7 @@ def _secret(monkeypatch):
                         lambda: "https://oto.example.test/api/custom-api/oauth/callback")
     monkeypatch.setattr("oto_mcp.egress.check_url", lambda *a, **k: None)
     api_oauth._JETONS.clear()
+    api_oauth._SUITES.clear()
 
 
 def _params(url: str) -> dict:
@@ -734,6 +735,77 @@ def test_les_appels_d_un_processus_partagent_un_renouvellement(monkeypatch, coff
     t.join(5)
     u.join(5)
     assert out == ["at", "at"] and len(envois) == 1
+
+
+def _resolu(rt="rt1"):
+    return {**APP["connection"], "refresh_token": rt}
+
+
+@pytest.mark.parametrize("connecte", ["2026-02-02", None])
+def test_un_appel_resolu_avant_une_nouvelle_connexion_ne_prend_pas_son_jeton(
+        monkeypatch, coffre, connecte):
+    """The row already holds another sign-in, and its access token is cached."""
+    _pose(coffre, rt="rt-neuf", connecte=connecte)
+    api_oauth._garder(LIGNE, "rt-neuf", "at-neuf", 3600)
+    envois = _poste(monkeypatch)
+    with pytest.raises(api_oauth.ApiOAuthRefused, match="changed during the call"):
+        api_oauth.access_token_for(LIGNE, _resolu())
+    assert not envois and not coffre.marques
+    assert api_oauth.access_token_for(LIGNE, _resolu("rt-neuf")) == "at-neuf"
+
+
+@pytest.mark.parametrize("connecte,passe", [("2026-01-01", True), ("2026-02-02", False)])
+def test_la_ligne_remplacee_pendant_l_attente(monkeypatch, coffre, connecte, passe):
+    """Rotated elsewhere: same sign-in, served. Connected again: refused."""
+    from contextlib import contextmanager
+    champs = _pose(coffre)
+
+    @contextmanager
+    def attendre(service, ligne):
+        _pose(coffre, rt="rt-neuf", connecte=connecte)
+        api_oauth._garder(LIGNE, "rt-neuf", "at-neuf", 3600)
+        yield
+    monkeypatch.setattr(api_oauth.ligne_relue, "un_a_la_fois", attendre)
+    _poste(monkeypatch)
+    if passe:
+        assert api_oauth.access_token_for(LIGNE, champs) == "at-neuf"
+        return
+    with pytest.raises(api_oauth.ApiOAuthRefused, match="changed during the call"):
+        api_oauth.access_token_for(LIGNE, champs)
+
+
+@pytest.mark.parametrize("connecte", ["2026-01-01", None])
+def test_un_appel_resolu_avant_nos_rotations_est_servi(monkeypatch, coffre, connecte):
+    """Two renewals of ours later, dropped from the cache (a 401), a key without a date
+    included: the row is still this call's sign-in."""
+    _pose(coffre, connecte=connecte)
+    _poste(monkeypatch, *(_Rep(200, {"access_token": f"at{n}", "refresh_token": f"rt{n}",
+                                     "expires_in": 3600}) for n in (2, 3, 4)))
+    assert api_oauth.access_token_for(LIGNE, _resolu()) == "at2"
+    api_oauth.oublier(LIGNE)
+    assert api_oauth.access_token_for(LIGNE, _resolu("rt2")) == "at3"
+    assert api_oauth.access_token_for(LIGNE, _resolu()) == "at3"
+    api_oauth.oublier(LIGNE)
+    assert api_oauth.access_token_for(LIGNE, _resolu()) == "at4"
+
+
+def test_un_jeton_rendu_tel_quel_ne_fait_pas_de_boucle(monkeypatch, coffre):
+    champs = _pose(coffre)
+    _poste(monkeypatch, _Rep(200, {"access_token": "at2", "refresh_token": "rt1",
+                                   "expires_in": 3600}))
+    assert api_oauth.access_token_for(LIGNE, champs) == "at2"
+    assert not api_oauth._suit(LIGNE, "rt1", "autre")
+    for a, b in (("rt1", "rt2"), ("rt2", "rt1")):
+        api_oauth._noter_la_rotation(LIGNE, a, b)
+    assert api_oauth._suit(LIGNE, "rt2", "rt1") and not api_oauth._suit(LIGNE, "rt1", "rt2")
+
+
+def test_par_la_fiche_rest_le_refus_se_dit(monkeypatch, coffre):
+    from oto_mcp.tools import api
+    _pose(coffre, rt="rt-neuf", connecte="2026-02-02")
+    api_oauth._garder(LIGNE, "rt-neuf", "at-neuf", 3600)
+    with pytest.raises(ValueError, match="changed during the call"):
+        api.client_for({**_resolu(), "base_url": "https://api.example.test"}, row=LIGNE)
 
 
 # --- a refresh token is a member's: never on a team or org key -----------------------
