@@ -240,6 +240,15 @@ def test_l_attente_de_la_meme_ligne_est_bornee(cas, monkeypatch):
         premier.join(20)
 
 
+def test_le_compte_est_releve_a_l_entree(cas):
+    if cas.connecteur in ("microsoft", "api", "instagram_meta", "salesforce"):
+        pytest.skip("le compte s'y relève ailleurs")
+    cas.poser("NEUF", "B")
+    with pytest.raises(Exception, match="changed during the call"):
+        cas.appeler()
+    assert cas.amont.recus == []
+
+
 def test_les_attentes_d_une_ligne_sont_comptees(monkeypatch):
     """Trois longues, puis des courtes en nombre borné, puis le refus immédiat."""
     from oto_mcp.auth import ligne_relue

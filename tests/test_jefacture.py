@@ -532,3 +532,22 @@ def test_full_refuse_sur_une_op_qui_rend_entier(outil):
     with pytest.raises(McpError, match="does not take `full`"):
         outil.fn(op="get_document", space_id=_ESPACE, document_id=_DOC, full=True)
     outil.client.get_document.assert_not_called()
+
+
+def test_le_jeton_envoye_est_le_jeton_controle(env, outil, monkeypatch):
+    from oto.tools.common.errors import UpstreamHTTPError
+    from oto_mcp.auth import jefacture as a
+
+    controler = a.exiger_le_compte
+
+    def puis_change(sub, depart):
+        controler(sub, depart)
+        env.coffre.poser("NEUF", {"email": "autre@example.test"})
+    monkeypatch.setattr(a, "exiger_le_compte", puis_change)
+    env.coeur.auth.refresh.side_effect = lambda ci, cs, rt: _grant("AT-" + rt, rt)
+    env.coeur.JefactureClient.side_effect = None
+    outil.client.get_me.side_effect = [UpstreamHTTPError(401, "expired"), {"ok": 1}]
+    with pytest.raises(McpError):
+        outil.fn(op="get_me")
+    assert [c.kwargs["access_token"] for c in env.coeur.JefactureClient.call_args_list] \
+        == ["AT-RT1"]

@@ -380,7 +380,8 @@ def _lire(ligne: tuple) -> dict:
     return row
 
 
-def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> str:
+def _renouveler(ligne: tuple, resolu: str, *, depart: Optional[dict] = None,
+                reprise: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
     otherwise renew and write the rotation in the same transaction. An answer without
     the token's lifetime is refused AFTER the rotation is written: the new refresh
@@ -390,8 +391,14 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
     from . import ligne_relue
 
     message = f"mento.cc no longer accepts this sign-in (expired or revoked): {_RECONNECTER}."
+    if depart is None:  # the call's account, read before any wait
+        depart = ligne_relue.meta_au_depart(_lire(ligne), resolu)
     with _verrou_ligne(ligne) as conn:
         row = _lire(ligne)
+        if (deja := _en_cache(ligne, resolu)):
+            return deja  # renewed by the call we waited for
+        if not ligne_relue.est_le_compte(depart, resolu, row, "owner_id", "email"):
+            raise MentoRenewalRefused(ligne_relue.changee("mento.cc"))
         refresh_token = row["secret"]
         if (deja := _en_cache(ligne, refresh_token)):
             return deja  # renewed while we waited for the lock
@@ -416,6 +423,8 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
                 nouveau=jetons["refresh_token"])
             if meme and _duree(jetons) is not None:
                 _garder(ligne, jetons)
+                ligne_relue.suivre_la_rotation(_JETONS, _VERROU, _cle(ligne, resolu),
+                                               _cle(ligne, jetons["refresh_token"]))
             refus = None
     if meme and refus is None:
         if _duree(jetons) is None:
@@ -431,7 +440,7 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
     if reprise or not ligne_relue.meme_compte(row.get("meta"), relue.get("meta"), "owner_id",
                                               "email", inconnu=True):
         raise MentoRenewalRefused(ligne_relue.changee("mento.cc")) from refus
-    return _renouveler(ligne, refresh_token, reprise=True)
+    return _renouveler(ligne, resolu, depart=row.get("meta") or {}, reprise=True)
 
 
 def _ligne_de(sub: str):

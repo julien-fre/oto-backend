@@ -327,7 +327,8 @@ def _lire(ligne: tuple) -> dict:
     return row
 
 
-def _renouveler(ligne: tuple, secret: str, *, reprise: bool = False) -> str:
+def _renouveler(ligne: tuple, resolu: str, *, depart: Optional[dict] = None,
+                reprise: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
     otherwise renew (shape `refresh`) or check the expiry (shape `access`). The answer is
     kept, or the row marked, only if the row still holds the secret that was read;
@@ -336,8 +337,14 @@ def _renouveler(ligne: tuple, secret: str, *, reprise: bool = False) -> str:
 
     coeur = _coeur()
     grant = refus = message = None
+    if depart is None:  # the call's account, read before any wait
+        depart = ligne_relue.meta_au_depart(_lire(ligne), resolu)
     with _verrou_ligne(ligne) as conn:
         row = _lire(ligne)
+        if (deja := _en_cache(ligne, resolu)):
+            return deja  # renewed by the call we waited for
+        if not ligne_relue.est_le_compte(depart, resolu, row, "member_urn"):
+            raise LinkedInAdsRenewalRefused(ligne_relue.changee("LinkedIn Ads"))
         secret = row["secret"]
         meta = row.get("meta") or {}
         if (deja := _en_cache(ligne, secret)):
@@ -371,6 +378,8 @@ def _renouveler(ligne: tuple, secret: str, *, reprise: bool = False) -> str:
             if meme:
                 _garder(ligne, nouveau, grant.access_token,
                         time.time() + int(grant.expires_in))
+                ligne_relue.suivre_la_rotation(_JETONS, _VERROU, _cle(ligne, resolu),
+                                               _cle(ligne, nouveau))
         else:
             meme = connector_health.mark_rejected_if_unchanged(
                 conn, ligne[0], ligne[1], CONNECTOR, ligne[2], message, sent=secret)
@@ -383,7 +392,7 @@ def _renouveler(ligne: tuple, secret: str, *, reprise: bool = False) -> str:
     if reprise or not ligne_relue.meme_compte(meta, relue.get("meta"), "member_urn",
                                               inconnu=True):
         raise LinkedInAdsRenewalRefused(ligne_relue.changee("LinkedIn Ads")) from refus
-    return _renouveler(ligne, secret, reprise=True)
+    return _renouveler(ligne, resolu, depart=meta, reprise=True)
 
 
 def _ligne_de(sub: str):
@@ -405,6 +414,16 @@ def exiger_le_compte(sub: str, depart: dict) -> None:
 
     if not ligne_relue.meme_compte(depart, compte(sub), "member_urn", inconnu=True):
         raise LinkedInAdsRenewalRefused(ligne_relue.changee("LinkedIn Ads"))
+
+
+def jeton_du_compte(sub: str, depart: dict) -> str:
+    """The token of ONE attempt of a call, checked: it is the one to send. `depart` (empty
+    at first) keeps the account the call started on."""
+    if not depart:
+        depart.update(compte(sub))
+    jeton = access_token_for(sub)
+    exiger_le_compte(sub, depart)
+    return jeton
 
 
 def access_token_for(sub: str) -> str:
