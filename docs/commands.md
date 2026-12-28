@@ -357,11 +357,32 @@ sudo -E env $(cat /opt/oto-mcp/.env | xargs) \
 main, jamais en crontab) : deux exécutants sur la même base se disputeraient les mêmes
 lignes.
 
+### Durée et contenu des copies gardées — `OTO_CONTENUS_REDUITS`
+
+Réglage d'installation (`oto_mcp/contenus_reduits.py`), lu par le serveur ET par
+`oto-mcp maintenance` : le poser dans l'environnement des deux. Le serveur écrit l'état retenu à
+chaque démarrage (`contenus gardés : …`) ; une valeur mal formée refuse de démarrer.
+
+| | absent ou `0` | `1` |
+| --- | --- | --- |
+| Messages envoyés ou préparés, au journal | gardés tels quels, erreurs comprises | empreinte et taille, nature de l'erreur |
+| Emails planifiés finis | gardés sans durée | contenu retiré après 7 ou 30 jours |
+| Travaux de transcription | texte, vocabulaire et nom de fichier gardés | repères seuls si la page porte le texte, nom retiré après 7 jours, tout retiré avec la page |
+
+N'en dépendent pas : le masquage des secrets et des réglages de connecteurs, les rapports
+techniques, l'effacement de l'audio, la file des objets à retirer.
+
+Posé plus tard, il vaut pour ce qui finit ensuite. Ce qui a fini avant est compté (`anciens`)
+et attend `OTO_EMAILS_PLANIFIES_ANCIENS` ou `OTO_TRANSCRIPTIONS_ANCIENNES`, qui ne réduisent
+rien sans lui (le second vaut aussi, seul, pour l'audio des anciens travaux). Une exception :
+supprimer une page vide ses travaux de transcription, anciens compris. Retiré plus tard, il
+arrête toute réduction ; ce qui est déjà réduit ne revient pas.
+
 ### Durée de conservation des emails planifiés — `oto-mcp maintenance emails-planifies`
 
-Le timer quotidien réduit les emails planifiés finis : 7 jours après l'envoi, 30 après un
-échec définitif ou une annulation (`db/conservation_emails.py`). Partent le destinataire, les
-copies, l'objet, le corps, l'adresse de réponse et le détail de l'erreur ; restent le
+Avec `OTO_CONTENUS_REDUITS=1`, le timer quotidien réduit les emails planifiés finis : 7 jours
+après l'envoi, 30 après un échec définitif ou une annulation (`db/conservation_emails.py`).
+Partent le destinataire, les copies, l'objet, le corps, l'adresse de réponse et le détail de l'erreur ; restent le
 résultat, les dates, l'expéditeur et le transport. Un email en attente n'est jamais touché.
 Les emails finis AVANT cette règle sont comptés (`anciens`), et réduits seulement si
 `OTO_EMAILS_PLANIFIES_ANCIENS` est posé dans l'environnement de l'instance. Ce qui est réduit
@@ -375,8 +396,9 @@ lanceur maintenance emails-planifies --dry-run
 
 Le timer quotidien joue `transcriptions` (texte, nom de fichier, détail d'échec) et
 `transcriptions-audio` (audio de travail resté après la fin de son travail) ; la règle est
-dans `db/conservation_transcriptions.py`. Les travaux finis AVANT elle sont comptés à
-chaque passage, jamais touchés, tant que `OTO_TRANSCRIPTIONS_ANCIENNES` n'est pas posé
+dans `db/conservation_transcriptions.py`. Le premier ne vide rien sans
+`OTO_CONTENUS_REDUITS=1` ; le second n'en dépend pas. Les travaux finis AVANT elle sont
+comptés à chaque passage, jamais touchés, tant que `OTO_TRANSCRIPTIONS_ANCIENNES` n'est pas posé
 dans l'environnement de l'instance.
 
 ```bash

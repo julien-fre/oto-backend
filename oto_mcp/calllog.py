@@ -27,7 +27,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from fastmcp.server.middleware import Middleware
 
-from . import (appels_relayes, error_taxonomy, fin_d_appel, geste, journal_messages,
+from . import (appels_relayes, contenus_reduits, error_taxonomy, fin_d_appel, geste, journal_messages,
                journal_reglages, journal_secrets, limite_refus_top, session_org)
 from .db._hors_boucle import HorsBoucle
 from .db.journal_calls import (ARGS_CANCELLED_KEY, ARGS_CLIENT_KEY, ARGS_REFUSED_KEY,
@@ -209,7 +209,8 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
     jeton d'invitation arrive aussi par `oto_org op=accept_invite`. Sans `tool`,
     rien n'est masqué — un appelant qui ne sait pas de quel outil il parle ne peut
     pas décider, et masquer par le NOM seul cacherait des `code` métier qui n'ont
-    rien de secret. Ce qui porte un message (`journal_messages`) part en empreinte et taille.
+    rien de secret. Ce qui porte un message (`journal_messages`) part en empreinte et taille
+    si l'installation réduit les contenus gardés (`contenus_reduits`).
 
     Un appel qui vise les RÉGLAGES d'un connecteur suit la règle inverse : tout est masqué
     sauf ce qui est reconnu (`journal_reglages`).
@@ -222,8 +223,8 @@ def truncated_args(arguments: dict | None, max_chars: int = MAX_ARG_CHARS,
     # Un appel relayé (ADR 0036) range les arguments de l'outil VISÉ un niveau plus bas,
     # en objet ou en texte JSON : c'est la déclaration de cet outil qui vaut.
     caches = appels_relayes.noms_secrets(tool, arguments)
-    arguments = appels_relayes.masquer(tool, arguments)
-    arguments = journal_messages.masquer(tool, arguments)
+    arguments = journal_messages.au_journal(tool, arguments,
+                                            appels_relayes.masquer(tool, arguments))
     # Avant la mise en texte ci-dessous : l'adresse d'une source de fichier se
     # reconnaît à sa STRUCTURE (`{kind: "url", url}`), que `str(v)` effacerait.
     # `db.insert_tool_call` repasse le même masque (idempotent) pour les écrivains
@@ -276,16 +277,32 @@ def _cible_sensible(tool: Optional[str], arguments: Any = None) -> bool:
             or bool(journal_secrets.args_attribues(tool, arguments)))
 
 
-def _message_tu(tool: Optional[str], arguments: Any) -> bool:
-    """L'appel, direct ou relayé, porte ou envoie un message (`journal_messages`)."""
+def _message_tu(tool: Optional[str], arguments: Any, *, relaye: bool = False) -> bool:
+    """L'appel, direct ou relayé, porte ou envoie un message (`journal_messages`), et son
+    erreur se tait : toujours si l'installation réduit les contenus gardés ; sinon, seulement
+    quand un secret voyage dans un appel relayé ou cité. `relaye` : `tool` est la cible."""
     vise = _outil_vise(tool, arguments)
-    if vise != tool:
-        arguments = arguments.get("arguments")
-    return journal_messages.tait_l_erreur(vise, arguments)
+    if not journal_messages.tait_l_erreur(
+            vise, arguments.get("arguments") if vise != tool else arguments):
+        return False
+    if contenus_reduits.actif():
+        return True
+    if relaye or vise != tool:
+        return not appels_relayes.sans_secret(tool, arguments)
+    return appels_relayes.masquer(tool, arguments) != arguments
+
+
+def _message_garde(tool: Optional[str], arguments: Any) -> bool:
+    """L'installation garde les messages entiers, et l'appel vise un outil de messagerie, ou
+    en cite un, sans porter aucun secret : son erreur se garde telle quelle."""
+    return (not contenus_reduits.actif()
+            and (bool(journal_messages.champs(_outil_vise(tool, arguments)))
+                 or journal_messages.porte_un_message(tool, arguments))
+            and appels_relayes.sans_secret(tool, arguments))
 
 
 def erreur_journalisable(tool: Optional[str], e: BaseException,
-                         arguments: Any = None) -> str:
+                         arguments: Any = None, *, relaye: bool = False) -> str:
     """Le texte d'erreur que le journal garde d'un appel : le message, borné — sauf pour
     une LECTURE SENSIBLE (#2029), un outil d'un connecteur qui tait ses erreurs, ou une
     écriture attribuée à un outil servi sans conservation, dont le
@@ -294,8 +311,10 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
     d'une personne.
 
     Un refus d'ÉCRITURE dans un tableau garde sa trace (`datastore/trace.py` : la colonne,
-    l'attendu, le type reçu), pas son message, qui cite la valeur refusée."""
-    sensible = _cible_sensible(tool, arguments)
+    l'attendu, le type reçu), pas son message, qui cite la valeur refusée.
+
+    `relaye` : `tool` est la cible d'un appel relayé (`_message_tu`)."""
+    sensible = _cible_sensible(tool, arguments) or _message_tu(tool, arguments, relaye=relaye)
     code = _code_nomme(e, sensible=sensible)
     if not sensible:
         refus = _trace_d_un_refus(_outil_vise(tool, arguments), e, code)
@@ -311,7 +330,7 @@ def erreur_journalisable(tool: Optional[str], e: BaseException,
             texte = f"{code}: {texte}"
         return texte[:MAX_ERROR_CHARS]
     nature = code or type(e).__name__
-    if _message_tu(tool, arguments):
+    if _message_tu(tool, arguments, relaye=relaye):
         statut = error_taxonomy.upstream_status_in_chain(e)
         nature += f" HTTP {statut}" if statut else ""
     return f"{_nature_tue(tool, arguments)}: {nature} (message withheld)"
@@ -329,6 +348,8 @@ def _sans_les_valeurs(texte: str, e: BaseException, tool: Optional[str],
     masquée, dans `args`. Le message d'une règle à nous peut la citer aussi : il tombe quand
     l'appel est relayé ou porte des arguments secrets."""
     texte = appels_relayes.sans_le_nom_illisible(texte, tool, arguments)
+    if _message_garde(tool, arguments):
+        return texte
     refus = error_taxonomy.validation_error_in_chain(e)
     if refus is None or (detail := str(refus)) not in texte:
         return texte
@@ -400,7 +421,7 @@ def noter_refus_de_la_cible(releve: dict, tool: str, e: BaseException,
     la valeur refusée. L'enveloppe gardera la trace que garde la ligne de la cible (None :
     ce n'est pas un refus de tableau, le message se garde). Si la cible porte un message,
     rien de ce qui l'a lancée ne garde le texte de l'erreur."""
-    if _message_tu(tool, arguments):
+    if _message_tu(tool, arguments, relaye=True):
         releve[_MESSAGE_DE_LA_CIBLE] = True
     releve[_REFUS_DE_LA_CIBLE] = _trace_d_un_refus(tool, e, _code_nomme(e, sensible=False))
 

@@ -142,6 +142,7 @@ chemins = [
   "oto_mcp/ferme.py",
   "oto_mcp/scheduler.py",
   "oto_mcp/interrupteurs.py",
+  "oto_mcp/contenus_reduits.py",
   "oto_mcp/handshake_log.py",
   "oto_mcp/empreinte_deps.py",
   "oto_mcp/entetes_securite.py",

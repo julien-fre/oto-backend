@@ -128,6 +128,40 @@ def masquer(tool: Optional[str], arguments: dict) -> dict:
     return {k: _parcourir(v, _PROFONDEUR) for k, v in arguments.items()}
 
 
+def sans_secret(outil: Optional[str], charge: Any, reste: int = _PROFONDEUR) -> bool:
+    """L'appel de `outil` avec `charge` se lit en entier, et rien n'y est à masquer : ni un
+    argument secret de l'outil, ni un réglage, ni un appel porté dedans qui en porte. Le
+    doute (texte illisible, cible absente, profondeur) vaut non."""
+    if charge is None:
+        return True
+    lu = _lu_en_entier(charge, _PROFONDEUR)
+    if (not isinstance(lu, dict) or not _nom_lisible(outil) or reste <= 0
+            or journal_reglages.est_un_reglage(outil)
+            or masque_en_profondeur(lu, noms_secrets(outil, lu), _PROFONDEUR) != lu
+            or not rien_a_masquer(lu)):
+        return False
+    if outil not in RELAIS or lu.get("arguments") is None:
+        return True
+    return sans_secret(lu.get(RELAIS[outil].cible), lu["arguments"], reste - 1)
+
+
+def rien_a_masquer(valeur: Any) -> bool:
+    """Aucun appel reconnu à sa forme dans `valeur` ne porte un secret ni un réglage."""
+    lu = _lu_en_entier(valeur, _PROFONDEUR)
+    return _parcourir(lu, _PROFONDEUR) == lu
+
+
+def _lu_en_entier(valeur: Any, reste: int) -> Any:
+    """`valeur`, chaque texte JSON lu en objet : le masquage en change la forme, et un écart
+    ne doit dire ici qu'un secret."""
+    lu = lire_json(valeur) if isinstance(valeur, str) else valeur
+    if reste <= 0 or not isinstance(lu, (dict, list)):
+        return valeur
+    if isinstance(lu, list):
+        return [_lu_en_entier(v, reste - 1) for v in lu]
+    return {k: _lu_en_entier(v, reste - 1) for k, v in lu.items()}
+
+
 def _parcourir(valeur: Any, reste: int) -> Any:
     if isinstance(valeur, str):
         return _parcourir_un_texte(valeur, reste)

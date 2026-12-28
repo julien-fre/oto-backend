@@ -9,9 +9,13 @@ expéditeur et son transport.
 (`MARQUE`), que la liste servie retire. Un email fini AVANT n'en a pas : il est compté
 (`compter_anciens`), et n'entre dans la règle que par `reprendre_anciens`, que la maintenance
 ne joue que sur un réglage explicite.
+
+**Le réglage d'installation `OTO_CONTENUS_REDUITS`** (`contenus_reduits`). Éteint, un email
+fini ne reçoit pas de marque et n'est jamais réduit : pour la règle, il est de ceux d'avant.
 """
 from __future__ import annotations
 
+from .. import contenus_reduits
 from ._conn import _connect
 
 #: Les durées, par statut final, en jours. Un email annulé suit la durée d'un échec : il
@@ -31,10 +35,19 @@ def _marque(instant: str) -> str:
 
 #: La marque d'un email qui finit maintenant (SQL).
 MARQUE = _marque("NOW()")
+
+
+def erreur_de_fin(erreur: str) -> str:
+    """Ce que devient `error` (SQL) quand l'email finit sur `erreur` (SQL) : la même, marquée
+    de l'instant de sa fin si l'installation réduit les contenus gardés."""
+    return f"COALESCE({erreur}, '') || {MARQUE}" if contenus_reduits.actif() else erreur
+
+
 _DATE = r"\d{4}-\d\d-\d\d \d\d:\d\d UTC"
 _FORME = rf" \[fini : ({_DATE})\]$"
-#: `error` sans la marque (SQL), pour la liste servie.
-ERREUR_SERVIE = f"NULLIF(regexp_replace(error, '{_FORME}', ''), '')"
+#: `error` sans la marque (SQL), pour la liste servie ; tel quel s'il n'en porte pas.
+ERREUR_SERVIE = (f"CASE WHEN error ~ '{_FORME}' "
+                 f"THEN NULLIF(regexp_replace(error, '{_FORME}', ''), '') ELSE error END")
 
 _FINI_LE = f"substring(error FROM '{_FORME}')::timestamptz"
 _FINI = "status IN (" + ", ".join(f"'{s}'" for s in JOURS) + ")"

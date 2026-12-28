@@ -1114,13 +1114,24 @@ _REGLAGES: tuple[Variable, ...] = (
     Variable("OTO_FORMULA_BACKFILL_ENABLED", Classe.REGLAGE, "1",
              "Boucle de fond : recalcul des colonnes formule (oto-backend#1008 v2).",
              ("oto_mcp/boucles_de_fond.py:166",)),
+    Variable("OTO_CONTENUS_REDUITS", Classe.REGLAGE, "0",
+             "Durée et contenu des copies gardées (docs/commands.md). À `1` : le journal ne "
+             "garde ni texte, ni objet, ni destinataires des messages envoyés ou préparés ; "
+             "les emails planifiés finis perdent les leurs après 7 ou 30 jours ; un travail "
+             "de transcription n'a pas de seconde copie du texte et perd le nom du fichier "
+             "après 7 jours. Absente ou `0` : ces copies restent entières et sans durée. Les "
+             "secrets sont masqués et l'audio effacé dans les deux cas. À poser aussi pour "
+             "`oto-mcp maintenance`. Mal formée : refus de démarrer.",
+             ("oto_mcp/contenus_reduits.py:34",)),
     Variable("OTO_EMAILS_PLANIFIES_ANCIENS", Classe.REGLAGE, "",
+             "Sans effet si `OTO_CONTENUS_REDUITS` n'est pas posé. "
              "Étend la durée de conservation des emails planifiés (travail de maintenance "
              "`emails-planifies`) aux emails finis AVANT cette règle. Absente : ils sont "
              "comptés chaque jour, jamais touchés. À lire d'abord : `oto-mcp maintenance "
              "emails-planifies --dry-run`.",
              ("oto_mcp/maintenance.py",)),
     Variable("OTO_TRANSCRIPTIONS_ANCIENNES", Classe.REGLAGE, "",
+             "Sans `OTO_CONTENUS_REDUITS`, ne vaut que pour l'audio. "
              "Étend la durée de conservation des travaux de transcription (travaux de "
              "maintenance `transcriptions` et `transcriptions-audio`) aux travaux finis "
              "AVANT cette règle. Absente : ils sont comptés chaque jour, jamais touchés. "

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from email.utils import parseaddr
 from html.parser import HTMLParser
 
+from . import contenus_reduits
 from .config import require_env
 from .journal_erreurs import type_de
 
@@ -257,7 +258,10 @@ _CODE_DE_REFUS = re.compile(r"[a-z][a-z_]{1,48}")
 
 def _nature_du_refus(r) -> str:
     """Le code nommé de la réponse d'un transport (`name`, `type`, `code`) ; `sans code` s'il
-    n'y en a pas. Son message n'est pas journalisé : il recopie les champs de l'envoi."""
+    n'y en a pas. Son message n'est pas journalisé : il recopie les champs de l'envoi. Si
+    l'installation garde les messages entiers, le début de la réponse, telle quelle."""
+    if not contenus_reduits.actif():
+        return r.text[:200]
     try:
         corps = json.loads(r.text)
     except ValueError:
@@ -300,7 +304,8 @@ def _par_relais(url: str, bearer: str, to: str, subject: str, html: str, depuis:
         log.warning("mailer %s → %s %s", url, r.status_code, _nature_du_refus(r))
         return False
     except Exception as e:  # réseau, import, etc. → best-effort
-        log.warning("email not sent (%s)", type_de(e))
+        log.warning("email%s not sent (%s)", contenus_reduits.en_clair(f" to {to}"),
+                    type_de(e))
         return False
 
 
@@ -331,7 +336,8 @@ def send_via_resend(to: str, subject: str, html: str, *, api_key: str,
         log.warning("resend → %s %s", r.status_code, _nature_du_refus(r))
         return False
     except Exception as e:  # réseau, import, etc. → best-effort
-        log.warning("resend email not sent (%s)", type_de(e))
+        log.warning("resend email%s not sent (%s)", contenus_reduits.en_clair(f" to {to}"),
+                    type_de(e))
         return False
 
 
@@ -376,7 +382,8 @@ def send_via_scaleway_tem(to: str, subject: str, html: str, *, secret_key: str,
         log.warning("scaleway tem → %s %s", r.status_code, _nature_du_refus(r))
         return False
     except Exception as e:  # réseau, import, domaine non vérifié → best-effort
-        log.warning("scaleway tem email not sent (%s)", type_de(e))
+        log.warning("scaleway tem email%s not sent (%s)", contenus_reduits.en_clair(f" to {to}"),
+                    type_de(e))
         return False
 
 

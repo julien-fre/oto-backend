@@ -12,6 +12,8 @@ import pytest
 import oto_mcp
 from oto_mcp import email
 
+pytestmark = pytest.mark.usefixtures("contenus_reduits")
+
 DESTINATAIRE, OBJET, CORPS = "quelqu.un@exemple.test", "objet-d-essai", "corps-d-essai"
 _ENVOIS = {
     "relais": lambda: email._par_relais("https://relais.test/api/send", "b", DESTINATAIRE, OBJET,
@@ -53,16 +55,21 @@ _RACINE = pathlib.Path(oto_mcp.__file__).parent
 
 
 def _journalises(source: str) -> list[str]:
-    """Les valeurs passées au journal du serveur ; `len(x)` ne dit qu'un nombre."""
+    """Les valeurs passées au journal du serveur ; `len(x)` ne dit qu'un nombre, et de
+    `contenus_reduits.en_clair(texte, sinon)` seul `sinon` sort quand le réglage est allumé."""
     out = []
     for n in ast.walk(ast.parse(source)):
         if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                 and n.func.attr in ("debug", "info", "warning", "error", "exception", "critical")
                 and ast.unparse(n.func.value).split(".")[-1] in ("log", "logger", "_log", "logging")):
-            fstr = [v.value for a in n.args for v in ast.walk(a)
+            args = [b for a in n.args for b in
+                    (a.args[1:] if isinstance(a, ast.Call)
+                     and ast.unparse(a.func) == "contenus_reduits.en_clair" else [a])]
+            fstr = [v.value for a in args for v in ast.walk(a)
                     if isinstance(v, ast.FormattedValue)]
-            out += [t for a in [*n.args[1:], *fstr]
-                    if not (t := ast.unparse(a)).startswith("len(")]
+            out += [t for a in [*args[1:], *fstr]
+                    if not isinstance(a, ast.JoinedStr)      # jugée par ses valeurs, `fstr`
+                    and not (t := ast.unparse(a)).startswith("len(")]
     return out
 
 
@@ -72,3 +79,4 @@ def test_aucun_outil_ne_journalise_un_destinataire():
     assert {f.name: v for f in fichiers
             if (v := [t for t in _journalises(f.read_text()) if _NOMS.search(t)])} == {}
     assert _journalises('log.info(f"à {to}")\nlogger.info("%s %d", to, len(cc))') == ["to", "to"]
+    assert _journalises('log.info("a%s", contenus_reduits.en_clair(f"à {to}", f"b {cc}"))')[-1] == "cc"

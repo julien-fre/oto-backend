@@ -70,7 +70,7 @@ def mark_scheduled_sent(email_id: int) -> None:
     with _connect() as conn:
         conn.execute(
             "UPDATE scheduled_emails SET status = 'sent', sent_at = NOW(), "
-            f"error = {conservation_emails.MARQUE} WHERE id = %s", (email_id,),
+            f"error = {conservation_emails.erreur_de_fin('NULL')} WHERE id = %s", (email_id,),
         )
 
 
@@ -81,8 +81,9 @@ def mark_scheduled_failed(email_id: int, error: str) -> None:
         conn.execute(
             f"""UPDATE scheduled_emails
                SET status = CASE WHEN attempts >= %(max)s THEN 'failed' ELSE 'pending' END,
-                   error = %(error)s::text || CASE WHEN attempts >= %(max)s
-                                                   THEN {conservation_emails.MARQUE} ELSE '' END
+                   error = CASE WHEN attempts >= %(max)s
+                                THEN {conservation_emails.erreur_de_fin('%(error)s::text')}
+                                ELSE %(error)s::text END
                WHERE id = %(id)s""",
             {"max": _SCHED_MAX_ATTEMPTS, "error": error[:500], "id": email_id},
         )
@@ -114,7 +115,7 @@ def cancel_scheduled_email(org_id: int, email_id: int) -> bool:
     with _connect() as conn:
         cur = conn.execute(
             "UPDATE scheduled_emails SET status = 'cancelled', "
-            f"error = COALESCE(error, '') || {conservation_emails.MARQUE} "
+            f"error = {conservation_emails.erreur_de_fin('error')} "
             "WHERE id = %s AND org_id = %s AND status = 'pending'",
             (email_id, org_id),
         )

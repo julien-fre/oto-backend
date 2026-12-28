@@ -13,6 +13,8 @@ import uuid
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("contenus_reduits")
+
 TOURS = [{"speaker": "Locuteur 1", "start": 0.0, "end": 4.5, "text": "Le muret est bleu."},
          {"speaker": "Locuteur 2", "start": 5.0, "end": 9.0, "text": "Entendu."}]
 RESULTAT = {"page": {"id": 1, "project_id": 1, "title": "Transcription — a.mp3", "url": "u"},

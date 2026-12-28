@@ -210,7 +210,10 @@ Aucun secret n'avait fuité en pratique (0 appel aux deux outils qui en déclare
 passent désormais par `truncated_args`, dont le masquage traverse les sous-dictionnaires
 et les listes jusqu'à `MAX_MASK_DEPTH`.
 
-**Les messages envoyés sont journalisés sans leur contenu** (`journal_messages.py`). Un outil
+**Les messages envoyés sont journalisés sans leur contenu** (`journal_messages.py`), si
+l'instance pose `OTO_CONTENUS_REDUITS=1` (`docs/commands.md`). Sinon la ligne garde le message
+et l'erreur tels quels, en appel direct comme relayé ; un secret qui voyage dans un appel
+relayé reste masqué, et l'erreur de cet appel se tait. Avec le réglage : un outil
 qui envoie, prépare ou planifie un message (mail, chat, SMS, LinkedIn, campagne, demande de
 signature) déclare les arguments qui le portent : corps, objet, destinataires, pièces
 jointes. La déclaration vit près du connecteur, `MESSAGES` dans `providers/<nom>.py` ; celle
@@ -232,8 +235,8 @@ valeur reçue. `tests/test_appels_relayes.py` échoue sur un nouveau relais non 
 **Un outil qui n'existe pas** (`outils_connus.py`, appel direct ou relayé) ne laisse ni valeur
 ni message : le nom visé s'il a la forme d'un nom d'outil, la taille des champs qu'un outil
 déclare, le nombre des autres (`args._undeclared`), et l'erreur `unknown_tool`. L'existence se
-juge au catalogue brut du serveur, donc un outil masqué, désactivé ou d'un connecteur non
-installé garde sa ligne. Un connecteur du registre dont aucun outil n'est monté n'a, lui, que
+juge au catalogue brut du serveur (`OTO_CONTENUS_REDUITS` n'y change rien), donc un outil
+masqué, désactivé ou d'un connecteur non installé garde sa ligne. Un connecteur du registre dont aucun outil n'est monté n'a, lui, que
 des noms inconnus.
 
 **Et la facturation (corrigé le 2026-09-10).** La ligne du nom cible n'avait ni

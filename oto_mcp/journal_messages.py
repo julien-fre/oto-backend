@@ -11,6 +11,10 @@ identifiants techniques (fil, brouillon, canal), l'issue et le code d'erreur res
 L'ERREUR d'un appel qui porte ou envoie un message ne garde que sa nature (code nommé ou
 type, statut HTTP) : celle d'un fournisseur recopie volontiers une adresse ou un texte.
 
+**La règle suit le réglage d'installation `OTO_CONTENUS_REDUITS`** (`contenus_reduits`).
+Éteint, la ligne garde le message tel qu'il est reçu, relayé compris, et l'erreur son texte ;
+les secrets restent masqués (`tels_que_recus`, `calllog._message_tu`).
+
 La règle vaut pour les lignes à venir. La purge rétroactive (`journal_secrets.
 secret_arg_names_by_tool`, `oto-mcp maintenance`) ne lit pas ces déclarations : les lignes
 déjà écrites restent telles quelles.
@@ -24,7 +28,7 @@ import json
 import re
 from typing import Any, Optional
 
-from . import journal_secrets
+from . import appels_relayes, contenus_reduits, journal_secrets
 
 #: Les outils de messagerie de la plateforme, qui n'ont pas de connecteur.
 DE_LA_PLATEFORME = {
@@ -68,6 +72,40 @@ def masquer(tool: Optional[str], arguments: dict) -> dict:
     appel porté dedans, en objet ou en texte JSON. Un argument déjà déclaré secret garde sa
     seule empreinte, posée par l'appelant."""
     return _champs_reduits(tool, _parcourir(arguments, _PROFONDEUR))
+
+
+def au_journal(tool: Optional[str], recus: dict, masques: dict) -> dict:
+    """Les arguments que la ligne garde : `recus`, les arguments de l'appel, `masques`, les
+    mêmes sans leurs secrets (`appels_relayes.masquer`)."""
+    return (masquer(tool, masques) if contenus_reduits.actif()
+            else tels_que_recus(tool, recus, masques))
+
+
+def tels_que_recus(tool: Optional[str], recus: dict, masques: dict) -> dict:
+    """Réglage éteint : `masques`, où chaque argument qui porte un message sans aucun secret
+    garde la forme reçue. Le masquage des secrets lit un texte JSON en objet, et ne laisse que
+    la taille d'un relais dans un relais : ici, il n'y avait rien à y masquer."""
+    out = dict(masques)
+    relais = appels_relayes.RELAIS.get(tool)
+    for champ, recu in recus.items():
+        if champ not in out or out[champ] == recu:
+            continue
+        if relais and champ == "arguments":
+            cible = recus.get(relais.cible)
+            message = porte_un_message(tool, {relais.cible: cible, champ: recu})
+            sur = appels_relayes.sans_secret(cible, recu)
+        else:
+            message = porte_un_message(tool, {champ: recu})
+            sur = appels_relayes.rien_a_masquer(recu)
+        if message and sur:
+            out[champ] = recu
+    return out
+
+
+def porte_un_message(tool: Optional[str], arguments: Any) -> bool:
+    """L'appel, ou un appel porté dedans, vise un outil de messagerie avec des arguments que
+    la réduction toucherait."""
+    return isinstance(arguments, dict) and masquer(tool, arguments) != arguments
 
 
 def _champs_reduits(outil: Optional[str], arguments: dict) -> dict:

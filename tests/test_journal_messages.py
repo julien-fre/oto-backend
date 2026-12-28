@@ -25,6 +25,8 @@ from oto_mcp.mcp_errors import McpError
 from oto_mcp.tools import effets, meta
 from oto_mcp.tools.lecture import en_lecture
 
+pytestmark = pytest.mark.usefixtures("contenus_reduits")
+
 TEXTE = "Bonjour, voici le compte rendu inventé"
 ADRESSE = "personne@exemple.invalid"
 

@@ -13,6 +13,8 @@ import pytest
 from oto_mcp import appels_relayes, calllog, db, journal_reglages, journal_secrets
 from oto_mcp.tools import meta
 
+pytestmark = pytest.mark.usefixtures("contenus_deux_positions")
+
 VALEUR = "valeur-d-essai-0123456789"
 CIBLE = "linear_webhook"
 RACINE = pathlib.Path(__file__).resolve().parent.parent / "oto_mcp"

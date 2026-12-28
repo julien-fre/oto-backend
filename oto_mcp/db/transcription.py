@@ -15,7 +15,8 @@ from datetime import datetime
 from typing import Optional
 
 from ._conn import _connect
-from .conservation_transcriptions import AUDIO_ECHOUE, CONSERVATION, ECHEC
+from .. import contenus_reduits
+from .conservation_transcriptions import CONSERVATION, ENTIERE, resultat_d_un_echec
 
 # Posée par la révision `0026_transcription_tours` et par le démarrage (même DDL).
 COLONNE_TRANSCRIPT = "transcript"
@@ -38,10 +39,6 @@ DDL_CLE_NULLABLE = f"ALTER TABLE transcription_jobs ALTER COLUMN {COLONNE_CLE} D
 #: Les statuts FINIS : aucun tour ne reprend un tel travail (pas de reprise
 #: automatique, #674) ; une nouvelle demande crée un nouveau travail, avec sa clé.
 STATUTS_FINIS = ("done", "failed")
-
-
-#: Un travail échoué n'a pas de résultat : seulement les marques de sa conservation.
-_RESULTAT_ECHEC = json.dumps({CONSERVATION: ECHEC, AUDIO_ECHOUE: True})
 
 
 def create_transcription_job(*, project_id: int, sub: str, audio_key: str,
@@ -102,7 +99,7 @@ def claim_next_transcription_job() -> Optional[dict]:
 def mark_transcription_job_done(job_id: int, *, page_id: int, result: dict,
                                 transcript: list[dict]) -> None:
     """Le travail aboutit : son résultat, sa clé et son vocabulaire vidés dans la même
-    écriture. `result` dit où est le texte (`conservation_transcriptions.CONSERVATION`)."""
+    écriture (le vocabulaire reste sur un travail qui garde tout, `ENTIERE`). `result` dit où est le texte (`conservation_transcriptions.CONSERVATION`)."""
     if CONSERVATION not in result:
         raise ValueError(f"travail de transcription #{job_id} : `{CONSERVATION}` absent du "
                          "résultat")
@@ -110,21 +107,23 @@ def mark_transcription_job_done(job_id: int, *, page_id: int, result: dict,
         conn.execute(
             "UPDATE transcription_jobs SET status = 'done', page_id = %s, "
             "  result = %s::jsonb, transcript = %s::jsonb, api_key_enc = NULL, "
-            "  vocabulary = NULL, updated_at = NOW() "
+            "  vocabulary = CASE WHEN %s THEN vocabulary END, updated_at = NOW() "
             "WHERE id = %s",
-            (page_id, json.dumps(result), json.dumps(transcript), job_id),
+            (page_id, json.dumps(result), json.dumps(transcript),
+             result[CONSERVATION] == ENTIERE, job_id),
         )
 
 
 def mark_transcription_job_failed(job_id: int, *, error: str) -> None:
     """Le travail échoue, définitivement (aucune reprise) : sa clé et son vocabulaire sont
-    vidés dans la même écriture que le statut."""
+    vidés dans la même écriture que le statut (le vocabulaire, si l'installation réduit les
+    contenus gardés)."""
     with _connect() as conn:
         conn.execute(
             "UPDATE transcription_jobs SET status = 'failed', error = %s, "
-            "  api_key_enc = NULL, vocabulary = NULL, result = %s::jsonb, "
-            "  updated_at = NOW() WHERE id = %s",
-            (error, _RESULTAT_ECHEC, job_id),
+            "  api_key_enc = NULL, vocabulary = CASE WHEN %s THEN vocabulary END, "
+            "  result = %s::jsonb, updated_at = NOW() WHERE id = %s",
+            (error, not contenus_reduits.actif(), resultat_d_un_echec(), job_id),
         )
 
 
@@ -143,12 +142,12 @@ def fail_orphaned_transcription_jobs() -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
             "UPDATE transcription_jobs SET status = 'failed', api_key_enc = NULL, "
-            "  vocabulary = NULL, result = %s::jsonb, "
+            "  vocabulary = CASE WHEN %s THEN vocabulary END, result = %s::jsonb, "
             "  error = 'Interrompu : le serveur a redémarré pendant l''appel à Mistral. "
             "Rien n''a été écrit — relance transcription_create.', updated_at = NOW() "
             "WHERE status = 'running' "
             "  AND updated_at < NOW() - make_interval(secs => %s) RETURNING id, audio_key",
-            (_RESULTAT_ECHEC, RUNNING_ORPHELIN_S),
+            (not contenus_reduits.actif(), resultat_d_un_echec(), RUNNING_ORPHELIN_S),
         ).fetchall()
         return [dict(r) for r in rows]
 
