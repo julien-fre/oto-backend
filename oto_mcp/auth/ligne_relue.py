@@ -6,12 +6,14 @@ mark_rejected_if_unchanged`). Remplacée entre-temps, l'appel reprend UNE fois s
 ligne si elle est du même compte ; sinon il est refusé.
 
 Un seul appel à la fois et par ligne attend la base (`un_a_la_fois`) : le verrou de base tient
-entre processus, mais qui l'attend garde sa connexion.
+entre processus, mais qui l'attend garde sa connexion. Qui attend en mémoire garde son fil :
+au-delà de `ATTENTES_MAX` attentes sur une ligne, les suivantes sont courtes, et comptées aussi.
 """
 from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Iterator, Optional
 
 from mcp.types import INVALID_PARAMS, ErrorData
@@ -21,8 +23,22 @@ from ..mcp_errors import McpError
 #: Ce qu'un appel attend au plus qu'un autre ait fini avec la même ligne.
 ATTENTE_MAX_S = 20.0
 
+#: Les attentes d'une ligne qui durent jusqu'à `ATTENTE_MAX_S`.
+ATTENTES_MAX = 3
+#: Au-delà, `ATTENTES_COURTES_MAX` autres attendent `ATTENTE_COURTE_S` ; ensuite, refus immédiat.
+ATTENTE_COURTE_S = 3.0
+ATTENTES_COURTES_MAX = 20
+
+
+@dataclass
+class _File:
+    verrou: threading.Lock = field(default_factory=threading.Lock)
+    longues: int = 0
+    courtes: int = 0
+
+
 _GARDE = threading.Lock()
-_EN_COURS: dict[tuple, threading.Lock] = {}
+_EN_COURS: dict[tuple, _File] = {}
 
 
 def changee(service: str) -> str:
@@ -43,13 +59,34 @@ def meme_compte(avant: Optional[dict], apres: Optional[dict], *cles: str,
     return inconnu
 
 
+def _place(file: _File) -> tuple[Optional[str], float]:
+    """La place d'une attente de plus et sa durée ; (None, 0) quand il n'y en a plus. Appelé
+    sous `_GARDE`."""
+    if file.longues < ATTENTES_MAX:
+        file.longues += 1
+        return "longues", ATTENTE_MAX_S
+    if file.courtes < ATTENTES_COURTES_MAX:
+        file.courtes += 1
+        return "courtes", min(ATTENTE_COURTE_S, ATTENTE_MAX_S)
+    return None, 0.0
+
+
 @contextmanager
 def un_a_la_fois(service: str, ligne: tuple) -> Iterator[None]:
     """Le verrou en mémoire d'UNE ligne du coffre, à prendre AVANT la connexion à la base.
-    Au-delà de `ATTENTE_MAX_S`, l'appel est refusé sans avoir rien tenu ni envoyé."""
+    Qui ne l'obtient pas dans son attente (`_place`) est refusé sans avoir rien tenu ni
+    envoyé."""
     with _GARDE:
-        verrou = _EN_COURS.setdefault((service, *map(str, ligne)), threading.Lock())
-    if not verrou.acquire(timeout=ATTENTE_MAX_S):
+        file = _EN_COURS.setdefault((service, *map(str, ligne)), _File())
+        pris = file.verrou.acquire(blocking=False)
+        place, attente = (None, 0.0) if pris else _place(file)
+    if place:
+        try:
+            pris = file.verrou.acquire(timeout=attente)
+        finally:
+            with _GARDE:
+                setattr(file, place, getattr(file, place) - 1)
+    if not pris:
         raise McpError(ErrorData(
             code=INVALID_PARAMS,
             message=(f"This {service} connection is busy being renewed by other calls: "
@@ -58,4 +95,4 @@ def un_a_la_fois(service: str, ligne: tuple) -> Iterator[None]:
     try:
         yield
     finally:
-        verrou.release()
+        file.verrou.release()

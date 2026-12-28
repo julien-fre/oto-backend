@@ -67,7 +67,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import requests
 
-from .. import credentials_store, egress, egress_transport
+from .. import credentials_store, duree_totale, egress, egress_transport
 from ..connectors import health as connector_health
 from ..texte_tiers import cloture
 from . import flow as oauth_flow
@@ -88,10 +88,6 @@ _MAX_ERREUR = 300
 # {opaque key: (access_token, epoch expiry)} — never in the database.
 _JETONS: dict[str, tuple[str, float]] = {}
 _VERROU = threading.Lock()
-# {row hash: lock} — one renewal at a time per row in this process.
-_RENOUVELLEMENTS: dict[str, threading.Lock] = {}
-
-
 class ApiOAuthRefused(RuntimeError):
     """A named refusal of this mode, safe to show (never a secret, never a URL with a
     query). `code` is stable."""
@@ -386,22 +382,34 @@ def _token_request(token_url: str, data: dict, *, annoncee: bool,
     data = dict(data)
     envoyes = _envoyes(data, client_secret)
     headers = _authentifier(data, client_secret)
-    try:
-        r = _session(titulaire).post(token_url, data=data, timeout=_TIMEOUT,
-                                    allow_redirects=False, stream=True,
-                                    headers=headers)
-    except egress.EgressRefused as e:
-        raise oauth_flow.OAuthExchangeRefused(str(e)) from None
-    except requests.RequestException as e:
-        raise oauth_flow.OAuthExchangeRefused(
-            f"The sign-in server ({host}) could not be reached ({type(e).__name__}).")
-    if 300 <= r.status_code < 400:
-        r.close()
+    trop_lent = oauth_flow.OAuthExchangeRefused(
+        f"The sign-in server ({host}) did not finish answering within {_TIMEOUT} s: "
+        "nothing was read.")
+    with duree_totale.au_plus(_TIMEOUT) as coupure:
+        try:
+            r = _session(titulaire).post(token_url, data=data, timeout=_TIMEOUT,
+                                        allow_redirects=False, stream=True,
+                                        headers=headers)
+            redirige = 300 <= r.status_code < 400
+            if redirige:
+                r.close()
+            else:
+                lu = _corps_borne(r, host)
+        except egress.EgressRefused as e:
+            raise oauth_flow.OAuthExchangeRefused(str(e)) from None
+        except requests.RequestException as e:
+            if coupure.echue:
+                raise trop_lent from None
+            raise oauth_flow.OAuthExchangeRefused(
+                f"The sign-in server ({host}) could not be reached ({type(e).__name__}).")
+        if coupure.echue:   # what was read may be cut short
+            raise trop_lent
+    if redirige:
         raise oauth_flow.OAuthExchangeRefused(
             f"The sign-in server ({host}) answered the token request with a redirect "
             f"(HTTP {r.status_code}): the app's token URL must be the endpoint's final "
             "address.")
-    texte = _corps_borne(r, host).decode("utf-8", errors="replace")
+    texte = lu.decode("utf-8", errors="replace")
     try:
         body = json.loads(texte)
     except ValueError:
@@ -554,13 +562,9 @@ def _meme_connexion(avant: dict, apres: dict) -> None:
         raise _changee()
 
 
-def _verrou_memoire(ligne: tuple) -> threading.Lock:
-    with _VERROU:
-        return _RENOUVELLEMENTS.setdefault(_prefixe(ligne), threading.Lock())
-
-
 def _renouveler(ligne: tuple, fields: dict, *, reprise: bool = False) -> str:
-    with _verrou_memoire(ligne):
+    # One renewal at a time per row in this process, with a bounded wait.
+    with ligne_relue.un_a_la_fois("Custom API", ligne):
         return _renouveler_seul(ligne, fields, reprise=reprise)
 
 

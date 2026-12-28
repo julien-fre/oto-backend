@@ -238,3 +238,67 @@ def test_l_attente_de_la_meme_ligne_est_bornee(cas, monkeypatch):
     finally:
         suite.set()
         premier.join(20)
+
+
+def test_les_attentes_d_une_ligne_sont_comptees(monkeypatch):
+    """Trois longues, puis des courtes en nombre borné, puis le refus immédiat."""
+    from oto_mcp.auth import ligne_relue
+    from oto_mcp.mcp_errors import McpError
+
+    monkeypatch.setattr(ligne_relue, "ATTENTE_MAX_S", 10)
+    monkeypatch.setattr(ligne_relue, "ATTENTE_COURTE_S", 0.6)
+    monkeypatch.setattr(ligne_relue, "ATTENTES_COURTES_MAX", 5)
+    suite, rendus = threading.Event(), []
+
+    def appel():
+        depart = time.monotonic()
+        try:
+            with ligne_relue.un_a_la_fois("S", ("comptées",)):
+                suite.wait(10)
+            rendus.append(("servi", 0.0))
+        except McpError as e:
+            rendus.append((e.error.data["code"], time.monotonic() - depart))
+
+    def lancer(n):
+        fils = [threading.Thread(target=appel) for _ in range(n)]
+        for f in fils:
+            f.start()
+        return fils
+
+    def attendre(n):
+        fin = time.monotonic() + 5
+        while len(rendus) < n and time.monotonic() < fin:
+            time.sleep(0.01)
+    fils = lancer(14)                       # 1 servi, 3 longues, 5 courtes, 5 de trop
+    attendre(5)
+    assert len(rendus) == 5 and all(d < 0.4 for _, d in rendus), rendus
+    attendre(10)
+    assert len(rendus) == 10 and all(0.5 < d < 3 for _, d in rendus[5:]), rendus
+    fils += lancer(2)                       # les places courtes sont rendues
+    attendre(12)
+    assert all(d > 0.5 for _, d in rendus[10:]), rendus
+    suite.set()
+    for f in fils:
+        f.join(10)
+    codes = [c for c, _ in rendus]
+    assert codes.count("servi") == 4 and codes.count("connection_renewal_busy") == 12
+
+
+def test_dix_appels_de_front_un_seul_renouvellement(cas):
+    if cas.connecteur == "microsoft":
+        pytest.skip("aucune attente en mémoire : chacun renouvelle")
+    cas.amont.pendant = lambda: time.sleep(0.5)
+    rendus: list = []
+
+    def appel():
+        try:
+            rendus.append(("ok", cas.appeler()))
+        except Exception as e:                 # noqa: BLE001 — lu par l'assertion
+            rendus.append(("refus", e))
+    fils = [threading.Thread(target=appel) for _ in range(10)]
+    for f in fils:
+        f.start()
+    for f in fils:
+        f.join(30)
+    assert [r for r, _ in rendus] == ["ok"] * 10, rendus
+    assert cas.amont.recus == ["RT1"]

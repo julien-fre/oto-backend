@@ -155,6 +155,7 @@ chemins = [
   "oto_mcp/borne_session.py",
   "oto_mcp/egress.py",
   "oto_mcp/egress_transport.py",
+  "oto_mcp/duree_totale.py",
   "oto_mcp/quota_dns.py",
   "oto_mcp/crypto.py",
   "oto_mcp/env_inventory.py",
