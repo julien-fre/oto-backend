@@ -338,6 +338,14 @@ def test_des_appels_paralleles_ne_renouvellent_qu_une_fois(env):
     assert vus == ["at-2"] * 4 and len(env.appels) == 1
 
 
+def test_le_compte_est_releve_a_l_entree(env):
+    _connecter(env, "rt-9")
+    env.coffre.lignes[("member", MEMBRE, "")]["meta"]["stripe_user_id"] = "acct_456"
+    with pytest.raises(env.st.StripeOAuthError, match="changed during the call"):
+        env.st.access_token_for(_rc("rt-1"))
+    assert not env.appels
+
+
 def test_un_grant_mort_marque_la_ligne(env):
     _connecter(env)
     env.reponses.append(_Reponse(400, {"error": "invalid_grant"}))

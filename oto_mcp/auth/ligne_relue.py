@@ -8,6 +8,9 @@ ligne si elle est du même compte ; sinon il est refusé.
 Un seul appel à la fois et par ligne attend la base (`un_a_la_fois`) : le verrou de base tient
 entre processus, mais qui l'attend garde sa connexion. Qui attend en mémoire garde son fil :
 au-delà de `ATTENTES_MAX` attentes sur une ligne, les suivantes sont courtes, et comptées aussi.
+
+Le compte d'un appel se relève avant toute attente (`meta_au_depart`) et se compare à la
+ligne relue (`est_le_compte`).
 """
 from __future__ import annotations
 
@@ -57,6 +60,25 @@ def meme_compte(avant: Optional[dict], apres: Optional[dict], *cles: str,
         if a and b:
             return str(a) == str(b)
     return inconnu
+
+
+def meta_au_depart(row: Optional[dict], secret: str) -> Optional[dict]:
+    """La `meta` de la ligne, si elle porte encore le secret sur lequel l'appel est résolu."""
+    return (row.get("meta") or {}) if row and row.get("secret") == secret else None
+
+
+def est_le_compte(depart: Optional[dict], secret: str, row: dict, *cles: str) -> bool:
+    """La ligne relue est-elle du compte de l'appel ? Le même secret le prouve ; sinon il faut
+    avoir relevé le compte au départ (`depart` non None) et qu'aucune clé ne le démente."""
+    return row["secret"] == secret or (
+        depart is not None and meme_compte(depart, row.get("meta"), *cles, inconnu=True))
+
+
+def suivre_la_rotation(cache: dict, verrou, resolu: str, neuf: str) -> None:
+    """Après une rotation écrite par NOUS : le jeton d'accès vaut aussi pour les appels résolus
+    sur l'ancien secret (même compte, par construction). `resolu`, `neuf` : clés du cache."""
+    with verrou:
+        cache[resolu] = cache[neuf]
 
 
 def _place(file: _File) -> tuple[Optional[str], float]:

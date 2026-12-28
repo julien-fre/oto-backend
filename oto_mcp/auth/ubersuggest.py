@@ -292,7 +292,8 @@ def _lire(ligne: tuple) -> dict:
     return row
 
 
-def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> str:
+def _renouveler(ligne: tuple, resolu: str, *, depart: Optional[dict] = None,
+                reprise: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
     otherwise renew and write the rotation in the same transaction. The answer is kept, or
     the row marked, only if the row still holds the token that was sent; reconnected
@@ -302,8 +303,14 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
     coeur = _coeur()
     message = ("Ubersuggest no longer accepts this sign-in (expired or revoked). "
                "Reconnect from your connectors page, connector « Ubersuggest ».")
+    if depart is None:  # the call's account, read before any wait
+        depart = ligne_relue.meta_au_depart(_lire(ligne), resolu)
     with _verrou_ligne(ligne) as conn:
         row = _lire(ligne)
+        if (deja := _en_cache(ligne, resolu)):
+            return deja  # renewed by the call we waited for
+        if not ligne_relue.est_le_compte(depart, resolu, row, "connected_at"):
+            raise UbersuggestConnectionChanged(ligne_relue.changee("Ubersuggest"))
         refresh_token = row["secret"]
         if (deja := _en_cache(ligne, refresh_token)):
             return deja  # renewed while we waited for the lock
@@ -325,6 +332,8 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
                 nouveau=grant.refresh_token)
             if meme:
                 _garder(ligne, grant)
+                ligne_relue.suivre_la_rotation(_JETONS, _VERROU, _cle(ligne, resolu),
+                                               _cle(ligne, grant.refresh_token))
             refus = None
     if meme and refus is None:
         connector_health.record_health(CONNECTOR, ligne, True, None)
@@ -334,19 +343,29 @@ def _renouveler(ligne: tuple, refresh_token: str, *, reprise: bool = False) -> s
     _lire(ligne)  # removed: says so
     if reprise:
         raise UbersuggestConnectionChanged(ligne_relue.changee("Ubersuggest")) from refus
-    return _renouveler(ligne, refresh_token, reprise=True)
+    return _renouveler(ligne, resolu, depart=row.get("meta") or {}, reprise=True)
 
 
-def access_token_for(sub: str) -> str:
+def access_token_for(sub: str, depart: Optional[dict] = None) -> str:
     """A valid access token for the person, renewed if it expires within a minute.
+    `depart` (empty at first, one per tool call) keeps the sign-in the call started on: a
+    later attempt is refused if the row has been connected again since.
     Raises a `McpError` (not connected), `RuntimeError` (core missing, client not
-    recorded) or `UbersuggestReauthRequired` (dead authorization: the row is marked,
-    the card says "reconnect")."""
+    recorded, sign-in changed) or `UbersuggestReauthRequired` (dead authorization: the
+    row is marked, the card says "reconnect")."""
     from .. import access  # lazy: avoids any import cycle at boot
+    from . import ligne_relue
 
     rc = access.resolve_credential(CONNECTOR, want="byo", sub=sub)
     ligne = (rc.entity_type, rc.entity_id, rc.account or "")
-    return _en_cache(ligne, rc.key) or _renouveler(ligne, rc.key)
+    meta = ligne_relue.meta_au_depart(_lire(ligne), rc.key)
+    if depart is not None:
+        if "meta" in depart and (
+                depart["meta"] is None or meta is None or not ligne_relue.meme_compte(
+                    depart["meta"], meta, "connected_at", inconnu=True)):
+            raise UbersuggestConnectionChanged(ligne_relue.changee("Ubersuggest"))
+        depart.setdefault("meta", meta)
+    return _en_cache(ligne, rc.key) or _renouveler(ligne, rc.key, depart=meta)
 
 
 # --- what the card displays --------------------------------------------------

@@ -535,3 +535,17 @@ def test_chaque_op_vise_un_outil_amont_decrit():
     vises = {u for t in tables for u in t.values()}
     assert vises <= set(ub_tools._SPEC)
     assert not {"delete_keyword_list", "onboard_project", "configure_brand"} & vises
+
+
+def test_la_connexion_au_second_envoi(env, outils):
+    env.coffre.poser("RT1", {**_META, "connected_at": "1"})
+
+    def premier_envoi(*a, **k):
+        env.coffre.poser("NEUF", {**_META, "connected_at": "2"})
+        raise _UpstreamHTTPError(401, "invalid_token")
+
+    outils.client.call.side_effect = premier_envoi
+    env.coeur.auth.refresh.side_effect = [_grant("AT2", "RT2"), _grant("AT3", "RT3")]
+    with pytest.raises(McpError, match="changed during the call"):
+        outils.fn("ubersuggest_account")(op="limits")
+    assert outils.client.call.call_count == 1
