@@ -37,6 +37,7 @@ from urllib.parse import urlsplit
 from fastmcp import FastMCP
 
 from .. import access, file_source
+from ..fichier_borne import sous_plafond
 from ..path_ids import absent_if_blank
 from ._microsoft_graph import bad as _bad, need as _need, raw as _brut
 from ._microsoft_graph import refuse_ignored as _refuse_ignored
@@ -357,8 +358,14 @@ def register(mcp: FastMCP) -> None:
             nom = meta.get("name") or meta["id"]
             ext = nom.rsplit(".", 1)[-1].lower() if "." in nom else ""
             pdf = as_pdf if as_pdf is not None else ext in _CONVERTIS
-            data = _run(lambda: c.download(drive, item_id=meta["id"],
-                                           format="pdf" if pdf else None))
+            if pdf:
+                # `_DOWNLOAD_MAX` judges the source; the converted document has no limit.
+                data = _run(lambda: c.download(drive, item_id=meta["id"], format="pdf"))
+            else:
+                data = _run(lambda: sous_plafond(
+                    lambda: c.download(drive, item_id=meta["id"], format=None,
+                                       max_bytes=_DOWNLOAD_MAX),
+                    nom=nom, lien=meta.get("webUrl")))
             if pdf:
                 nom, mime = f"{nom.rsplit('.', 1)[0]}.pdf", "application/pdf"
             else:

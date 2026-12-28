@@ -36,11 +36,18 @@ from mcp.types import ErrorData, INVALID_PARAMS
 from .. import access, file_content, file_source, session_org
 from .lecture import ACTE, SIMULATION, documente
 from ..auth import google as google_oauth
+from ..fichier_borne import sous_plafond
 
 # The ops of each tool. Single source: input validation AND the refusal message derive
 # from it, so an added op cannot be accepted without being announced (nor the reverse).
 _OPS = ("search", "get", "attachment", "drafts", "draft", "accounts")
 _ACT_OPS = ("send", "archive", "trash", "delete_draft")
+
+#: The largest attachment `op="attachment"` reads. The largest message Gmail takes is
+#: 150 MB (`maxSize` of `users.messages.insert` and `import`), its attachments in base64
+#: (4 bytes for 3): no attachment Gmail can serve is refused by it, it only keeps the
+#: read finite. Gmail answers in base64 too: the answer is held with the decoded file.
+_ATTACHMENT_MAX = 150 * 1024 * 1024 * 3 // 4
 
 
 def _ops_error(ops: tuple) -> str:
@@ -512,7 +519,11 @@ def register(mcp: FastMCP) -> None:
             mid = _need(message_id, "message_id", op)
             name = _need(filename, "filename", op)
             try:
-                att = await asyncio.to_thread(client.get_attachment, mid, name, index)
+                att = await asyncio.to_thread(
+                    sous_plafond,
+                    lambda: client.get_attachment(mid, name, index,
+                                                  max_bytes=_ATTACHMENT_MAX),
+                    sinon="Open the message in Gmail.")
             except Exception as e:
                 raise _bad(str(e))
             data, att_filename, mime = att["data"], att["filename"], att["mimeType"]

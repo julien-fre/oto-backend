@@ -220,7 +220,8 @@ def test_tableur_lu_tel_quel_avec_sa_feuille(construits, monkeypatch):
     inst.download.return_value = b"PK"
     vus = _render_capture(monkeypatch)
     out = _tool("sharepoint_file")(op="download", drive_id="d1", item_id="i1", sheet=0)
-    inst.download.assert_called_once_with("d1", item_id="i1", format=None)
+    inst.download.assert_called_once_with("d1", item_id="i1", format=None,
+                                          max_bytes=50 * 1024 ** 2)
     assert vus[0]["mime"] == mime and vus[0]["sheet"] == 0
     assert "converted_from" not in out
 
@@ -231,7 +232,8 @@ def test_as_pdf_false_garde_l_original(construits, monkeypatch):
     inst.download.return_value = b"PK"
     _render_capture(monkeypatch)
     _tool("sharepoint_file")(op="download", drive_id="d1", item_id="i1", as_pdf=False)
-    inst.download.assert_called_once_with("d1", item_id="i1", format=None)
+    inst.download.assert_called_once_with("d1", item_id="i1", format=None,
+                                          max_bytes=50 * 1024 ** 2)
 
 
 def test_dossier_et_gros_fichier_refuses(construits, monkeypatch):
