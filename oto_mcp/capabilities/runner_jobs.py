@@ -478,6 +478,29 @@ def _depuis_curseur(cursor: str) -> int:
         ) from None
 
 
+def _run_du_travail(job_id: int, run_id: Optional[str], travail: Optional[dict]) -> bool:
+    """`run_id` est-il le run de CE travail : même compte ET même organisation
+    (`db.run_thread.est_le_sien`) ? Un run absent de l'index, ou dont le propriétaire ne
+    se lit pas, ne l'est pas : rien ne s'enregistre ni ne se libère sous lui, ses lignes
+    reviennent à l'échéance de leur bail. Ne lève jamais ; le refus s'écrit au journal
+    du service, sans l'identifiant reçu."""
+    if not run_id or travail is None:
+        return False
+    try:
+        head = db.get_run_head(run_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("travail %s : propriétaire du run illisible (%s), run écarté",
+                       job_id, type(e).__name__)
+        return False
+    if head is None:
+        logger.warning("travail %s : run absent de l'index, écarté", job_id)
+        return False
+    if not db.run_thread.est_le_sien(head, travail.get("sub"), travail.get("org_id")):
+        logger.warning("travail %s : le run nommé n'est pas le sien, écarté", job_id)
+        return False
+    return True
+
+
 def _release_run_rows(run_id: Optional[str], erreur: Optional[str] = None) -> dict:
     """Le job conclu ne travaille plus : ce que son run tenait encore dans le
     datastore revient dans la file (#633) — la même troisième voie que `run_finish`,
@@ -2225,6 +2248,13 @@ def _jobs(ctx: ResolvedCtx, inp: JobsInput) -> dict:
     if inp.op == "bind_run":
         if not inp.run_id:
             raise AuthzDenied(400, "missing_fields", "bind_run exige `run_id`")
+        # Un travail que l'appelant ne tient pas répond comme un travail inconnu, AVANT
+        # tout jugement sur le run.
+        if not db.tenu_par(inp.job_id, ctx.sub):
+            raise AuthzDenied(404, "job_not_found", "job inconnu")
+        # Refusé avant le premier tour : rien n'est encore dépensé.
+        if not _run_du_travail(inp.job_id, inp.run_id, db.porteur_et_famille(inp.job_id)):
+            raise AuthzDenied(404, "run_not_found", "run inconnu")
         if not db.bind_job_run(inp.job_id, ctx.sub, inp.run_id):
             raise AuthzDenied(404, "job_not_found", "job inconnu")
         return {"ok": True}
@@ -2259,8 +2289,12 @@ def _jobs(ctx: ResolvedCtx, inp: JobsInput) -> dict:
         if inp.result is not None and len(json.dumps(inp.result)) > 4096:
             raise AuthzDenied(400, "result_too_large",
                               "result > 4 Ko — un résumé, pas un contenu")
+        # Un run qui n'est pas celui du travail est écarté, mais la conclusion est prise :
+        # la refuser ferait rejouer, donc payer deux fois, un travail terminé.
+        accepte = (inp.run_id if inp.run_id and _run_du_travail(
+            inp.job_id, inp.run_id, db.porteur_et_famille(inp.job_id)) else None)
         res = db.complete_job(inp.job_id, ctx.sub, inp.ok,
-                              error=inp.error, run_id=inp.run_id, result=inp.result)
+                              error=inp.error, run_id=accepte, result=inp.result)
         if res is None:
             # Déjà re-claimé après bail mort, ou jamais à lui : on ne conclut pas
             # ce qui ne nous appartient plus.
@@ -2273,9 +2307,13 @@ def _jobs(ctx: ResolvedCtx, inp: JobsInput) -> dict:
         if ctx.platform_worker:
             _abonnement.noter_rapport_du_travail(inp.job_id, inp.ok, inp.result)
         # Le run de l'appel d'abord (c'est celui que le worker vient d'exécuter),
-        # sinon celui que le job connaît (`bind_run`, ou un `continue`).
+        # sinon celui que le job connaît (`bind_run`, ou un `continue`) — jugé lui aussi :
+        # il a pu être lié avant cette règle. Un run nommé et écarté ne libère rien.
+        a_liberer = accepte
+        if not inp.run_id and _run_du_travail(inp.job_id, res.get("run_id"), res):
+            a_liberer = res["run_id"]
         return {"ok": True, "status": res["status"],
-                **_release_run_rows(inp.run_id or res.get("run_id"),
+                **_release_run_rows(a_liberer,
                                     None if inp.ok else inp.error)}
 
     # get — lecture org-scopée (diagnostic, dashboard R4)

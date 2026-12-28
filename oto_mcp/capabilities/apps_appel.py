@@ -1097,7 +1097,8 @@ def _run_de_recette(ctx: ResolvedCtx, app: dict, org: Optional[int],
             or job.get("app_recipe") not in (app["manifest"].get("recipes") or {})):
         return None
     fini = job["status"] in _JOB_DONE
-    r = (db.apps.run_results([job.get("run_id")]).get(job.get("run_id") or "") or {}) if fini else {}
+    r = (db.apps.run_results([job.get("run_id")], ctx.sub, int(org))
+         .get(job.get("run_id") or "") or {}) if fini else {}
     note = r.get("note")
     return {"job_id": int(job["id"]), "status": job["status"],
             "started_at": job.get("created_at"), "finished_at": job.get("finished_at"),
@@ -2511,7 +2512,8 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
         a = _agent(app, inp.agent, org, ctx.sub, run=False)
         jobs = db.apps.agent_jobs(int(org), int(a["id"]),
                                   min(max(_entier(o, "limit", 10), 1), MAX_RUNS))
-        resultats = db.apps.run_results(j.get("run_id") for j in jobs if j.get("sub") == ctx.sub)
+        resultats = db.apps.run_results(
+            (j.get("run_id") for j in jobs if j.get("sub") == ctx.sub), ctx.sub, int(org))
         return {"runs": [_run(j, ctx.sub, resultats) for j in jobs]}
 
     if inp.action == "run_result":
@@ -2529,7 +2531,8 @@ def _appel_de(ctx: ResolvedCtx, inp: AppCallInput, app: dict) -> dict:
         if job is None or job.get("sub") != ctx.sub or job.get("trigger_id") not in declares:
             raise _refus(404, "unknown_run", "No run you started of this app's agents has that id.")
         _agent(app, declares[job["trigger_id"]], org, ctx.sub, run=False)
-        resultats = db.apps.run_results([job.get("run_id")]) if job["status"] in _JOB_DONE else {}
+        resultats = (db.apps.run_results([job.get("run_id")], ctx.sub, int(org))
+                     if job["status"] in _JOB_DONE else {})
         return {"run": _run(job, ctx.sub, resultats)}
 
     return _lire(ctx, app, inp.action, inp.table, o)

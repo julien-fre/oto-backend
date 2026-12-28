@@ -119,7 +119,7 @@ def s(monkeypatch):
                         lambda org, jid: next((j for j in rec["jobs"] if j["id"] == jid), None))
     monkeypatch.setattr(db.apps, "job_of_org", lambda org, jid: None)
     monkeypatch.setattr(db.apps, "run_results",
-                        lambda ids: {i: rec["results"][i] for i in ids if i in rec["results"]})
+                        lambda ids, sub, org_id: {i: rec["results"][i] for i in ids if i in rec["results"]})
     return rec
 
 
