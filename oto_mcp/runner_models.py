@@ -73,6 +73,11 @@ MODELES: tuple[Modele, ...] = (
     # le worker Anthropic envoie sinon à chaque tour. Avec `none`, il n'en envoie aucun.
     Modele("claude-haiku-4-5", "Claude Haiku 4.5", "anthropic", effort="none"),
     # La voie Conversations des workers de production (cf. oto-runner).
+    # ⚠️ Seuls des modèles Mistral en service général, nommés par leur VERSION (l'id finit
+    # par quatre chiffres) : jamais un alias `-latest`, qui change de modèle sans préavis,
+    # jamais un modèle Labs (`labs-…`) ni en préversion. Tenu par
+    # `tests/test_modeles_mistral_stables.py`, qui juge aussi la transcription et les
+    # embeddings.
     Modele("mistral-large-2512", "Mistral Large", "mistral", max_output_tokens=8192),
     Modele("mistral-medium-2604", "Mistral Medium", "mistral", effort="high",
            max_output_tokens=16000),
