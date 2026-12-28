@@ -51,6 +51,8 @@ CAS = [
      "edition_detail_cotisations", "SILAE_DOCUMENT_MAX", "shorter range"),
     ("silae_documents", "silae_report", {**CHARGES, **MOIS, "report": "declaration_summaries"},
      "recap_declarations", "SILAE_DOCUMENT_MAX", "in Silae"),
+    ("zeendoc", "zeendoc", {"op": "text", "binder": "coll_2", "res_id": 9},
+     "get_document_text", "ZEENDOC_TEXTE_MAX", "op='file'"),
     ("silae_documents", "silae_declaration", {"numero_dossier": "001", "op": "dsn_content",
      **MOIS, "etablissement": "E", "type_dsn": 0, "fraction": 1}, "contenu_partiel_dsn",
      "SILAE_DOCUMENT_MAX", "segments"),
@@ -93,6 +95,8 @@ def pose(monkeypatch):
             if hasattr(module, attribut):
                 monkeypatch.setattr(module, attribut, valeur)
         monkeypatch.setattr("oto_mcp.tools.payfit_garde.documents_unlocked", lambda: True)
+        monkeypatch.setattr("oto.tools.zeendoc.ZeendocClient", lambda **k: client)
+        monkeypatch.setattr("oto_mcp.access.resolve_credential_fields", lambda *a, **k: {})
         return module
     return _pose
 
@@ -112,7 +116,7 @@ def test_l_outil_passe_sa_limite_et_dit_quoi_faire(pose, module, outil, args, me
     getattr(client, methode).side_effect = lire
     with pytest.raises(McpError) as e:
         _outil(pose(module, client), outil)(**args)
-    for attendu in ("doc.pdf", F.poids(borne + MO), F.poids(borne), suite):
+    for attendu in ("coll_2_9.txt" if module == "zeendoc" else "doc.pdf", F.poids(borne + MO), F.poids(borne), suite):
         assert attendu in str(e.value)
 
 
@@ -177,10 +181,10 @@ def test_grain_sans_taille_annoncee_s_arrete_a_la_limite(grain):
     assert lus < 5 * MO
 
 
-# ── Zeendoc : le texte, jugé une fois reçu ────────────────────────────────────
+# ── Zeendoc : le texte, jugé à la lecture puis une fois en UTF-8 ───────────────
 
 @pytest.mark.parametrize("taille,passe", [(10, True), (11, False)])
-def test_zeendoc_texte(monkeypatch, taille, passe):
+def test_zeendoc_texte_juge_une_fois_en_utf8(monkeypatch, taille, passe):
     from oto_mcp.tools import zeendoc as Z
 
     client = MagicMock()
@@ -192,6 +196,7 @@ def test_zeendoc_texte(monkeypatch, taille, passe):
     lire = _outil(Z, "zeendoc")
     if passe:
         assert lire(op="text", binder="coll_2", res_id=9) == {"size": 10}
+        client.get_document_text.assert_called_once_with("coll_2", 9, max_bytes=10)
     else:
         with pytest.raises(McpError, match="11 bytes.*10 bytes.*op='file'"):
             lire(op="text", binder="coll_2", res_id=9)

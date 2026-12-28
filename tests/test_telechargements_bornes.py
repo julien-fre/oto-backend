@@ -85,7 +85,7 @@ def test_les_signatures_de_la_bibliotheque_sont_lues(signatures):
     avec, _ = signatures
     assert {"get_file_bytes", "get_attachment", "download", "get_attachment_content",
             "create_speech", "create_music", "create_sound",
-            "create_voice_design"} <= set(avec)
+            "create_voice_design", "get_document_text"} <= set(avec)
 
 
 def test_un_fichier_se_lit_avec_max_bytes(signatures):
