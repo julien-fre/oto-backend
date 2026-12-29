@@ -88,6 +88,43 @@ def refus_passager(motif: Optional[str]) -> bool:
     return bool(_REFUS_PASSAGER.search(motif)) and not _REFUS_DEFINITIF.search(motif)
 
 
+# Troisième écriture d'un refus : `chat/completions → 429 : {…}` (voie OpenAI-compatible :
+# OpenRouter, Mistral). ⚠️ Ancrée sur `chat/completions` : `/api/me/runner/jobs → 429` est
+# un refus de NOTRE backend (limite de dépense du jour), pas du fournisseur du modèle.
+# ⚠️ À part de `_REFUS_PASSAGER` : `medecin_agents.classer` lit `refus_passager` pour
+# relancer un travail NEUF et taire l'alerte au titulaire. Ces motifs-ci ne règlent que
+# l'attente entre deux tentatives d'un même travail.
+_CHAT_PASSAGER = re.compile(
+    r"\bchat/completions → (?:429|500|502|503|504|529)\b", re.IGNORECASE)
+_CHAT_DEFINITIF = re.compile(
+    r"\bchat/completions → 4(?:[0-1]\d|2[0-8]|[3-9]\d)\b", re.IGNORECASE)
+
+
+def _recul_long(motif: str) -> bool:
+    """La prochaine tentative du MÊME travail attend-elle 2 puis 10 min, au lieu du
+    linéaire ? La règle de `refus_passager`, étendue à la voie `chat/completions` : un
+    marqueur définitif l'emporte là aussi. Lue par `complete_job` seul."""
+    if _CHAT_DEFINITIF.search(motif) or _REFUS_DEFINITIF.search(motif):
+        return False
+    return bool(_CHAT_PASSAGER.search(motif)) or refus_passager(motif)
+
+
+# Les attentes longues QUI RESTENT (2 + 10 min après la première tentative, 10 min par
+# tentative ensuite) finissent-elles avant la prochaine échéance du déclencheur ? Sinon
+# elle périmerait le travail en attente (`expired`), que ni l'alerte ni le médecin ne
+# comptent. Lecture nue, sans verrou ; sans échéance (webhook, à la main, campagne) : vrai.
+# La minute de plus laisse à un worker le temps de prendre la dernière tentative.
+_AVANT_L_ECHEANCE = f"""COALESCE((
+    SELECT NOW() + make_interval(secs => 60
+               + {_BACKOFF_PASSAGER_MAX_S}.0 * (runner_jobs.max_attempts - runner_jobs.attempts)
+               - CASE WHEN runner_jobs.attempts = 1
+                      THEN {_BACKOFF_PASSAGER_MAX_S - _BACKOFF_PASSAGER_S} ELSE 0 END)
+           < t.next_due
+      FROM runner_triggers t
+     WHERE t.id::text = runner_jobs.payload->>'trigger_id' AND t.org_id = runner_jobs.org_id
+       AND t.enabled AND t.kind = 'schedule'), TRUE)"""
+
+
 #: Les familles servies par un ABONNEMENT personnel (OTO-130) — lues du catalogue,
 #: jamais recopiées. `runner_models` est PUR : la base peut le lire sans remonter
 #: d'une couche (c'est déjà ce que fait la capacité).
@@ -2376,7 +2413,8 @@ def complete_job(job_id: int, worker_sub: str, ok: bool,
             ).fetchone()
         else:
             # Échec : au plafond → failed VISIBLE ; sinon retour en file, backoff
-            # linéaire (2 min puis 10 sur un refus passager, `refus_passager`), la trace
+            # linéaire (2 min puis 10 sur un refus passager, `_recul_long`,
+            # `chat/completions` seulement si `_AVANT_L_ECHEANCE`), la trace
             # d'erreur conservée pour l'audit. `result` s'écrit comme au succès — la
             # conclusion suivante l'écrase, rien ne s'additionne.
             #
@@ -2393,7 +2431,8 @@ def complete_job(job_id: int, worker_sub: str, ok: bool,
                                        THEN 'failed' ELSE 'pending' END,
                        finished_at = CASE WHEN attempts >= max_attempts
                                           THEN NOW() ELSE NULL END,
-                       due_at   = NOW() + make_interval(secs => CASE WHEN %s
+                       due_at   = NOW() + make_interval(secs => CASE
+                                          WHEN %s AND (%s OR {_AVANT_L_ECHEANCE})
                                           THEN LEAST(%s, %s * power(%s, attempts - 1))
                                           ELSE %s * attempts END),
                        lease_until = NULL, claimed_by = NULL,
@@ -2404,8 +2443,8 @@ def complete_job(job_id: int, worker_sub: str, ok: bool,
                 RETURNING status, run_id, org_id, sub, attempts,
                           payload->'_plateforme'->'cle_partagee' AS cle_partagee
                 """,
-                (refus_passager(motif), _BACKOFF_PASSAGER_MAX_S, _BACKOFF_PASSAGER_S,
-                 _FACTEUR_PASSAGER, _BACKOFF_S,
+                (_recul_long(motif), refus_passager(motif),
+                 _BACKOFF_PASSAGER_MAX_S, _BACKOFF_PASSAGER_S, _FACTEUR_PASSAGER, _BACKOFF_S,
                  motif, motif,
                  json.dumps(result) if result is not None else None,
                  job_id, worker_sub),

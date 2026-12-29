@@ -103,7 +103,11 @@ jusqu'au 01/09/2026 : c'est faux et constaté sur la machine), gaté par le cran
   la relance reste une tentative comptée dans `max_attempts`. ⚠️ Un marqueur DÉFINITIF
   dans le même motif l'emporte — autre 4xx, quota, crédit, facturation,
   authentification, permission, argument invalide (`insufficient_quota` arrive en
-  HTTP 429) — et garde le linéaire : attendre ne répare pas une clé refusée),
+  HTTP 429) — et garde le linéaire : attendre ne répare pas une clé refusée. La voie
+  OpenAI-compatible (`chat/completions → 429 : …`) recule de même, par `_recul_long`,
+  que `complete_job` est seul à lire, et seulement si les attentes qui restent finissent
+  avant la prochaine échéance du déclencheur (`_AVANT_L_ECHEANCE`) : sinon le linéaire,
+  pour que le travail meure en `failed` et que l'alerte le compte),
   `result` JSONB déclaré à la conclusion (usage_tokens, `tool_counts` — le
   « tour perdu », un agent qui analyse sans écrire, se lit au grain job),
   op=list org-scopé (surveillance dashboard `/automations`), **paginé et
