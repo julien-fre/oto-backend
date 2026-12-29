@@ -349,6 +349,11 @@ _REGLAGES: tuple[Variable, ...] = (
              "moins cette réserve (toutes orgs confondues), et au moins une. 0 = une personne peut prendre tout le "
              "processus. Pas un entier ≥ 0 : refus de démarrer.",
              ("oto_mcp/functions/places.py:146",)),
+    Variable("OTO_SIGNUPS_INVITE_ONLY", Classe.REGLAGE, "0",
+             "`1` : un compte ne naît qu'en acceptant une invitation en attente (adresse vérifiée, "
+             "ou lien reçu). Les comptes existants et ceux d'un annuaire tiers ne sont pas "
+             "concernés. Autre valeur que `0` ou `1` : refus de démarrer.",
+             ("oto_mcp/inscriptions.py:44",)),
     Variable("OTO_FUNCTIONS_ATTENTE_MAX_S", Classe.REGLAGE, "0",
              "Secondes qu'une demande d'exécution du bac à sable attend une place avant le "
              "refus 429 `sandbox_busy` (`functions/places.py`) ; la place libérée va au compte "

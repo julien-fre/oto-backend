@@ -400,6 +400,7 @@ chemins = [
   "oto_mcp/capabilities/node_view.py",
   "oto_mcp/capabilities/recent_changes.py",
   "oto_mcp/db/recent_changes.py",
+  "oto_mcp/inscriptions.py",
   "oto_mcp/partage_en_attente.py",
 ]
 

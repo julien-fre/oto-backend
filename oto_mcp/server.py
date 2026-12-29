@@ -1180,6 +1180,10 @@ def main():
     # Exécutions simultanées du bac à sable (`functions/places.py`) : illisible, refus ici.
     from .functions import places
     places.verifier_configuration()
+    # Inscriptions libres ou sur invitation (`OTO_SIGNUPS_INVITE_ONLY`) : illisible,
+    # refus ici.
+    from . import inscriptions
+    inscriptions.verifier_reglages()
     # Durée des invitations (réglage d'instance, en heures) : illisible, ou l'ancien
     # réglage en jours encore défini, refus ici.
     from .config import verifier_duree_invitation
