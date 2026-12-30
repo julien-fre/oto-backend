@@ -126,7 +126,7 @@ class JobsInput(BaseModel):
     # claim / extend —
     lease_seconds: int = 600
     # wait — combien de temps tenir la requête ouverte.
-    wait_seconds: int = Field(20, ge=0, le=runner_veille.ATTENTE_MAX_S, description=(
+    wait_seconds: int = Field(15, ge=0, le=runner_veille.ATTENTE_MAX_S, description=(
         "wait: how long to hold the request when nothing becomes due, in seconds."))
     # bind_run / complete / extend / get —
     job_id: Optional[int] = None
