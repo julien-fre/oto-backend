@@ -41,7 +41,7 @@ from ..fichier_borne import SHAREPOINT_FICHIER_MAX, SHAREPOINT_PDF_MAX, sous_pla
 from ..path_ids import absent_if_blank
 from ._microsoft_graph import bad as _bad, need as _need, raw as _brut
 from ._microsoft_graph import refuse_ignored as _refuse_ignored
-from ._microsoft_graph import client_for, raise_refusal, run
+from ._microsoft_graph import client_for, raise_refusal, run, run_write
 from .lecture import ACTE, LECTURE
 
 # Read as PDF by default: Graph converts them, and it is the PDF's text that the agent
@@ -148,6 +148,18 @@ def register(mcp: FastMCP) -> None:
 
     def _run(fn):
         return run(fn, _LABEL, _CONFLIT)
+
+    def _deposer(fn, conflict: str, quoi: str) -> dict:
+        """`fn()`, which creates an item (`quoi`). One whose answer was lost may exist
+        (`run_write`): with "rename" a second call leaves a copy, with "fail" it is
+        refused for the name the first one took, and that refusal suggests renaming.
+        "replace" made twice leaves the same item: nothing to say."""
+        if conflict == "replace":
+            return _run(fn)
+        return run_write(
+            fn, _LABEL, conflict=_CONFLIT, doubt=f"The {quoi}",
+            check="list the destination folder (sharepoint_file op='list'). If it is "
+                  "there, do not create it again under another name.")
 
     def _run_excel(fn, ecrire: bool):
         """`_run` for the workbook API, which opens the file in Excel for the web (WAC):
@@ -397,16 +409,18 @@ def register(mcp: FastMCP) -> None:
                 "text/plain; charset=utf-8" if content_text is not None
                 else "application/octet-stream")
             dossier = absent_if_blank(item_id)
-            return vue(_run(lambda: c.upload(drive, fichier, data, parent_id=dossier,
-                                               parent_path=path, conflict=conflict,
-                                               content_type=mime)))
+            return vue(_deposer(
+                lambda: c.upload(drive, fichier, data, parent_id=dossier, parent_path=path,
+                                 conflict=conflict, content_type=mime),
+                conflict, "file MAY have been uploaded"))
 
         if op == "create_folder":
             _refuse_ignored(op, query=query)
             dossier = absent_if_blank(item_id)
-            return vue(_run(lambda: c.create_folder(drive, _need(name, "name", op),
-                                                      parent_id=dossier, parent_path=path,
-                                                      conflict=conflict)))
+            return vue(_deposer(
+                lambda: c.create_folder(drive, _need(name, "name", op), parent_id=dossier,
+                                        parent_path=path, conflict=conflict),
+                conflict, "folder MAY have been created"))
 
         raise _bad("op must be 'list', 'get', 'search', 'download', 'upload' or "
                    "'create_folder'.")
