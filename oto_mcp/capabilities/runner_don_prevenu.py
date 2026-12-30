@@ -17,10 +17,10 @@ from ..journal_erreurs import type_de
 logger = logging.getLogger(__name__)
 
 
-def prevenir(donneur: str, agent: dict, *, retenus: int) -> bool:
+def prevenir(donneur: str, agent: dict, *, retenus: int, garde: bool) -> bool:
     """Prévient le propriétaire d'`agent` (relu APRÈS le don) que `donneur` le lui a
     donné. `retenus` = les événements en attente qui partiront quand il l'allumera, avec
-    la charge composée à leur réception."""
+    la charge composée à leur réception. `garde` = le donneur en reste éditeur."""
     try:
         destinataire = agent["sub"]
         adresses = db.emails_by_subs([destinataire, donneur])
@@ -38,7 +38,7 @@ def prevenir(donneur: str, agent: dict, *, retenus: int) -> bool:
             app_url=lien or base or config.dashboard_url(),
             sharer=adresses.get(donneur), brand=marque,
             locale=(db.get_user(destinataire) or {}).get("locale"),
-            a_allumer=True, retenus=retenus,
+            a_allumer=True, retenus=retenus, garde=garde,
             secret=(agent.get("kind") == "webhook"
                     # Deux portes n'ont aucun secret à renouveler.
                     and agent.get("hook_auth") not in (runner_hook.NONE,

@@ -94,7 +94,7 @@ def monde(monkeypatch):
     monkeypatch.setattr(RT._acces_agent, "avec_visibilites", lambda org_id, agents: agents)
     monkeypatch.setattr(RT._acces_agent, "forfait_ferme", lambda sub, agent: False)
     monkeypatch.setattr(RT.runner_don_prevenu, "prevenir",
-                        lambda donneur, agent, *, retenus:
+                        lambda donneur, agent, *, retenus, garde:
                         etat["prevenus"].append((donneur, agent["sub"], retenus)) or True)
     return etat
 

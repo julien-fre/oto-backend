@@ -261,6 +261,15 @@ def test_le_destinataire_recoit_un_e_mail_qui_dit_d_allumer(org, poste, monkeypa
     assert mail["app_url"] == f"https://app.test/agent/{org}/{tid}"
 
 
+@pytest.mark.parametrize("garder", [None, True, False])
+def test_l_e_mail_sait_si_le_donneur_reste_editeur(org, poste, garder):
+    tid = _agent_a_l_heure(org)
+    rep = _appel(org, DONNEUR, op="give", trigger_id=tid, share_with_sub=NOUVEAU,
+                 keep_previous_owner=garder)
+    (mail,) = poste
+    assert mail["garde"] is rep["kept_previous_owner"] is (garder is not False)
+
+
 def test_un_e_mail_qui_casse_ne_defait_pas_le_don(org, monkeypatch):
     def _casse(*a, **k):
         raise RuntimeError("transport")

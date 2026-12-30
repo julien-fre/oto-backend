@@ -2908,7 +2908,9 @@ personne. Même transfert (`_transferer`, `db.reprendre_trigger`) : le destinata
   du destinataire. Elle se juge quand il l'allume (`exiger_a_la_pose`). La reprise
   (`take_over`) garde la sienne : celui qui reprend agit, et son agent reste allumé.
 - **Le destinataire est prévenu par e-mail** (`runner_don_prevenu`, gabarit
-  `send_resource_transferred_email`) : qui lui donne quoi, que l'agent est éteint, combien
+  `send_resource_transferred_email`) : qui lui donne quoi, que l'agent est éteint, que
+  l'ancien propriétaire peut encore le modifier et le lancer s'il en reste éditeur, de
+  relire la consigne avant de l'allumer, combien
   d'événements partiront à l'allumage — avec les réglages qu'avait l'agent à leur
   réception, leur charge étant composée à ce moment-là — et comment vider la file avant
   (`clear_queue`), le conseil de renouveler le secret d'un webhook qui en a un

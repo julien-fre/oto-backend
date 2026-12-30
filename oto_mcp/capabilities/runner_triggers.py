@@ -2906,7 +2906,8 @@ def _apres_le_don(ctx: ResolvedCtx, t: dict, *, garder: bool, pret_avant: bool,
         note += " You stay an editor and can keep changing it, until they remove you."
     return {"trigger": servi, "kept_previous_owner": garder, "lend_ended": pret_avant,
             "handover_note": note,
-            "notified": runner_don_prevenu.prevenir(ctx.sub, lu, retenus=retenus)}
+            "notified": runner_don_prevenu.prevenir(ctx.sub, lu, retenus=retenus,
+                                                    garde=garder)}
 
 
 def _partager(ctx: ResolvedCtx, inp: TriggerInput) -> dict:

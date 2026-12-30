@@ -12,6 +12,8 @@ Les appelants (invites/resources/docs/usage) sont couverts séparément, au
 plus près de leur lookup `users.locale` (`test_invitations_surface.py`,
 `test_project_delivery.py`, `test_docs.py`, `test_signal_reporter_notice.py`).
 """
+import pytest
+
 from oto_mcp import email
 
 
@@ -99,6 +101,32 @@ def test_un_agent_recu_dit_qu_il_reste_a_allumer_dans_les_deux_langues(monkeypat
                                                             locale="en")
     assert "en attente" not in envoyer(a_allumer=True)
     assert "éteint" not in envoyer()
+
+
+@pytest.mark.parametrize("locale, garde_dit, relire", [
+    (None, "peut encore modifier et lancer cet agent, qui agit avec vos comptes ; "
+           "retirez-lui l'accès si vous ne le voulez pas.",
+     "relisez sa consigne avant de l'allumer."),
+    ("en", "can still edit and run this agent, which acts with your accounts; remove their "
+           "access if you do not want that.",
+     "review its instructions before switching it on."),
+])
+def test_un_agent_recu_dit_qui_peut_encore_le_modifier(monkeypatch, locale, garde_dit, relire):
+    sent = _captured(monkeypatch)
+
+    def envoyer(**kw):
+        email.send_resource_transferred_email(
+            "a@b.c", type_label="agent", name="Veille", app_url="https://app/agents/7",
+            sharer="Bob <i>&", brand="oto", locale=locale, **kw)
+        return sent["html"]
+
+    garde = envoyer(a_allumer=True, garde=True)
+    assert f"Bob &lt;i&gt;&amp; {garde_dit}" in garde and "<i>" not in garde
+    assert relire in garde
+    non_garde = envoyer(a_allumer=True, garde=False)
+    assert garde_dit not in non_garde and relire in non_garde
+    autre = envoyer()
+    assert garde_dit not in autre and relire not in autre, "propre à un agent"
 
 
 # ── send_signal_digest_email ─────────────────────────────────────────────────
