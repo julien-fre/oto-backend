@@ -190,7 +190,7 @@ def _partage_par_defaut(inp: OrgSettingsInput) -> dict:
 
 def _slack(ctx: ResolvedCtx, inp: OrgSettingsInput) -> dict:
     """Le réglage Slack de l'org (`db/slack_reglage.py`) : hors d'un DM, l'app ne répond
-    qu'à qui la tague (`mention_only`). Défaut : TRUE (19/11/2026) ; FALSE = une réponse
+    qu'à qui la tague (`mention_only`). Défaut : FALSE (30/12/2026) = une réponse
     dans le fil d'un message d'agent le relance sans mention (`slack_events.py`)."""
     from .. import db
     if inp.op not in ("get", "set"):
@@ -507,8 +507,8 @@ CAPABILITIES += [
             "platform maximum without an Apify key of the org's own, at most the "
             "platform's safety bound with one; get also returns the bound and the "
             "ceiling in force on each key) | slack (the org's Slack app: set takes "
-            "`mention_only` true|false; default true = outside a direct message, the app "
-            "answers only a message that tags it, replies included; false = a reply in "
+            "`mention_only` true|false; true = outside a direct message, the app "
+            "answers only a message that tags it, replies included; default false = a reply in "
             "the thread of a message an agent posted as the app restarts that agent, and "
             "a reply in a conversation with the in-app agent continues it, without "
             "tagging the app; direct messages are never affected) | model_regions "
