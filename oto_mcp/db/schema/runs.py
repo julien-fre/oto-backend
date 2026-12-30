@@ -545,14 +545,17 @@ CREATE TABLE IF NOT EXISTS runner_platform_depots (
 -- les rend, on n'en garde RIEN. Le palier (`plan`) sert l'écran ; la méthode de
 -- connexion (`method`) dit si c'est bien un abonnement et pas une clé d'API.
 --
--- Plusieurs COMPTES par personne et par famille (18/12/2026, dix au plus) : une ligne
--- par compte, identifiée par `id` — `(sub, famille)` n'est PAS unique. Chaque compte a
--- son bac à sable, son état, son plafond, ses prêts et ses orgs. Sur une base
--- existante : révisions `20261218_1000_abo_comptes` puis `20261218_1005_abo_comptes_pk`.
+-- Une ligne est un COMPTE, identifié par `id` (18/12/2026) : son bac à sable, son état,
+-- son plafond, ses prêts et ses orgs. Le code sait en servir plusieurs par personne et
+-- par famille ; la clé `(sub, famille)` n'en admet encore qu'UN (lot A). La bascule de
+-- clé (lot B) part dans sa propre révision. Sur une base existante : révision
+-- `20261230_0935_abo_comptes`.
 CREATE TABLE IF NOT EXISTS user_model_subscriptions (
     -- L'identifiant du COMPTE : ce que la réservation écrit dans la charge
     -- (`_plateforme.abonnement_id`), ce que les prêts et les ouvertures désignent.
-    id BIGSERIAL,
+    -- ⚠️ Unique ICI, pas par un index à part : rejoué au démarrage, un `CREATE INDEX IF
+    -- NOT EXISTS` le recréerait sur une base où le lot B l'a remplacé par la clé.
+    id BIGSERIAL CONSTRAINT user_model_subscriptions_id_key UNIQUE,
     -- ⚠️ Sans `REFERENCES users` : la réservation (`claim_next_job`) lit cette table, donc
     -- elle vit dans le fragment `runs`, que des bancs jouent seul sur une base vierge —
     -- et ce fragment ne porte aucune FK vers l'extérieur (`runner_jobs.sub` non plus).
@@ -593,19 +596,15 @@ CREATE TABLE IF NOT EXISTS user_model_subscriptions (
     -- `20261022_2112_forfait_fenetre` ou le démarrage
     -- (`user_subscriptions.DDL_COLONNE_FENETRE`, même forme).
     limit_fenetre TEXT,
-    -- Le nom que la personne donne au compte (l'adresse qu'elle a tapée pour se
-    -- connecter, ou un nom posé par `PATCH`). Jamais lu chez le fournisseur.
+    -- Le nom que la personne donne au compte (`PATCH`). Jamais lu chez le fournisseur,
+    -- ni pris de l'adresse tapée pour se connecter.
     label TEXT,
     -- La dernière fois que ce compte a SERVI un travail de son titulaire (voie
     -- personnelle) : la réservation prend le compte servi le MOINS récemment. NULL =
     -- jamais servi, pris en premier.
     servi_at TIMESTAMPTZ,
-    -- ⚠️ Nommée : la révision `20261218_1005` retire `user_model_subscriptions_pkey`
-    -- (l'ancienne clé `(sub, famille)`), et viserait sinon celle-ci sur une base neuve.
-    CONSTRAINT user_model_subscriptions_compte_pkey PRIMARY KEY (id)
+    PRIMARY KEY (sub, famille)
 );
-CREATE INDEX IF NOT EXISTS idx_user_model_subscriptions_sub
-    ON user_model_subscriptions (sub, famille);
 """
 
 # le plafond de consommation des abonnements, réglé par l'org
@@ -670,9 +669,9 @@ CREATE TABLE IF NOT EXISTS org_model_subscription_modes (
 -- FK composite effacerait le prêt au dédoublonnage de l'abonnement. `oublier` (le
 -- sandbox effacé) retire les prêts dans la même transaction.
 --
--- Un prêt est celui d'un COMPTE (`subscription_id`, 18/12/2026) : une personne qui a
--- deux comptes d'une famille prête l'un, l'autre ou les deux. `sub`/`famille` restent,
--- recopiés du compte : la fusion les repointe, et l'appartenance à l'org se lit sur `sub`.
+-- Un prêt est celui d'un COMPTE (`subscription_id`, 18/12/2026). `sub`/`famille`
+-- restent, recopiés du compte : la fusion les repointe, et l'appartenance à l'org se lit
+-- sur `sub`.
 CREATE TABLE IF NOT EXISTS user_model_subscription_loans (
     sub TEXT NOT NULL,
     famille TEXT NOT NULL,
@@ -682,15 +681,12 @@ CREATE TABLE IF NOT EXISTS user_model_subscription_loans (
     -- sur tous les prêts du compte) : le pool prend le prêteur servi le MOINS
     -- récemment. NULL = jamais servi, pris en premier.
     servi_at TIMESTAMPTZ,
-    -- Le compte prêté (`user_model_subscriptions.id`).
-    subscription_id BIGINT NOT NULL,
-    CONSTRAINT user_model_subscription_loans_compte_pkey PRIMARY KEY (subscription_id, org_id)
+    -- Le compte prêté (`user_model_subscriptions.id`). NULL : un prêt sans compte, inerte.
+    subscription_id BIGINT,
+    PRIMARY KEY (sub, famille, org_id)
 );
 CREATE INDEX IF NOT EXISTS idx_user_model_subscription_loans_org
     ON user_model_subscription_loans(org_id, famille);
--- par personne : la fusion de comptes (`migrate_sub`) réécrit `sub` d'un bloc
-CREATE INDEX IF NOT EXISTS idx_user_model_subscription_loans_sub
-    ON user_model_subscription_loans(sub);
 """
 
 # le REPLI d'un abonnement épuisé vers la clé API de l'org (OTO-130, #1086)
@@ -744,13 +740,11 @@ CREATE TABLE IF NOT EXISTS user_model_subscription_orgs (
     famille TEXT NOT NULL,
     org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    -- Le compte ouvert ici (`user_model_subscriptions.id`).
-    subscription_id BIGINT NOT NULL,
-    CONSTRAINT user_model_subscription_orgs_compte_pkey PRIMARY KEY (subscription_id, org_id)
+    -- Le compte ouvert ici (`user_model_subscriptions.id`). NULL : une ouverture sans
+    -- compte, inerte.
+    subscription_id BIGINT,
+    PRIMARY KEY (sub, famille, org_id)
 );
--- par personne : la fusion de comptes (`migrate_sub`) réécrit `sub` d'un bloc
-CREATE INDEX IF NOT EXISTS idx_user_model_subscription_orgs_sub
-    ON user_model_subscription_orgs(sub);
 """
 
 # le REPLI d'un abonnement épuisé sur la clé de PLATEFORME (19/11/2026,

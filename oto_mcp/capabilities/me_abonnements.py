@@ -23,7 +23,8 @@ personne peut connecter plusieurs comptes Claude ; chacun a son identifiant
 (`subscription_id`), son sandbox, son état, son plafond, ses prêts et ses orgs. Les
 routes sans identifiant (`…/{family}`) visent le PLUS ANCIEN compte : l'alias de
 l'écran d'avant. `POST …/login` sans identifiant ouvre un compte NEUF ; avec, reconnecte
-celui-là.
+celui-là. ⚠️ Tant que la base garde la clé `(sub, famille)` (lot B non joué), une
+personne n'a qu'UN compte par famille : sans identifiant, il se reconnecte.
 
 **Se connecter** passe par la ferme (`oto_mcp.ferme`) en deux temps : la route rend
 l'URL du fournisseur, que la personne ouvre dans SON navigateur ; elle y colle le
@@ -91,8 +92,9 @@ class ConnexionInput(BaseModel):
         None, description="Pre-fills the provider's sign-in page. Optional. Not kept.")
     subscription_id: Optional[int] = Field(
         None, description=("The account to reconnect (its `id`). Omitted: a NEW account "
-                           "is opened (up to 10 per family) — or, while one of yours is "
-                           "still being connected, that one."))
+                           "is opened (up to 10 per family) where several are enabled; "
+                           "otherwise your existing account is reconnected. While one of "
+                           "yours is still being connected, that one is used."))
 
 
 class ConnexionOuverte(BaseModel):
@@ -284,10 +286,10 @@ def _sandbox_du_compte(sub: str, ligne: dict) -> str:
 def _compte_a_connecter(sub: str, famille: str, compte_id: Optional[int]) -> dict:
     """Le compte que `POST …/login` connecte : celui nommé, sinon un compte NEUF.
 
-    ⚠️ Tant que la base garde la clé `(sub, famille)` (révision
-    `20261218_1005_abo_comptes_pk` pas encore jouée), un second compte ne s'ouvre pas :
-    la connexion sans identifiant RECONNECTE alors le compte existant — le geste de
-    l'écran d'avant, qui ne doit pas casser pendant la bascule."""
+    ⚠️ Tant que la base garde la clé `(sub, famille)` (la bascule de clé, lot B, pas
+    encore jouée), un second compte ne s'ouvre pas : la connexion sans identifiant
+    RECONNECTE alors le compte existant — le geste de l'écran d'avant, qui ne doit pas
+    casser pendant la bascule."""
     if compte_id is not None:
         return _compte(sub, famille, compte_id)
     try:
@@ -444,7 +446,7 @@ A subscription lets your own agents run on the plan you already pay for, inside 
 sandbox that belongs to you. The platform never holds your provider session: you
 sign in inside that sandbox, through the provider's own flow.
 
-You may connect several accounts of the same family (up to 10): each is one item,
+Where several accounts per family are enabled (up to 10), each is one item,
 with its own `id`, state, cap, loans and orgs. Your jobs run on whichever of your
 accounts is free and under its cap, least recently used first.
 
@@ -458,8 +460,9 @@ shows a code. Send it to `PUT /api/me/model-subscriptions/{family}/login/code`.
 Your session is created inside your sandbox and never leaves it — the platform
 never sees your credentials. Open to named people only.
 
-Without `subscription_id`, a NEW account is opened (up to 10 per family); the response
-gives its `subscription_id`, to send back with the code. With it, that account is
+Without `subscription_id`, a NEW account is opened (up to 10 per family) where several
+are enabled, otherwise your existing account is reconnected; the response gives the
+`subscription_id` being connected, to send back with the code. With it, that account is
 reconnected in its own sandbox."""
 
 _DOC_CODE = """Finish connecting a model subscription with the code the provider showed.
@@ -495,7 +498,7 @@ names one."""
 
 _DOC_RETIRER_COMPTE = """Sign out of ONE of your model subscription accounts, or destroy its sandbox.
 
-You may connect several accounts per family; `subscription_id` names which. An account
+`subscription_id` names which. An account
 whose sign-in was never finished is simply removed. Default (`?destroy=false`): signed
 out, the sandbox is kept. `?destroy=true`: the sandbox itself is destroyed, with its
 loans and the orgs it served. Irreversible."""

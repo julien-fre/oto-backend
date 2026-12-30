@@ -7,7 +7,8 @@ qui l'identifie, sans rien retirer — l'ancien code, servi par la production su
 base, continue de tourner tel quel :
 
 - `user_model_subscriptions.id BIGSERIAL` (rempli pour chaque ligne existante ; la
-  forme des autres identifiants de la base), sous l'index unique `user_model_subscriptions_id_key` ;
+  forme des autres identifiants de la base), sous la contrainte unique
+  `user_model_subscriptions_id_key` ;
   `label TEXT` (le nom que la personne donne au compte) et `servi_at TIMESTAMPTZ` (le
   tourniquet de la voie personnelle), nullables sans défaut. La PK `(sub, famille)`
   RESTE : l'ancien code arbitre dessus (`ON CONFLICT (sub, famille)`) — un second compte
@@ -22,21 +23,25 @@ base, continue de tourner tel quel :
 connectée) — l'ajout d'une colonne à défaut volatil (`nextval`) RÉÉCRIT `user_model_subscriptions`.
 `lock_timeout` 5 s.
 
-**Ordre avec le code : AVANT la fusion.** Le code de ce lot lit `id`, `label`,
-`servi_at` et `subscription_id` à chaque réservation. L'ancien code les ignore.
+**Ordre avec le code : AVANT le tag** (seul un tag déploie). Le code de ce lot lit `id`,
+`label`, `servi_at` et `subscription_id` à chaque réservation. L'ancien code les ignore.
+
+Une base neuve naît sous cette forme (`db/schema/runs.py`), sans le déclencheur : aucun
+ancien code n'y écrit.
 
 Retour arrière : retire le déclencheur, sa fonction, les colonnes et l'index (les
-libellés se perdent). Impossible après le lot B (`20261218_1005_abo_comptes_pk`).
+libellés se perdent). Impossible après le lot B, la bascule de clé, qui part dans sa
+propre révision, jouée une fois ce code servi.
 
-Révision : 20261218_1000_abo_comptes
-Précédente : 20261217_1500_apps_arbres
+Révision : 20261230_0935_abo_comptes
+Précédente : 20261225_1300_app_row_files
 """
 from __future__ import annotations
 
 from alembic import op
 
-revision = "20261218_1000_abo_comptes"
-down_revision = "20261217_1500_apps_arbres"
+revision = "20261230_0935_abo_comptes"
+down_revision = "20261225_1300_app_row_files"
 branch_labels = None
 depends_on = None
 
@@ -53,9 +58,8 @@ _DECLENCHEURS = (("user_model_subscription_loans", "trg_loans_compte"),
 def upgrade() -> None:
     op.execute(_ATTENTE_MAX)
     op.execute("ALTER TABLE user_model_subscriptions "
-               "ADD COLUMN IF NOT EXISTS id BIGSERIAL")
-    op.execute("CREATE UNIQUE INDEX IF NOT EXISTS user_model_subscriptions_id_key "
-               "ON user_model_subscriptions (id)")
+               "ADD COLUMN IF NOT EXISTS id BIGSERIAL "
+               "CONSTRAINT user_model_subscriptions_id_key UNIQUE")
     op.execute("ALTER TABLE user_model_subscriptions ADD COLUMN IF NOT EXISTS label TEXT")
     op.execute("ALTER TABLE user_model_subscriptions "
                "ADD COLUMN IF NOT EXISTS servi_at TIMESTAMPTZ")
@@ -90,5 +94,4 @@ def downgrade() -> None:
     op.execute(f"DROP FUNCTION IF EXISTS {FONCTION}()")
     op.execute("ALTER TABLE user_model_subscriptions DROP COLUMN IF EXISTS servi_at")
     op.execute("ALTER TABLE user_model_subscriptions DROP COLUMN IF EXISTS label")
-    op.execute("DROP INDEX IF EXISTS user_model_subscriptions_id_key")
     op.execute("ALTER TABLE user_model_subscriptions DROP COLUMN IF EXISTS id")

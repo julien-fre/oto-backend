@@ -2951,9 +2951,10 @@ passe pas par ici : un prêt est son propre consentement. Reprise de l'existant 
 `0046_abonnement_par_org`, à jouer AVANT le tag) : chaque abonnement est ouvert là où il
 servait déjà — un agent posé dessus, un travail en file, un prêt.
 
-**Plusieurs COMPTES par personne (18/12/2026).** Une personne peut connecter jusqu'à
-dix comptes d'une même famille (`user_subscriptions.COMPTES_MAX`). Chaque compte est une
-ligne de `user_model_subscriptions` à clé `id` (`(sub, famille)` n'est plus unique) : son
+**Plusieurs COMPTES par personne (18/12/2026).** Le code sert jusqu'à dix comptes d'une
+même famille par personne (`user_subscriptions.COMPTES_MAX`) ; la base n'en admet encore
+qu'UN, tant que la clé `(sub, famille)` tient (« Bascule », plus bas). Chaque compte est
+une ligne de `user_model_subscriptions`, désignée par `id` : son
 bac à sable (`ferme.sandbox_de(sub, id)` ; les comptes d'avant gardent le leur), son
 état, son plafond, son nom (`label`, posé par la personne, jamais lu chez le
 fournisseur), son `servi_at`. Prêts et orgs ouvertes sont PAR COMPTE
@@ -2974,11 +2975,12 @@ fournisseur), son `servi_at`. Prêts et orgs ouvertes sont PAR COMPTE
 - **Repli** : la clé de l'org ne paie que si AUCUN compte ne peut servir — au moins un
   au plafond, les autres au plafond ou hors service ; un compte libre ou occupé fait
   attendre.
-- **Bascule** (révisions `20261218_1000_abo_comptes`, AVANT la fusion :
-  colonnes additives, et un déclencheur qui pose `subscription_id` pour l'ancien code ;
-  puis `20261218_1005_abo_comptes_pk`, APRÈS le tag : la clé passe à `id`, prêts et orgs à
-  `(subscription_id, org_id)`). Entre les deux, un second compte est refusé par l'ancienne
-  clé : la connexion sans identifiant reconnecte alors le compte existant.
+- **Bascule**, en deux lots. Lot A (révision `20261230_0935_abo_comptes`, AVANT le tag) :
+  colonnes additives, et un déclencheur qui pose `subscription_id` pour l'ancien code. Lot
+  B, dans sa propre livraison, une fois ce tag servi : la clé passe à `id`, prêts et orgs à
+  `(subscription_id, org_id)`. Entre les deux, un second compte est refusé par l'ancienne
+  clé : la connexion sans identifiant reconnecte alors le compte existant, et une fusion
+  de comptes garde celui du survivant (`migrate_sub`).
 
 **Le POOL d'org (25/09/2026).** Deux modes, réglés PAR ORG et par famille :
 `personnel` (tout ce qui précède, à l'octet près) et `pool` — les travaux de l'org

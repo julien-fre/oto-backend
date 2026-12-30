@@ -424,6 +424,12 @@ def poser_prets(sub: str, famille: str, org_ids: Iterable[int],
             "DELETE FROM user_model_subscription_loans "
             "WHERE subscription_id = %s AND NOT (org_id = ANY(%s))",
             (cible, voulus))
+        # Un prêt resté SANS compte (d'avant les comptes) prend celui-ci : sous la clé
+        # `(sub, famille, org_id)`, il ferait taire l'`INSERT` et resterait inerte.
+        conn.execute(
+            "UPDATE user_model_subscription_loans SET subscription_id = %s "
+            "WHERE subscription_id IS NULL AND sub = %s AND famille = %s "
+            "AND org_id = ANY(%s)", (cible, sub, famille, voulus))
         for org_id in voulus:
             conn.execute(
                 "INSERT INTO user_model_subscription_loans "

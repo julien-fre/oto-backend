@@ -157,7 +157,7 @@ last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 PRIMARY KEY (worker_sub, depot)
 );
 CREATE TABLE IF NOT EXISTS user_model_subscriptions (
-id BIGSERIAL,
+id BIGSERIAL CONSTRAINT user_model_subscriptions_id_key UNIQUE,
 sub TEXT NOT NULL,
 famille TEXT NOT NULL,
 sandbox_id TEXT,
@@ -172,7 +172,5 @@ limite_pct SMALLINT CHECK (limite_pct BETWEEN 1 AND 100),
 limit_fenetre TEXT,
 label TEXT,
 servi_at TIMESTAMPTZ,
-CONSTRAINT user_model_subscriptions_compte_pkey PRIMARY KEY (id)
+PRIMARY KEY (sub, famille)
 );
-CREATE INDEX IF NOT EXISTS idx_user_model_subscriptions_sub
-ON user_model_subscriptions (sub, famille);

@@ -462,8 +462,8 @@ def test_la_reprise_garde_l_abonnement_LA_OU_IL_SERT(live):
                      "subscription_id) SELECT %s, %s, 9492, id FROM user_model_subscriptions "
                      "WHERE sub = %s", (p, _FAMILLE, p))
         # La reprise de 0046 écrit sans `subscription_id`, comme le code d'avant les
-        # comptes : le déclencheur de la révision `20261218_1000_abo_comptes` le pose.
-        conn.execute("""CREATE FUNCTION oto_compte_d_abonnement() RETURNS trigger
+        # comptes : le déclencheur de la révision `20261230_0935_abo_comptes` le pose.
+        conn.execute("""CREATE OR REPLACE FUNCTION oto_compte_d_abonnement() RETURNS trigger
                         LANGUAGE plpgsql AS $$
                         BEGIN
                             SELECT MIN(ab.id) INTO NEW.subscription_id
@@ -471,11 +471,13 @@ def test_la_reprise_garde_l_abonnement_LA_OU_IL_SERT(live):
                              WHERE ab.sub = NEW.sub AND ab.famille = NEW.famille;
                             RETURN NEW;
                         END $$""")
+        conn.execute("DROP TRIGGER IF EXISTS trg_orgs_compte ON "
+                     "user_model_subscription_orgs")
         conn.execute("CREATE TRIGGER trg_orgs_compte BEFORE INSERT ON "
                      "user_model_subscription_orgs FOR EACH ROW "
                      "EXECUTE FUNCTION oto_compte_d_abonnement()")
         conn.execute(rev._REPRISE)
         conn.execute("DROP TRIGGER trg_orgs_compte ON user_model_subscription_orgs")
-        conn.execute("DROP FUNCTION oto_compte_d_abonnement()")
+        conn.execute("DROP FUNCTION oto_compte_d_abonnement() CASCADE")
 
     assert US.orgs_servies(p, _FAMILLE) == [9491, 9492], "9493 : rien n'y sert, rien d'ouvert"

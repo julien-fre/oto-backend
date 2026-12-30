@@ -59,8 +59,8 @@ class TropDeComptes(Exception):
 
 
 class UnSeulCompte(Exception):
-    """La base n'accepte pas encore un second compte : la révision
-    `20261218_1005_abo_comptes_pk` (la bascule de clé) n'y est pas jouée."""
+    """La base n'accepte pas encore un second compte : la clé `(sub, famille)` y tient
+    toujours (la bascule de clé, lot B, n'y est pas jouée)."""
 
 # Le plafond PERSO de consommation (% de l'usage total du compte). Même forme dans le
 # `CREATE TABLE` (`db/schema/runs.py`), dans la révision `0019` et au démarrage : une
@@ -191,7 +191,7 @@ def ouvrir_compte(sub: str, famille: str, label: Optional[str] = None) -> dict:
     attente (`compte_en_attente`) plutôt que d'en empiler un par tentative.
 
     Lève `TropDeComptes` au-delà de `COMPTES_MAX`, et `UnSeulCompte` tant que la base
-    garde la clé `(sub, famille)` (révision `20261218_1005_abo_comptes_pk` non jouée)."""
+    garde la clé `(sub, famille)` (lot B non joué)."""
     import psycopg
     attente = compte_en_attente(sub, famille)
     if attente:
@@ -227,8 +227,8 @@ def upsert_sandbox(sub: str, famille: str, sandbox_id: str,
     s'y connecter. C'est la sonde (`claude auth status`, rapportée par
     `marquer_statut`) qui l'établit — elle seule a vu une session valide.
 
-    ⚠️ Plus d'`ON CONFLICT (sub, famille)` : cette clé n'est plus unique (révision
-    `20261218_1005_abo_comptes_pk`)."""
+    ⚠️ Plus d'`ON CONFLICT (sub, famille)` : le lot B retire cette clé, et ce code doit
+    tourner sous les deux."""
     with _connect() as conn:
         row = conn.execute(
             f"""UPDATE user_model_subscriptions
@@ -449,6 +449,12 @@ def poser_orgs_servies(sub: str, famille: str, org_ids,
             "DELETE FROM user_model_subscription_orgs "
             "WHERE subscription_id = %s AND NOT (org_id = ANY(%s))",
             (cible, voulus))
+        # Une ouverture restée SANS compte (d'avant les comptes) prend celui-ci : sous la
+        # clé `(sub, famille, org_id)`, elle ferait taire l'`INSERT` et resterait inerte.
+        conn.execute(
+            "UPDATE user_model_subscription_orgs SET subscription_id = %s "
+            "WHERE subscription_id IS NULL AND sub = %s AND famille = %s "
+            "AND org_id = ANY(%s)", (cible, sub, famille, voulus))
         for org_id in voulus:
             conn.execute(
                 "INSERT INTO user_model_subscription_orgs "
