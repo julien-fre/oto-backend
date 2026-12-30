@@ -100,32 +100,32 @@ NEUF = {"to": [DESTINATAIRE], "subject": OBJET, "body": "Bonjour",
 
 
 def _dit_le_brouillon(message, suite):
-    assert "draft was created, not sent" in message
+    assert "draft" in message and "created" in message and "not sent" in message
     assert "Drafts folder" in message and "op='drafts'" in message
-    assert "Do not call again" in message
+    assert "not create it again" in message
     assert "retry" not in (message + str(suite.get("hint"))).lower()
     assert not suite.get("retryable")
     assert not [p for p in PRIVES if p in message + json.dumps(suite)]
 
 
-@pytest.mark.parametrize("panne, cause", [
-    (_refus(413), "HTTP 413, ErrorDeTest"), (_refus(403), "HTTP 403"),
-    (_refus(429), "HTTP 429"), (_refus(500), "HTTP 500"), (_refus(503), "HTTP 503"),
-    (_refus(504), "HTTP 504"), (COUPURE, "connection"), (DELAI, "connection")],
+@pytest.mark.parametrize("panne, dit", [
+    (_refus(413), "was refused"), (_refus(403), "was refused"), (_refus(429), "was refused"),
+    (_refus(500), "may be there"), (_refus(503), "may be there"), (_refus(504), "may be there"),
+    (COUPURE, "may be there"), (DELAI, "may be there")],
     ids=["413", "403", "429", "500", "503", "504", "coupure", "delai"])
 @pytest.mark.parametrize("outil, op", [("outlook", "draft"), ("outlook_act", "send")])
-def test_piece_refusee_le_brouillon_est_dit(graph, outil, op, panne, cause):
+def test_piece_refusee_le_brouillon_est_dit(graph, outil, op, panne, dit):
     recues = graph(panne)
     message, suite = _refusee(outil, op=op, **NEUF)
     _dit_le_brouillon(message, suite)
-    assert cause in message
+    assert dit in message and "0 of 1 attachments" in message and "d1" in message
     assert len(recues) == 2, "ni nouvelle création, ni envoi"
 
 
 @pytest.mark.parametrize("panne", [_refus(400), _refus(500), COUPURE],
                          ids=["400", "500", "coupure"])
-@pytest.mark.parametrize("sur, manque", [("PATCH", "without your text"),
-                                         ("/attachments", "with your text")])
+@pytest.mark.parametrize("sur, manque", [("PATCH", "your text "),
+                                         ("/attachments", "with its text")])
 def test_reponse_inachevee_le_brouillon_est_dit(graph, panne, sur, manque):
     graph(panne, sur=sur)
     message, suite = _refusee("outlook", op="draft", reply_to="m1", body="Merci",

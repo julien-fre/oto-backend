@@ -51,6 +51,8 @@ from typing import Literal, Optional, Union
 
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
+from oto.tools.common.partial_write import PartialWriteError
+from oto.tools.common.path_segment import PathSegmentRefused
 
 from .. import access, file_content, file_source, output_projection
 from ..lost_answer import retry_is_safe
@@ -197,10 +199,12 @@ def _body_html(body: Optional[str], html: Optional[str],
     return texte
 
 
-#: How the library opens an error met AFTER Graph created the draft
-#: (`MailClient._completing`, `_created_draft`), and what the draft lacks — its own words,
-#: no data. An error without it was met before any draft existed.
+#: How the library opens its refusal of the id Graph gave the draft it just created.
 _DRAFT_LEFT = re.compile(r"A draft was created, not sent, (?P<lacks>with(?:out)? [a-z ]+)[.:]")
+#: Where the draft is: the library names it by its id, which these tools do not complete.
+_DRAFT_PLACE = ("It is in the Drafts folder of the person's Outlook mailbox (outlook "
+                "op='drafts' lists it, most recent first), and is completed there: no tool "
+                "here adds to a draft.")
 
 
 def _cause_dite(e: BaseException) -> str:
@@ -221,16 +225,15 @@ def _draft_left(e: Exception) -> Optional[str]:
     """What the agent reads when a composition stopped AFTER its draft was created, else
     None. Whatever stopped it (a refusal, an outage, a lost connection), calling again
     would write a second draft: the usual reading of the error ("retry later") is wrong
-    here. The provider's own words are left out — they may name a file or a recipient —
-    except its status and error code."""
-    said = _DRAFT_LEFT.match(str(e))
+    here. The library says what the draft lacks (`PartialWriteError`), never in the
+    provider's own words, which may name a file or a recipient."""
+    if isinstance(e, PartialWriteError):
+        return f"{e} {_DRAFT_PLACE}"
+    said = _DRAFT_LEFT.match(str(e)) if isinstance(e, PathSegmentRefused) else None
     if said is None:
         return None
-    why = cause(e) or "Microsoft did not give back this draft by its id"
-    return (f"A draft was created, not sent, {said['lacks']} ({why}). Do not call again: "
-            "it would create another draft. This one is in the Drafts folder of the "
-            "person's Outlook mailbox (outlook op='drafts' lists it, most recent first): "
-            "complete it in Outlook, or delete it before starting over.")
+    return (f"A draft was created, not sent, {said['lacks']}: Microsoft did not give it back "
+            f"by its id. Do not create it again. {_DRAFT_PLACE}")
 
 
 # The composition arguments, shared by `outlook(op="draft")` and `outlook_act(op="send")`:
