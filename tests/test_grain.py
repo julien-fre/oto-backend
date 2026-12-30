@@ -89,7 +89,8 @@ def test_grain_tools_all_have_descriptions(all_tools):
 
 
 def test_verify_probe_registered():
-    _fn_with_mock_client()
+    _, _, patcher = _fn_with_mock_client()
+    patcher.stop()
     assert connector_verify.supports("grain")
 
 
