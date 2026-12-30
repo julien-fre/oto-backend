@@ -19,6 +19,7 @@ the token renewed at most ONCE to learn an approval given since.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Callable, NoReturn, Optional, TypeVar
 
@@ -326,6 +327,72 @@ def run(fn: Callable[[], T], label: str, conflict: Optional[str] = None) -> T:
         raise_refusal(e, label, conflict)
     except ValueError as e:
         raise bad(str(e))
+
+
+def _never_connected(e: BaseException) -> bool:
+    """Whether no connection was ever opened for this request (name not resolved,
+    connection refused or timed out): nothing was sent. `requests` wraps urllib3's error,
+    which holds its reason."""
+    import requests
+    from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+
+    if isinstance(e, requests.ConnectTimeout):
+        return True
+    inner = e.args[0] if e.args else None
+    return any(isinstance(x, (ConnectTimeoutError, NewConnectionError))
+               for x in (inner, getattr(inner, "reason", None)))
+
+
+def cause(e: BaseException) -> Optional[str]:
+    """What stopped a request to Graph, without the provider's own words (they may name a
+    file, a subject or a recipient): its status and error code, or the state of the
+    connection. None for an error that is neither."""
+    import requests
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    if isinstance(e, UpstreamHTTPError):
+        error = e.body.get("error") if isinstance(e.body, dict) else None
+        code = str(error.get("code") or "") if isinstance(error, dict) else ""
+        return f"Microsoft answered HTTP {e.status_code}" + (
+            f", {code}" if re.fullmatch(r"[A-Za-z]{1,60}", code) else "")
+    if not isinstance(e, requests.RequestException):
+        return None
+    if _never_connected(e):
+        return "the connection to Microsoft could not be opened"
+    if isinstance(e, requests.Timeout):
+        return "the connection to Microsoft timed out before its answer was read"
+    return "the connection to Microsoft failed before its answer was read"
+
+
+def may_be_done(e: BaseException) -> bool:
+    """Whether the write that `e` interrupted may have been carried out: its answer was
+    lost, or is a 5xx (or a 408), which does not say. Not when Graph refused it (4xx), when
+    no connection was opened, nor when what failed is a read made before writing."""
+    import requests
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    method = getattr(e, "method", None) or getattr(getattr(e, "request", None), "method", None)
+    if method == "GET":
+        return False
+    if isinstance(e, UpstreamHTTPError):
+        return e.status_code >= 500 or e.status_code == 408
+    return isinstance(e, requests.RequestException) and not _never_connected(e)
+
+
+def run_write(fn: Callable[[], T], label: str, *, doubt: str, check: str) -> T:
+    """`run` for a write that must not be repeated blindly: when it may have been carried
+    out (`may_be_done`), the agent reads `doubt` (what may exist now) and `check` (where to
+    look before calling again) — never "retry later" nor a bare internal error."""
+    def _write() -> T:
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 — re-raised, named when its outcome is unknown
+            if not may_be_done(e):
+                raise
+            raise bad(f"{doubt} ({cause(e)}). Do not call again before checking: "
+                      f"{check}") from e
+
+    return run(_write, label)
 
 
 def markdown_html(text: str, *, cid: bool = False) -> str:
