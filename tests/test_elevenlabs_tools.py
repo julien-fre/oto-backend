@@ -999,10 +999,11 @@ def test_on_your_own_key_it_stays_a_refusal_and_notes_nothing(client, trace, met
 
 def test_the_quota_is_debited_of_what_the_refused_audio_noted(client, platform, setting,
                                                               monkeypatch):
-    from oto_mcp.access import quotas, reglement
+    from oto_mcp import access
+    from oto_mcp.access import reglement
 
     debited, record = [], {"platform_carrier": "elevenlabs"}
-    monkeypatch.setattr(quotas, "debiter_plateforme", lambda *a: debited.append(a))
+    monkeypatch.setattr(access, "debiter_plateforme", lambda *a: debited.append(a))
     monkeypatch.setattr("oto_mcp.session_org.note_call_trace", record.update)
     _too_large(client, "create_speech")
     _tool("elevenlabs_act")(**SPEECH, text="Hello")
