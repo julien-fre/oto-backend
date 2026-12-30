@@ -1,13 +1,17 @@
-"""La révision `20261230_0935_abo_comptes` (lot A) : chaque abonnement devient un COMPTE,
-désigné par `id`, sans que la clé `(sub, famille)` bouge.
+"""Les révisions `20261230_0935_abo_comptes` (lot A) et `20261230_0940_abo_comptes_pk`
+(lot B) : plusieurs comptes d'abonnement par personne et par famille.
 
-Joué sur une vraie base ramenée à la forme d'AVANT (ni `id`, ni `subscription_id`) :
+Joué sur une vraie base ramenée à la forme d'AVANT (clé `(sub, famille)`, ni `id`, ni
+`subscription_id`) :
 
-1. la révision numérote chaque compte, remplit `subscription_id` des prêts et ouvertures,
-   et laisse l'ANCIEN code écrire comme avant (`ON CONFLICT (sub, famille)`, un prêt sans
-   `subscription_id`, que le déclencheur remplit) ; rejouée, rien ne bouge ;
-2. la base montée a la forme d'une base neuve, au déclencheur près ;
-3. son retour arrière retire tout.
+1. le lot A numérote chaque compte, remplit `subscription_id` des prêts et ouvertures,
+   et laisse l'ANCIEN code écrire comme avant (`ON CONFLICT (sub, famille)`, un prêt
+   sans `subscription_id`, que le déclencheur remplit) ; son retour arrière retire tout ;
+2. entre les deux lots, un second compte se refuse par un refus nommé (`UnSeulCompte`) ;
+3. le lot B fait de `id` la clé, de `(subscription_id, org_id)` celle des prêts et
+   ouvertures, retire déclencheur et fonction — et un second compte devient possible ;
+4. la base montée a la forme d'une base neuve ; rejoué, rien ne bouge ; son retour
+   arrière lève.
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ import pytest
 RACINE = Path(__file__).resolve().parent.parent
 _PRECEDENTE = "20261225_1300_app_row_files"
 _LOT_A = "20261230_0935_abo_comptes"
+_LOT_B = "20261230_0940_abo_comptes_pk"
 _F = "claude_subscription"
 _LIEES = ("user_model_subscription_loans", "user_model_subscription_orgs")
 _TABLES = ["user_model_subscriptions", *_LIEES]
@@ -77,8 +82,15 @@ def base_d_avant(forme_neuve, pg_module_dsn):
     with psycopg.connect(pg_module_dsn, autocommit=True) as c:
         c.execute("ALTER TABLE user_model_subscriptions DROP COLUMN id, "
                   "DROP COLUMN label, DROP COLUMN servi_at")
+        c.execute("DROP INDEX idx_user_model_subscriptions_sub")
+        c.execute("ALTER TABLE user_model_subscriptions "
+                  "ADD CONSTRAINT user_model_subscriptions_pkey PRIMARY KEY (sub, famille)")
         for t in _LIEES:
+            # La clé `(subscription_id, org_id)` part avec sa colonne.
             c.execute(f"ALTER TABLE {t} DROP COLUMN subscription_id")
+            c.execute(f"DROP INDEX idx_{t}_sub")
+            c.execute(f"ALTER TABLE {t} ADD CONSTRAINT {t}_pkey "
+                      "PRIMARY KEY (sub, famille, org_id)")
         for org in (8801, 8802):
             c.execute("INSERT INTO orgs (id, name) VALUES (%s, 'o') ON CONFLICT DO NOTHING",
                       (org,))
@@ -89,14 +101,14 @@ def base_d_avant(forme_neuve, pg_module_dsn):
                   "VALUES ('mig-a', %s, 8801)", (_F,))
         c.execute("INSERT INTO user_model_subscription_orgs (sub, famille, org_id) "
                   "VALUES ('mig-b', %s, 8801)", (_F,))
-        # Un prêt ORPHELIN (sans abonnement) : inerte, il reste sans compte.
+        # Un prêt ORPHELIN (sans abonnement) : inerte, le lot B le retire.
         c.execute("INSERT INTO user_model_subscription_loans (sub, famille, org_id) "
                   "VALUES ('mig-sans', %s, 8801)", (_F,))
     command.stamp(_alembic(), _PRECEDENTE)
     return pg_module_dsn
 
 
-def test_le_lot_A_numerote_et_laisse_l_ancien_code_ecrire(base_d_avant, forme_neuve):
+def test_le_lot_A_numerote_et_laisse_l_ancien_code_ecrire(base_d_avant):
     import psycopg
     from alembic import command
 
@@ -125,7 +137,6 @@ def test_le_lot_A_numerote_et_laisse_l_ancien_code_ecrire(base_d_avant, forme_ne
             "le déclencheur remplit le prêt que l'ancien code écrit sans compte"
 
     montee = _forme(base_d_avant)
-    assert montee == forme_neuve, "une base montée = une base neuve"
     assert _declencheurs(base_d_avant) == ({"trg_loans_compte", "trg_orgs_compte"}, True)
 
     # Rejouée : rien ne bouge.
@@ -136,3 +147,38 @@ def test_le_lot_A_numerote_et_laisse_l_ancien_code_ecrire(base_d_avant, forme_ne
     command.downgrade(_alembic(), _PRECEDENTE)
     assert _forme(base_d_avant) == avant, "le retour arrière retire tout"
     assert _declencheurs(base_d_avant) == (set(), False)
+
+
+def test_le_lot_B_bascule_la_cle_et_ouvre_le_second_compte(base_d_avant, forme_neuve):
+    import psycopg
+    from alembic import command
+
+    from oto_mcp.db import user_subscriptions as US
+
+    command.stamp(_alembic(), _PRECEDENTE)
+    command.upgrade(_alembic(), _LOT_A)
+    with pytest.raises(US.UnSeulCompte):
+        US.ouvrir_compte("mig-a", _F)
+    ancien = US.get_subscription("mig-a", _F)
+
+    command.upgrade(_alembic(), _LOT_B)
+    assert _forme(base_d_avant) == forme_neuve, "une base montée = une base neuve"
+    assert _declencheurs(base_d_avant) == (set(), False), \
+        "déclencheur et fonction partent avec la bascule"
+    with psycopg.connect(base_d_avant) as c:
+        assert c.execute("SELECT count(*) FROM user_model_subscription_loans "
+                         "WHERE sub = 'mig-sans'").fetchone()[0] == 0, "l'orphelin part"
+        assert c.execute("SELECT count(*) FROM user_model_subscription_loans "
+                         "WHERE sub = 'mig-a' AND subscription_id = %s",
+                         (ancien["id"],)).fetchone()[0] == 2
+    second = US.ouvrir_compte("mig-a", _F)
+    assert [c["id"] for c in US.comptes("mig-a", _F)] == [ancien["id"], second["id"]]
+    assert US.get_subscription("mig-a", _F)["sandbox_id"] == ancien["sandbox_id"]
+
+    # Rejouée : rien ne bouge.
+    command.stamp(_alembic(), _LOT_A)
+    command.upgrade(_alembic(), _LOT_B)
+    assert _forme(base_d_avant) == forme_neuve
+
+    with pytest.raises(RuntimeError, match="irréversible"):
+        command.downgrade(_alembic(), _LOT_A)
