@@ -58,8 +58,10 @@ def read(e: Exception, *, said: Optional[str] = None) -> Interruption:
     else:
         info = error_taxonomy.classify(e)
         attendu = error_taxonomy._is_expected_error(e)
-        lu = Interruption(info.code, said or info.message, info.code == "upstream_timeout" or (
-            not attendu and error_taxonomy.upstream_status_in_chain(e) is None))
+        partiel = error_taxonomy.partial_write_in_chain(e)
+        lu = Interruption(info.code, said or info.message, (
+            partiel.unconfirmed if partiel is not None else info.code == "upstream_timeout" or (
+                not attendu and error_taxonomy.upstream_status_in_chain(e) is None)))
         if not attendu:
             logger.error("a call that writes several times was interrupted (%s)", info.code,
                          exc_info=e)
