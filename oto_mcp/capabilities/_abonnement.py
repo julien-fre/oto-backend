@@ -618,6 +618,10 @@ def noter_rapport(conclu: dict, ok: bool, resultat: Optional[dict]) -> None:
     fenêtres. Le travail qui rapporte est déjà FINI : un plafond ne coupe jamais un
     run, il fait attendre les suivants.
 
+    ⚠️ Plusieurs runs du même abonnement concluent dans n'importe quel ordre : chaque
+    écriture porte l'instant de la prise (`prise_le`), et un état plus fort écrit depuis
+    n'est pas défait (`user_subscriptions.marquer_statut`).
+
     ⚠️ Jamais une levée : ce rapport est un à-côté de la conclusion. Un rapport mal
     formé se journalise et s'ignore — faire échouer `complete` pour lui laisserait
     un travail TERMINÉ re-servi à l'expiration de son bail.
@@ -626,6 +630,7 @@ def noter_rapport(conclu: dict, ok: bool, resultat: Optional[dict]) -> None:
     # membre qui a prêté son abonnement — sa connexion, son plafond perso.
     famille = conclu.get("model_family")
     porteur = conclu.get("abonnement") or conclu.get("sub")
+    prise_le = conclu.get("prise_le")
     if not est_abonnement(famille) or not porteur:
         return
     try:
@@ -635,11 +640,12 @@ def noter_rapport(conclu: dict, ok: bool, resultat: Optional[dict]) -> None:
             if ok:
                 user_subscriptions.marquer_statut(
                     porteur, famille, user_subscriptions.CONNECTE, ok=True,
-                    observe=True)
+                    observe=True, prise_le=prise_le)
             return
         if rapport.get("deconnecte") is True:
             user_subscriptions.marquer_statut(
-                porteur, famille, user_subscriptions.A_RECONNECTER, observe=True)
+                porteur, famille, user_subscriptions.A_RECONNECTER, observe=True,
+                prise_le=prise_le)
             return
         fenetres = rapport.get("fenetres") or {}
         plafond = seuil(porteur, conclu.get("org_id"), famille) if fenetres else None
@@ -692,11 +698,11 @@ def noter_rapport(conclu: dict, ok: bool, resultat: Optional[dict]) -> None:
             user_subscriptions.marquer_statut(
                 porteur, famille, user_subscriptions.PLAFOND, limit_reset_at=quand,
                 epuise=refuse, utilisation=max(charges) if charges else None,
-                fenetre=fenetre, observe=True)
+                fenetre=fenetre, observe=True, prise_le=prise_le)
             return
         user_subscriptions.marquer_statut(
             porteur, famille, user_subscriptions.CONNECTE, ok=bool(ok),
-            observe=True)
+            observe=True, prise_le=prise_le)
     except Exception:
         logger.warning("rapport d'abonnement illisible pour le travail conclu "
                        "(famille %s) — ignoré, la conclusion tient", famille,

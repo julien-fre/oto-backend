@@ -168,6 +168,13 @@ _CLE_FORFAIT = "abonnement"
 #: lisent (`voie_prise`).
 _CLE_POOL = "pool"
 
+#: La clé de `_plateforme` qui dit QUAND la réservation a servi ce travail (horloge de la
+#: base), réécrite à chaque prise. Le rapport de forfait la relit : ce qu'un run rapporte
+#: ne défait pas un état plus fort écrit après sa prise (`user_subscriptions.
+#: marquer_statut`). ⚠️ `NOW()`, le début de la transaction, et non `clock_timestamp()` :
+#: la prise ne se date jamais APRÈS une pause que son instantané n'a pas vue.
+_CLE_PRISE_LE = "prise_le"
+
 #: Le porteur du forfait d'un travail, en SQL. Un travail pris avant que la clé
 #: n'existe tournait sur l'abonnement de son demandeur : c'est ce que dit le COALESCE,
 #: pas un repli.
@@ -198,16 +205,27 @@ def _en_vol(porteur: str, famille: str, *, borne: int = 1, sauf: str = "") -> st
     travaux en vol comptent, les siens comme ceux qu'il sert au pool d'une org.
 
     `borne` : un entier du code (`runs_par_compte`), écrit dans la requête et non passé en
-    paramètre — le fragment s'insère au milieu de paramètres positionnels. À 1, la requête
-    est un `EXISTS` nu ; au-delà, `OFFSET` saute les `borne - 1` premiers et s'arrête au
-    suivant. `sauf` : le travail à ne pas compter (`_deja_en_vol`)."""
-    au_dela = f"\n                 OFFSET {int(borne) - 1}" if borne > 1 else ""
-    exclu = f"\n                   AND vol.id <> {sauf}" if sauf else ""
-    return f"""EXISTS (
+    paramètre — le fragment s'insère au milieu de paramètres positionnels. `sauf` : le
+    travail à ne pas compter (`_deja_en_vol`).
+
+    À 1, un `EXISTS` nu. ⚠️ Au-delà, un compte GROUPÉ, sans référence au travail examiné :
+    PostgreSQL le calcule une fois par réservation. Corrélé (`EXISTS … OFFSET`), il
+    relisait les travaux en vol pour chaque travail dû (mesuré : 108 ms contre 6, mille
+    travaux dus). Les NULL s'écartent des deux côtés : comme l'`EXISTS`, la clause vaut
+    vrai ou faux, jamais NULL (un `NOT IN` sur NULL écarterait le travail sans un mot)."""
+    forfait, exclu = _FORFAIT_SQL.format(a="vol"), f" AND vol.id <> {sauf}" if sauf else ""
+    if borne == 1:
+        return f"""EXISTS (
                 SELECT 1 FROM runner_jobs vol
                  WHERE vol.status = 'claimed' AND vol.lease_until > NOW()
                    AND vol.payload->>'model_family' = {famille}
-                   AND {_FORFAIT_SQL.format(a="vol")} = {porteur}{exclu}{au_dela})"""
+                   AND {forfait} = {porteur}{exclu})"""
+    return f"""COALESCE(({famille}, {porteur}) IN (
+                SELECT vol.payload->>'model_family', {forfait} FROM runner_jobs vol
+                 WHERE vol.status = 'claimed' AND vol.lease_until > NOW()
+                   AND vol.payload->>'model_family' IS NOT NULL
+                   AND {forfait} IS NOT NULL{exclu}
+                 GROUP BY 1, 2 HAVING COUNT(*) >= {int(borne)}), FALSE)"""
 
 
 _CHARGE_PRISE = f"CASE WHEN clos.a IS NULL THEN j.payload ELSE {_TRACE_RUN_CLOS} END"
@@ -318,7 +336,8 @@ def _fragments_abonnement(abonnement: bool, sonde: bool = False) -> dict:
                         c.charge, '{{{_CHAMP_PLATEFORME}}}',
                         COALESCE(c.charge->'{_CHAMP_PLATEFORME}', '{{}}'::jsonb)
                         || jsonb_build_object('{_CLE_FORFAIT}', pris.forfait,
-                                              '{_CLE_POOL}', pris.preteur IS NOT NULL))
+                                              '{_CLE_POOL}', pris.preteur IS NOT NULL,
+                                              '{_CLE_PRISE_LE}', NOW()))
                      FROM (SELECT COALESCE({_CHARGE_PRISE}, '{{}}'::jsonb) AS charge) c)""",
         # `fleet_id` : la remise refuse une flotte hors pool (`_avec_abonnement`) — un
         # passage armé en pool, dont l'org est repassée en personnel, ferait sinon
@@ -2051,10 +2070,11 @@ def agent_du_travail(job_id: int, org_id: int) -> Optional[int]:
 
 
 def porteur_et_famille(job_id: int) -> Optional[dict]:
-    """`{sub, org_id, model_family, abonnement, pool}` d'un travail — de quoi adresser le
+    """`{sub, org_id, model_family, abonnement, pool, prise_le}` d'un travail — de quoi adresser le
     rapport de forfait à la conclusion (OTO-130) à l'abonnement qui l'a SERVI
     (`abonnement` : le demandeur, ou le prêteur du pool), et lire le plafond que son
-    ORG a réglé (`_abonnement.seuil`).
+    ORG a réglé (`_abonnement.seuil`). `prise_le` : l'instant de la prise, en texte à la
+    microseconde avec son fuseau ; None pour un travail pris avant que la clé n'existe.
 
     Une lecture À PART, et non deux colonnes de plus au `RETURNING` de
     `complete_job` : ce retour est un contrat (`{status, run_id}`) que six bancs
@@ -2064,7 +2084,8 @@ def porteur_et_famille(job_id: int) -> Optional[dict]:
         row = conn.execute(
             "SELECT sub, org_id, payload->>'model_family' AS model_family, "
             f"{_FORFAIT_SQL.format(a='runner_jobs')} AS abonnement, "
-            f"(payload->'{_CHAMP_PLATEFORME}'->>'{_CLE_POOL}')::boolean AS pool "
+            f"(payload->'{_CHAMP_PLATEFORME}'->>'{_CLE_POOL}')::boolean AS pool, "
+            f"payload->'{_CHAMP_PLATEFORME}'->>'{_CLE_PRISE_LE}' AS prise_le "
             "FROM runner_jobs WHERE id = %s", (job_id,)).fetchone()
     return dict(row) if row else None
 
@@ -2127,7 +2148,7 @@ def _deja_en_vol(conn, pris: dict) -> bool:
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                  (f"abonnement:{famille}:{porteur}",))
     return conn.execute(
-        f"SELECT {_en_vol('%s', '%s', borne=borne, sauf='%s')} AS pleine",
+        f"SELECT {_en_vol('%s::text', '%s::text', borne=borne, sauf='%s')} AS pleine",
         (famille, porteur, pris["id"]),
     ).fetchone()["pleine"]
 

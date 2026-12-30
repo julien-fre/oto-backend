@@ -450,7 +450,7 @@ _REGLAGES: tuple[Variable, ...] = (
              "(`FERME_SESSIONS_PAR_SANDBOX`, claude-sandbox-manager), jamais au-dessus "
              "d'elle : le run en trop y est refusé et coûte une tentative. Absente ou "
              "vide = 1 ; toute autre valeur lève.",
-             ("oto_mcp/db/runner_jobs.py:191",)),
+             ("oto_mcp/db/runner_jobs.py:198",)),
     Variable("OTO_APPS_LIENS_EXTERIEURS", Classe.REGLAGE, "",
              "L'hôte des apps de CETTE instance ouvre un lien vers l'extérieur, après "
              "l'accord du lecteur (message `open-link`, `oto.open(url)`, `docs/apps.md` "

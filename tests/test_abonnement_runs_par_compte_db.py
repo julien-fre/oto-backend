@@ -139,8 +139,45 @@ def test_une_valeur_illisible_LEVE(monkeypatch, brut):
 
 def test_a_un_la_requete_reste_un_EXISTS_nu():
     from oto_mcp.db import runner_jobs
-    assert "OFFSET" not in runner_jobs._en_vol("a", "b")
-    assert "OFFSET 1)" in runner_jobs._en_vol("a", "b", borne=2)
+    assert runner_jobs._en_vol("a", "b").startswith("EXISTS (")
+
+
+def test_sans_porteur_la_borne_vaut_FAUX_jamais_NULL(live, deux):
+    """Comme l'`EXISTS` : un NULL dans un `NOT IN` écarterait le travail sans un mot."""
+    from oto_mcp.db import runner_jobs
+    from oto_mcp.db._conn import _connect
+    oid = _org("rpc-nul", "rpc-z", mode=None)
+    _abonne("rpc-z")
+    for _ in range(2):
+        _travail(oid, "rpc-z")
+        assert _claim(oid)
+    with _connect() as conn:
+        def pleine(porteur):
+            sql = runner_jobs._en_vol("%s::text", "%s::text", borne=2)
+            return conn.execute(f"SELECT {sql} AS p",
+                                ("claude_subscription", porteur)).fetchone()["p"]
+        assert pleine("rpc-z") is True
+        assert pleine(None) is False
+
+
+def test_a_deux_la_charge_se_lit_UNE_fois_par_reservation(live, deux):
+    """Corrélé, le compte se relisait pour chaque travail dû : quadratique en rafale. Le
+    plan ne doit lire `runner_jobs` qu'un nombre fixe de fois, quelle que soit la file."""
+    from oto_mcp.db import runner_jobs
+    from oto_mcp.db._conn import _connect
+    borne = runner_jobs._en_vol("rj.sub", "rj.payload->>'model_family'", borne=2)
+    with _connect() as conn:
+        plan = conn.execute(
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT rj.id FROM runner_jobs rj "
+            f"WHERE NOT {borne}").fetchone()
+        plan = next(iter(plan.values()))[0]["Plan"]
+
+    def noeuds(p):
+        yield p
+        for e in p.get("Plans", []):
+            yield from noeuds(e)
+    lus = [n["Actual Loops"] for n in noeuds(plan) if n.get("Relation Name") == "runner_jobs"]
+    assert len(lus) == 2 and max(lus) == 1, plan
 
 
 def test_la_raison_de_peremption_dit_la_borne(monkeypatch):

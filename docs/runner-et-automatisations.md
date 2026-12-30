@@ -2913,6 +2913,23 @@ l'échéance attendue est celle de la fenêtre que le fournisseur NOMME (`fenetr
 `echeance`, rapportées par oto-runner), plus toute fenêtre au-delà du seuil — la plus
 lointaine de toutes n'est plus que le repli d'un rapport sans fenêtre nommée.
 
+**Deux runs du même abonnement qui concluent l'un après l'autre.** Chacun rapporte ce
+qu'il a vu, et le dernier effaçait le premier. La prise écrit donc son instant dans la
+charge (`_plateforme.prise_le`, horloge de la base), et `user_subscriptions.marquer_statut`
+le compare à `updated_at` dans l'écriture même : ce qu'un run rapporte ne défait pas un
+état plus fort écrit **après sa prise**.
+
+- Un succès ne lève ni une pause en vigueur, ni un `needs_login`, écrits depuis.
+- Une pause ne remplace pas un `needs_login`, ni une pause plus forte : un refus du
+  fournisseur passe avant notre seuil, puis l'échéance la plus lointaine. L'ordre des
+  deux rapports ne change pas le résultat.
+- Un travail pris **après** l'état le remplace : la sonde et le run suivant lèvent une
+  pause comme avant. Les gestes de la personne ne sont jamais comparés.
+- `needs_login` s'écrit toujours : la ferme lit la session à la fin du run, pas à la prise.
+  Reste une course de quelques instants, si la personne se reconnecte entre cette lecture
+  et le rapport : elle devra recommencer.
+- Quand la garde mord, rien ne s'écrit, `last_ok_at` compris.
+
 **La sonde avant le run (21/10/2026, revue le 22/10/2026).** Une pause ne se corrigeait
 qu'au rapport d'un run conclu, et un forfait en pause ne reçoit aucun travail : une pause
 fausse figeait le forfait jusqu'à sa réinitialisation. La pause garde désormais la
