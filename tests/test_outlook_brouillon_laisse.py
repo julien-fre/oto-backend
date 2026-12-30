@@ -77,12 +77,12 @@ def _refusee(outil, **arguments):
     from fastmcp import Client, FastMCP
     from oto_mcp.mcp_errors import ErreurAmont
     from oto_mcp.middleware.error_envelope import ErrorEnvelopeMiddleware
-    from oto_mcp.tools import outlook, outlook_calendar, teams
+    from oto_mcp.tools import onenote, outlook, outlook_calendar, sharepoint, teams
 
     async def appel():
         serveur = FastMCP("t")
         serveur.add_middleware(ErrorEnvelopeMiddleware())
-        for module in (outlook, outlook_calendar, teams):
+        for module in (outlook, outlook_calendar, teams, onenote, sharepoint):
             module.register(serveur)
         async with Client(serveur) as c:
             return await c.call_tool_mcp(outil, arguments)

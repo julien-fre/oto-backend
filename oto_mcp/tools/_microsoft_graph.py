@@ -376,7 +376,8 @@ def may_be_done(e: BaseException) -> bool:
     return isinstance(e, requests.RequestException) and not _never_connected(e)
 
 
-def run_write(fn: Callable[[], T], label: str, *, doubt: str, check: str) -> T:
+def run_write(fn: Callable[[], T], label: str, *, doubt: str, check: str,
+              conflict: Optional[str] = None) -> T:
     """`run` for a write that must not be repeated blindly: when it may have been carried
     out (`may_be_done`), the agent reads `doubt` (what may exist now) and `check` (where to
     look before calling again) — never "retry later" nor a bare internal error."""
@@ -389,7 +390,7 @@ def run_write(fn: Callable[[], T], label: str, *, doubt: str, check: str) -> T:
             raise bad(f"{doubt} ({cause(e)}). Do not call again before checking: "
                       f"{check}") from e
 
-    return run(_write, label)
+    return run(_write, label, conflict)
 
 
 def markdown_html(text: str, *, cid: bool = False) -> str:
