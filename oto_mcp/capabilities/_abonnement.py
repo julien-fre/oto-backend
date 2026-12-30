@@ -515,8 +515,18 @@ def raison_de_peremption(sub: Optional[str], org_id: int,
 
 def _sert_un_travail_a_la_fois(base: str, famille: str) -> str:
     """Tout est en place — worker vivant, abonnement connecté et ouvert ici : la
-    réservation sérialise (un travail à la fois par abonnement), et celui-ci n'est pas
-    parti avant la suivante. Le dire renvoie à la cadence, pas à un agent absent."""
+    réservation borne les travaux à la fois par abonnement (un, sauf réglage de
+    l'instance : `runner_jobs.runs_par_compte`), et celui-ci n'est pas parti avant la
+    suivante. Le dire renvoie à la cadence, pas à un agent absent."""
+    try:
+        borne = db_runner_jobs.runs_par_compte()
+    except interrupteurs.InterrupteurIllisible:
+        borne = 1       # la réservation le dit déjà ; un diagnostic n'arrête pas le tick
+    if borne > 1:
+        return (f"{base} Un agent `{famille}` est en ligne et l'abonnement de son "
+                f"propriétaire peut servir, mais il ne sert que {borne} travaux à la fois : "
+                "celui-ci attendait encore son tour (des travaux plus longs que la "
+                "cadence, ou plusieurs agents sur le même abonnement).")
     return (f"{base} Un agent `{famille}` est en ligne et l'abonnement de son "
             "propriétaire peut servir, mais un abonnement ne sert qu'un travail à la "
             "fois : celui-ci attendait encore derrière un autre (un travail plus long "
