@@ -89,6 +89,12 @@ rien ne rendait navigable et que rien ne tenait.
 
 ## Les règles, chacune née d'un incident daté
 
+- **Un fichier lu chez un fournisseur l'est sous une limite de taille.** Les méthodes de la
+  bibliothèque qui rendent un fichier acceptent une taille maximale (`max_bytes=`) : chaque
+  appel la passe, dans `fichier_borne.sous_plafond`, qui rend le refus (taille, limite, quoi
+  faire à la place). Les limites des outils sont les constantes de `fichier_borne.py`.
+  `tests/test_telechargements_bornes.py` reconnaît ces méthodes à leur signature et refuse
+  un appel sans limite, sans exception.
 - **Un outil de LISTE naît avec un défaut resserré, et un cliquet le garde**
   (2026-09-10, #910). Ce qu'un outil rend est le poste dominant d'un workflow : sur
   trois jours d'une org en production, un seul outil de liste pesait 68 % des caractères
