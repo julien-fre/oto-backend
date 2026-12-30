@@ -144,6 +144,7 @@ chemins = [
   "oto_mcp/scheduler.py",
   "oto_mcp/interrupteurs.py",
   "oto_mcp/contenus_reduits.py",
+  "oto_mcp/lost_answer.py",
   "oto_mcp/handshake_log.py",
   "oto_mcp/empreinte_deps.py",
   "oto_mcp/entetes_securite.py",
@@ -155,6 +156,7 @@ chemins = [
   "oto_mcp/borne_session.py",
   "oto_mcp/egress.py",
   "oto_mcp/egress_transport.py",
+  "oto_mcp/duree_totale.py",
   "oto_mcp/quota_dns.py",
   "oto_mcp/crypto.py",
   "oto_mcp/env_inventory.py",
@@ -177,6 +179,7 @@ chemins = [
   "oto_mcp/auth/flow.py",
   "oto_mcp/auth/hooks.py",
   "oto_mcp/auth/inscription_dynamique.py",
+  "oto_mcp/auth/ligne_relue.py",  # après un renouvellement : la ligne a-t-elle changé
   "oto_mcp/auth/pkce.py",
   "oto_mcp/auth/revocation_mot_de_passe.py",
   "oto_mcp/auth/revocation_2fa.py",

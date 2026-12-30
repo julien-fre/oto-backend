@@ -1682,6 +1682,33 @@ def _upsert(conn, entity_type, entity_id, connector, account, secret, set_by, me
     _usable.invalidate(conn, entity_type, entity_id)
 
 
+def remplacer_secret(conn, entity_type: str, entity_id: str, connector: str,
+                     account: str = "", *, attendu: str, nouveau: str) -> bool:
+    """Pose `nouveau` sur la ligne si elle porte ENCORE `attendu`, relue et tenue sur
+    `conn` (`get_credential_for_update`). Rend False, sans rien écrire, si elle n'existe
+    plus ou porte un autre secret : ne crée JAMAIS de ligne. `meta` et `set_by` ne bougent
+    pas. `nouveau == attendu` : vérifie sans écrire.
+
+    La seule façon d'écrire un secret RENOUVELÉ par un appel distant : entre la lecture et la
+    réponse, la ligne a pu être retirée ou remplacée."""
+    if not nouveau:
+        raise ValueError("secret requis")
+    ligne = get_credential_for_update(conn, entity_type, entity_id, connector, account)
+    if ligne is None or ligne["secret"] != attendu:
+        return False
+    if nouveau != attendu:
+        conn.execute(
+            "UPDATE connector_credentials SET secret_enc = %s, set_at = NOW(), "
+            "version = version + 1 "
+            "WHERE entity_type = %s AND entity_id = %s AND connector = %s AND account = %s",
+            (crypto.encrypt(nouveau, _aad(entity_type, entity_id, connector, account)),
+             entity_type, entity_id, connector, account))
+        # La ligne existait : son instance porte déjà son nom.
+        from .connectors import usable as _usable
+        _usable.invalidate(conn, entity_type, entity_id)
+    return True
+
+
 def _delete(conn, entity_type, entity_id, connector, account) -> bool:
     cur = conn.execute(
         "DELETE FROM connector_credentials "
