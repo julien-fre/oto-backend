@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import Literal, Optional, Union
 
 from fastmcp import FastMCP
@@ -191,6 +192,38 @@ def _body_html(body: Optional[str], html: Optional[str],
     if not texte.strip():
         raise bad(f"`html_source` ({rf.filename}) is empty. Nothing was written.")
     return texte
+
+
+#: How the library opens an error met AFTER Graph created the draft
+#: (`MailClient._completing`, `_created_draft`), and what the draft lacks — its own words,
+#: no data. An error without it was met before any draft existed.
+_DRAFT_LEFT = re.compile(r"A draft was created, not sent, (?P<lacks>with(?:out)? [a-z ]+)[.:]")
+
+
+def _draft_left(e: Exception) -> Optional[str]:
+    """What the agent reads when a composition stopped AFTER its draft was created, else
+    None. Whatever stopped it (a refusal, an outage, a lost connection), calling again
+    would write a second draft: the usual reading of the error ("retry later") is wrong
+    here. The provider's own words are left out — they may name a file or a recipient —
+    except its status and error code."""
+    said = _DRAFT_LEFT.match(str(e))
+    if said is None:
+        return None
+    status = getattr(e, "status_code", None)
+    if status is not None:
+        body = e.body if isinstance(e.body, dict) else {}
+        error = body.get("error")
+        code = str(error.get("code") or "") if isinstance(error, dict) else ""
+        cause = f"Microsoft answered HTTP {status}" + (
+            f", {code}" if re.fullmatch(r"[A-Za-z]{1,60}", code) else "")
+    elif not isinstance(e, OSError):  # not `requests`' own: the library's refusal
+        cause = "Microsoft did not give back this draft by its id"
+    else:
+        cause = "the connection to Microsoft failed before its answer was read"
+    return (f"A draft was created, not sent, {said['lacks']} ({cause}). Do not call again: "
+            "it would create another draft. This one is in the Drafts folder of the "
+            "person's Outlook mailbox (outlook op='drafts' lists it, most recent first): "
+            "complete it in Outlook, or delete it before starting over.")
 
 
 # The composition arguments, shared by `outlook(op="draft")` and `outlook_act(op="send")`:
@@ -348,6 +381,20 @@ def register(mcp: FastMCP) -> None:
     def _run(fn):
         return run(fn, _LABEL)
 
+    def _rediger(fn) -> dict:
+        """`fn()`, which writes a draft in several requests: `_run`, except that an error
+        met once the draft exists says so (`_draft_left`)."""
+        def _ecrire():
+            try:
+                return fn()
+            except Exception as e:  # noqa: BLE001 — re-raised, named when a draft is left
+                laisse = _draft_left(e)
+                if laisse is None:
+                    raise
+                raise bad(laisse) from e
+
+        return _run(_ecrire)
+
     def _deplacer(c: MailClient, ids: list[str], destination: str) -> list[dict]:
         """One `move` per message: a PARTIAL move is possible, and is named — what
         went through, where it failed, what was not attempted (the `gmail_act`
@@ -383,7 +430,7 @@ def register(mcp: FastMCP) -> None:
             contenu = _body_html(body, html, html_source)
             pieces = _attachments(attachments, MAX_INLINE_ATTACHMENT)
             c = _client()
-            brouillon = _run(lambda: c.create_reply_draft(
+            brouillon = _rediger(lambda: c.create_reply_draft(
                 reply_to, body_html=contenu, reply_all=reply_all, attachments=pieces))
         else:
             if reply_all:
@@ -394,7 +441,7 @@ def register(mcp: FastMCP) -> None:
             contenu = _body_html(body, html, html_source)
             pieces = _attachments(attachments, MAX_INLINE_ATTACHMENT)
             c = _client()
-            brouillon = _run(lambda: c.create_draft(
+            brouillon = _rediger(lambda: c.create_draft(
                 to=to, subject=subject or "", body_html=contenu, cc=cc or (),
                 bcc=bcc or (), attachments=pieces))
         out = {"id": brouillon.get("id"), "subject": brouillon.get("subject"),
