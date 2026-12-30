@@ -27,6 +27,7 @@ from mcp.types import ErrorData, INVALID_PARAMS
 
 from .. import access
 from ..lecture_fichiers import memoire
+from ..lost_answer import may_be_done, never_sent, retry_is_safe
 from ..mcp_errors import McpError
 
 T = TypeVar("T")
@@ -329,20 +330,6 @@ def run(fn: Callable[[], T], label: str, conflict: Optional[str] = None) -> T:
         raise bad(str(e))
 
 
-def _never_connected(e: BaseException) -> bool:
-    """Whether no connection was ever opened for this request (name not resolved,
-    connection refused or timed out): nothing was sent. `requests` wraps urllib3's error,
-    which holds its reason."""
-    import requests
-    from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
-
-    if isinstance(e, requests.ConnectTimeout):
-        return True
-    inner = e.args[0] if e.args else None
-    return any(isinstance(x, (ConnectTimeoutError, NewConnectionError))
-               for x in (inner, getattr(inner, "reason", None)))
-
-
 def cause(e: BaseException) -> Optional[str]:
     """What stopped a request to Graph, without the provider's own words (they may name a
     file, a subject or a recipient): its status and error code, or the state of the
@@ -357,26 +344,17 @@ def cause(e: BaseException) -> Optional[str]:
             f", {code}" if re.fullmatch(r"[A-Za-z]{1,60}", code) else "")
     if not isinstance(e, requests.RequestException):
         return None
-    if _never_connected(e):
+    if never_sent(e):
         return "the connection to Microsoft could not be opened"
     if isinstance(e, requests.Timeout):
         return "the connection to Microsoft timed out before its answer was read"
     return "the connection to Microsoft failed before its answer was read"
 
 
-def may_be_done(e: BaseException) -> bool:
-    """Whether the write that `e` interrupted may have been carried out: its answer was
-    lost, or is a 5xx (or a 408), which does not say. Not when Graph refused it (4xx), when
-    no connection was opened, nor when what failed is a read made before writing."""
-    import requests
-    from oto.tools.common.errors import UpstreamHTTPError
-
-    method = getattr(e, "method", None) or getattr(getattr(e, "request", None), "method", None)
-    if method == "GET":
-        return False
-    if isinstance(e, UpstreamHTTPError):
-        return e.status_code >= 500 or e.status_code == 408
-    return isinstance(e, requests.RequestException) and not _never_connected(e)
+def run_replayable(fn: Callable[[], T], label: str, conflict: Optional[str] = None) -> T:
+    """`run` for a write that leaves the same thing when made twice: no doubt to raise."""
+    with retry_is_safe():
+        return run(fn, label, conflict)
 
 
 def run_write(fn: Callable[[], T], label: str, *, doubt: str, check: str,
@@ -389,7 +367,8 @@ def run_write(fn: Callable[[], T], label: str, *, doubt: str, check: str,
             return fn()
         except Exception as e:  # noqa: BLE001 — re-raised, named when its outcome is unknown
             if not may_be_done(e):
-                raise
+                with retry_is_safe():
+                    raise
             raise bad(f"{doubt} ({cause(e)}). Do not call again before checking: "
                       f"{check}") from e
 

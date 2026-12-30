@@ -22,9 +22,9 @@ from difflib import get_close_matches
 from typing import Iterator, Optional
 
 from fastmcp.exceptions import NotFoundError
-from . import outils_retires, refused_identifier
+from . import lost_answer, outils_retires, refused_identifier
 from .bornes_processus import DelaiOutilDepasse
-from .mcp_errors import ErreurAmont, McpError
+from .mcp_errors import ErreurAmont, McpError, RefusDeCapacite
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST
 from pydantic import ValidationError
 
@@ -775,6 +775,50 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
 
     # (5) The rest = bug/internal error: NO echo of str(exc) (anti-leak).
     return ErrorInfo("internal", False, "Internal server error.")
+
+
+#: What a write whose answer was lost adds to its message. In the MESSAGE, not only in the
+#: hint: a target of `oto_call` returns its message alone.
+MAY_BE_DONE = "The action MAY have been done: check before calling again."
+MAY_BE_DONE_HINT = ("read what this call changes (the object, the list, the sent messages); "
+                    "call again only if nothing was done")
+
+
+def _answer_lost(exc) -> Optional[bool]:
+    """`lost_answer.outcome_unknown` of the first exception of the chain that says it. A
+    statement our own database refused is no request to a provider: it is rolled back."""
+    for e in _chain(exc):
+        if type(e).__module__.startswith("psycopg"):
+            return False
+        inconnu = lost_answer.outcome_unknown(e)
+        if inconnu is not None:
+            return inconnu
+    return None
+
+
+def for_a_write(info: ErrorInfo, exc) -> ErrorInfo:
+    """`info` (`classify(exc)`) as a call that WRITES must read it: "retry in a moment" on
+    a timeout, a cut connection or a 5xx made the agent do the thing twice. Same category,
+    not retryable, and the doubt said. `info` ITSELF when nothing changes: a refusal (4xx,
+    429), a request never sent, what a tool declared `lost_answer.retry_is_safe`, a refusal a tool
+    or a capability worded itself."""
+    if any(isinstance(e, RefusDeCapacite) or getattr(e, "retry_is_safe", None) is True
+           for e in _chain(exc)):
+        return info
+    perdue = _answer_lost(exc)
+    message = info.message.rstrip()
+    if info.code in ("upstream_timeout", "upstream_5xx"):
+        if perdue is False:
+            return info
+    elif (info.code == "internal" and perdue
+          and not any(isinstance(e, ErreurAmont) for e in _chain(exc))):
+        message = "The connection to the upstream service was lost before its answer was read."
+    else:
+        return info
+    if message and message[-1] not in ".!?>…":
+        message += "."
+    return dataclasses.replace(info, retryable=False, message=f"{message} {MAY_BE_DONE}",
+                               hint=MAY_BE_DONE_HINT)
 
 
 #: The vault's own refusals to read a stored key back — recognized by NAME, like the
