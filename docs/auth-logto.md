@@ -122,7 +122,7 @@ client que la façade servait sur les hosts d'un tenant, n'a plus de lecteur —
 suppression passe par une révision, `docs/migrations-versionnees.md` §5.3).
 
 **Onboarding actuel = self-serve ouvert.** Le tenant a sign-up activé par
-email magic link, sans allowlist. Quiconque trouve l'URL peut s'inscrire, et
+email magic link, sans allowlist (sauf inscriptions fermées, ci-dessous). Quiconque trouve l'URL peut s'inscrire, et
 **un compte neuf, sans aucun grant, résout déjà la clé plateforme des connecteurs du
 palier gratuit**, sous quota journalier — c'est voulu (tranché le 02/09/2026) : le
 palier gratuit est la découverte de la plateforme. Ce paragraphe affirmait jusqu'au
@@ -131,6 +131,18 @@ c'était faux (oto-backend#804). Ce que le palier ouvre, connecteur par connecte
 avec son quota, est tenu dans `SECURITY.md` §4 (« Free tier »), gardé contre le
 registre par `tests/test_securite_palier_gratuit.py`. Installer le connecteur n'est
 pas une garde : c'est un filtre d'affichage, que `oto_call` traverse.
+
+**Inscriptions fermées : `OTO_SIGNUPS_INVITE_ONLY=1`** (`oto_mcp/inscriptions.py`). Un compte
+ne naît alors qu'en acceptant une invitation en attente, dans la même transaction : par le
+lien reçu (en-tête `X-Oto-Invitation` de la page d'invitation) ou par l'adresse que le jeton
+dit vérifiée. Un lien n'ouvre donc qu'un compte. Sinon `signups_closed` (403 en REST, erreur
+du protocole en MCP) ; l'identité créée chez Logto reste, sans compte ici. La règle vaut sur
+les deux faces, drain d'alias armé ou non. `GET /api/version` porte alors
+`signups: "invite_only"`, que la page de connexion lit.
+
+- **Rouvrir** : retirer le réglage et redémarrer suffit. Rien d'autre à défaire.
+- **Revenir à un cœur d'avant ce réglage** : les inscriptions redeviennent libres. Remettre
+  d'abord l'écran d'avant.
 
 ## Jetons d'API `oto_` — authentification non-interactive
 
