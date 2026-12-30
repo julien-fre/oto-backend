@@ -53,8 +53,9 @@ from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 
 from .. import access, file_content, file_source, output_projection
-from ._microsoft_graph import (EXCHANGE_ATTACHMENT_MAX, attachment, bad, client_for,
-                               markdown_html, need, raw, read_mailbox, refuse_ignored, run)
+from ._microsoft_graph import (EXCHANGE_ATTACHMENT_MAX, attachment, bad, cause, client_for,
+                               markdown_html, may_be_done, need, raw, read_mailbox,
+                               refuse_ignored, run, run_write)
 from .lecture import ACTE, SIMULATION, documente
 
 logger = logging.getLogger(__name__)
@@ -209,18 +210,8 @@ def _draft_left(e: Exception) -> Optional[str]:
     said = _DRAFT_LEFT.match(str(e))
     if said is None:
         return None
-    status = getattr(e, "status_code", None)
-    if status is not None:
-        body = e.body if isinstance(e.body, dict) else {}
-        error = body.get("error")
-        code = str(error.get("code") or "") if isinstance(error, dict) else ""
-        cause = f"Microsoft answered HTTP {status}" + (
-            f", {code}" if re.fullmatch(r"[A-Za-z]{1,60}", code) else "")
-    elif not isinstance(e, OSError):  # not `requests`' own: the library's refusal
-        cause = "Microsoft did not give back this draft by its id"
-    else:
-        cause = "the connection to Microsoft failed before its answer was read"
-    return (f"A draft was created, not sent, {said['lacks']} ({cause}). Do not call again: "
+    why = cause(e) or "Microsoft did not give back this draft by its id"
+    return (f"A draft was created, not sent, {said['lacks']} ({why}). Do not call again: "
             "it would create another draft. This one is in the Drafts folder of the "
             "person's Outlook mailbox (outlook op='drafts' lists it, most recent first): "
             "complete it in Outlook, or delete it before starting over.")
@@ -382,8 +373,9 @@ def register(mcp: FastMCP) -> None:
         return run(fn, _LABEL)
 
     def _rediger(fn) -> dict:
-        """`fn()`, which writes a draft in several requests: `_run`, except that an error
-        met once the draft exists says so (`_draft_left`)."""
+        """`fn()`, which writes a draft in several requests: an error met once the draft
+        exists says so (`_draft_left`), a creation whose answer was lost says that the
+        draft may exist (`run_write`)."""
         def _ecrire():
             try:
                 return fn()
@@ -393,7 +385,10 @@ def register(mcp: FastMCP) -> None:
                     raise
                 raise bad(laisse) from e
 
-        return _run(_ecrire)
+        return run_write(
+            _ecrire, _LABEL, doubt="A draft MAY have been created, not sent",
+            check="look in the Drafts folder (outlook op='drafts', most recent first). If "
+                  "it is there, complete it in Outlook or delete it before starting over.")
 
     def _deplacer(c: MailClient, ids: list[str], destination: str) -> list[dict]:
         """One `move` per message: a PARTIAL move is possible, and is named — what
@@ -454,14 +449,25 @@ def register(mcp: FastMCP) -> None:
 
     def _envoyer(c: MailClient, draft_id: str, out: dict, *, ecrit_a_l_instant: bool) -> dict:
         """Send the draft `draft_id`, then read its copy in Sent Items for its link."""
-        try:
-            envoye = _run(lambda: c.send_draft(draft_id))
-        except Exception as e:  # noqa: BLE001 — re-raised named, with the real state
-            if not ecrit_a_l_instant:
-                raise
-            raise bad(f"The draft {draft_id} was SAVED but sending it "
-                      f"failed: {e}. Nothing left the mailbox; retry the send, or "
-                      "leave the draft for the person.") from e
+        def _partir():
+            try:
+                return c.send_draft(draft_id)
+            except Exception as e:  # noqa: BLE001 — re-raised named, with the real state
+                if may_be_done(e):
+                    raise bad(
+                        f"Sending the draft {draft_id} was cut off ({cause(e)}): the mail MAY "
+                        "have left. Do not send anything again before checking Sent Items "
+                        "(outlook op='search', folder='sentitems') AND Drafts (outlook "
+                        "op='drafts'). In Sent Items: it left. Still in Drafts and not in "
+                        "Sent Items after a few minutes: it did not, and that draft is sent "
+                        "by its `draft_id`, never by writing the message again.") from e
+                if not ecrit_a_l_instant and not isinstance(e, OSError):
+                    raise
+                raise bad(f"The draft {draft_id} was SAVED but sending it failed "
+                          f"({cause(e) or e}). Nothing left the mailbox; send that draft by "
+                          "its `draft_id`, or leave it for the person.") from e
+
+        envoye = _run(_partir)
         envoi = {"kind": "sent", "id": envoye, "subject": out.get("subject"),
                  "to": out.get("to"), "cc": out.get("cc")}
         # The draft's immutable id designates its copy in Sent Items, once it is there.
