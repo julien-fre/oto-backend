@@ -1468,9 +1468,6 @@ LUES_PAR_OTO_CORE_HORS_SERVEUR: dict[str, str] = {
     "OTO_API_URL": "base des clients oto-core qui appellent l'API oto elle-même "
                    "(`accords`, `datastore`, `ninja`, `sirene.stock`) — le serveur EST "
                    "cette API et n'instancie aucun de ces clients.",
-    "LINKEDIN_NO_RATE_LIMIT": "client LinkedIn par navigateur (`tools/browser`), outil "
-                              "du CLI local : l'extra `browser` n'est pas installé en "
-                              "serveur.",
     "GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON": "bibliothèque Slides d'oto-core "
                                          "(`tools/google/slides`), que le serveur "
                                          "n'importe pas.",

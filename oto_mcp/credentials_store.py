@@ -1259,7 +1259,13 @@ def preparer_pose(entity_type: str, entity_id: str, connector: str, account: str
         champ = next((f.name for f in c.vault_fields if f.secret), c.vault_fields[0].name)
         fields = {champ: api_key}
     if fields is not None:
+        envoyes = {k for k, v in fields.items() if str(v or "").strip()}
         fields = merge_with_existing(entity_type, entity_id, connector, account, fields)
+        # Un jeton neuf posé sans son réglage : celui de l'ancien jeton ne le suit pas, la
+        # sonde lira le sien (`connectors/reglages_appris.py`).
+        if envoyes & {f.name for f in c.vault_fields}:
+            perimes = {r for r, _ in c.reglages_de_la_sonde} - envoyes
+            fields = {k: v for k, v in fields.items() if k not in perimes}
     if not en_meta:
         return secret_from_input(connector, api_key, fields), {}
     retenus = validate_fields(connector, fields or {})
