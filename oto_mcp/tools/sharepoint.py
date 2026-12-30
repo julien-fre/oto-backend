@@ -37,6 +37,8 @@ from urllib.parse import urlsplit
 from fastmcp import FastMCP
 
 from .. import access, file_source
+from ..fichier_borne import SHAREPOINT_FICHIER_MAX, SHAREPOINT_PDF_MAX, sous_plafond
+from ..path_ids import absent_if_blank
 from ._microsoft_graph import bad as _bad, need as _need, raw as _brut
 from ._microsoft_graph import refuse_ignored as _refuse_ignored
 from ._microsoft_graph import client_for, raise_refusal, run
@@ -52,7 +54,6 @@ _SERVICE = "sharepoint"
 _LABEL = "SharePoint & OneDrive"
 _CONFLIT = ("an item already has this name — `conflict=\"rename\"` or "
             "`\"replace\"` to override")
-_DOWNLOAD_MAX = 50 * 1024 * 1024
 _UPLOAD_MAX = 25 * 1024 * 1024
 #: Rows of a range returned inline by default — a sheet of a few thousand rows would
 #: fill the agent's context.
@@ -349,15 +350,24 @@ def register(mcp: FastMCP) -> None:
             if "folder" in meta:
                 raise _bad(f"« {meta.get('name')} » is a folder: use op='list' to "
                            "see its content.")
-            if (meta.get("size") or 0) > _DOWNLOAD_MAX:
+            if (meta.get("size") or 0) > SHAREPOINT_FICHIER_MAX:
                 raise _bad(f"« {meta.get('name')} » weighs {meta['size'] // (1024 * 1024)} "
-                           f"MB: this tool reads up to {_DOWNLOAD_MAX // (1024 * 1024)} MB "
+                           f"MB: this tool reads up to {SHAREPOINT_FICHIER_MAX // (1024 * 1024)} MB "
                            f"(open it through its webUrl: {meta.get('webUrl')}).")
             nom = meta.get("name") or meta["id"]
             ext = nom.rsplit(".", 1)[-1].lower() if "." in nom else ""
             pdf = as_pdf if as_pdf is not None else ext in _CONVERTIS
-            data = _run(lambda: c.download(drive, item_id=meta["id"],
-                                           format="pdf" if pdf else None))
+            if pdf:
+                # The source is judged above; the converted document can weigh more.
+                data = _run(lambda: sous_plafond(
+                    lambda: c.download(drive, item_id=meta["id"], format="pdf",
+                                       max_bytes=SHAREPOINT_PDF_MAX),
+                    nom=f"{nom} (as PDF)", lien=meta.get("webUrl")))
+            else:
+                data = _run(lambda: sous_plafond(
+                    lambda: c.download(drive, item_id=meta["id"], format=None,
+                                       max_bytes=SHAREPOINT_FICHIER_MAX),
+                    nom=nom, lien=meta.get("webUrl")))
             if pdf:
                 nom, mime = f"{nom.rsplit('.', 1)[0]}.pdf", "application/pdf"
             else:
@@ -381,14 +391,16 @@ def register(mcp: FastMCP) -> None:
             mime = mimetypes.guess_type(fichier)[0] or mime_source or (
                 "text/plain; charset=utf-8" if content_text is not None
                 else "application/octet-stream")
-            return vue(_run(lambda: c.upload(drive, fichier, data, parent_id=item_id,
+            dossier = absent_if_blank(item_id)
+            return vue(_run(lambda: c.upload(drive, fichier, data, parent_id=dossier,
                                                parent_path=path, conflict=conflict,
                                                content_type=mime)))
 
         if op == "create_folder":
             _refuse_ignored(op, query=query)
+            dossier = absent_if_blank(item_id)
             return vue(_run(lambda: c.create_folder(drive, _need(name, "name", op),
-                                                      parent_id=item_id, parent_path=path,
+                                                      parent_id=dossier, parent_path=path,
                                                       conflict=conflict)))
 
         raise _bad("op must be 'list', 'get', 'search', 'download', 'upload' or "

@@ -1226,7 +1226,7 @@ qu'aucun agent en place ait changé.
 - ⚠️ **les lignes de barème de Sonnet 5.6 et d'Opus 5.6 sont posées**, comme celles de la 5.5
   (ci-dessus, `docs/credits-au-moment-de-l-appel.md`) : sans elles, un tour sur clé refacturée
   est `credits_unpriced`. Celles des ids d'avant restent ;
-- ⚠️ **la révision `20261222_1215_eteints_claude_56` est jouée** : une org qui a éteint une 5.5
+- ⚠️ **la révision `20261230_2210_eteints_claude_56` est jouée** : une org qui a éteint une 5.5
   (`orgs.disabled_models`) a aussi la 5.6 éteinte. La 5.5 reste dans la liste. Elle pose aussi
   `modele_avant` sur `runner_triggers` et `runner_fleets`, que le code neuf écrit.
 
@@ -1308,19 +1308,34 @@ famille antérieure est servie.
 
 ### Où tourne un modèle, et l'org qui écarte la Chine (12/11/2026)
 
-Chaque modèle du catalogue dit OÙ il tourne (`runner_models.hebergement`, servi par
-`runner.models[].hosting`) : ses hôtes dans l'ordre où ils sont essayés, chacun avec sa
-région (`us`, `eu`, `cn`), qui l'a construit, et le routeur entre les deux quand il y en a
-un (OpenRouter). La région du modèle est la PIRE de ses hôtes : `cn` dès qu'un seul, un
-secours compris, est en Chine. Les régions des hôtes viennent de
-`GET https://openrouter.ai/api/v1/providers` (`headquarters`, `datacenters`) et des
-conditions des hôtes, lus le 12/11/2026 (`runner_models.HOTES`) ; un hôte épinglé sans
-région fait échouer un banc. Le worker rapporte l'hôte qui a servi chaque tour
-(`usage_host`), écrit au journal du tour au coût (`args.host`).
+Deux champs de `runner.models[]` disent où tourne un modèle.
 
-Une org peut écarter les modèles qui tournent en Chine (`orgs.allow_cn_models`, TRUE par
+`processing_location` (`runner_models.lieu_de_traitement`), servi pour TOUS les modèles :
+`status`, `note` (la phrase à montrer telle quelle) et `maker` (qui a construit le modèle).
+
+| `status` | sens | qui |
+|---|---|---|
+| `declared` | chaque hôte déclare son lieu, relevé du 12/11/2026 | les autres modèles d'OpenRouter |
+| `not_guaranteed` | au moins un hôte ne garantit aucun lieu | Anthropic (clé et abonnement), Mistral, un modèle d'OpenRouter dont un hôte est StepFun |
+| `installation_dependent` | le serveur que l'instance fait tourner | `self_hosted` |
+
+`hosting` (`runner_models.hebergement`) : les hôtes dans l'ordre où ils sont essayés, chacun
+avec sa région (`us`, `eu`, `cn`), qui a construit le modèle, et le routeur (OpenRouter).
+La région du modèle est la PIRE de ses hôtes : `cn` dès qu'un seul, un secours compris, est
+en Chine. **`hosting` vaut `null` quand aucune région n'est prouvée** (Anthropic, Mistral,
+`self_hosted`) : le schéma ne porte que des régions, jamais « inconnu ». StepFun garde la
+région `cn` (ses conditions relèvent du droit de Hong Kong) et son lieu est dit non garanti.
+
+Les régions des hôtes viennent de `GET https://openrouter.ai/api/v1/providers`
+(`headquarters`, `datacenters`) et des conditions des hôtes, lus le 12/11/2026
+(`runner_models.HOTES`) ; un hôte épinglé absent de la table fait échouer un banc. Le
+worker rapporte l'hôte qui a servi chaque tour (`usage_host`), écrit au journal du tour au
+coût (`args.host`).
+
+Une org peut écarter les modèles dont l'hébergeur déclare traiter les données en Chine (`orgs.allow_cn_models`, TRUE par
 défaut ; `oto_org_settings domain=model_regions`, REST `/api/orgs/{id}/model-regions`,
-admin de l'org). Écartés : `allowed: false` au catalogue (l'écran ne les propose pas),
+admin de l'org). Le filtre juge la région `cn` seule (`runner_models.en_chine`) : pour un
+modèle `not_guaranteed` ou `installation_dependent`, oto ne certifie pas le lieu. Écartés : `allowed: false` au catalogue (l'écran ne les propose pas),
 refusés à la pose (`model_region_blocked`, 403), et un travail déjà en file sur l'un d'eux
 est arrêté à la réservation, sur la clé de l'org comme sur la nôtre, raison écrite.
 
@@ -2452,6 +2467,9 @@ Un agent hébergé qui poste **en tant que l'app** (`slack_post_message(author="
   l'adresse `<@app>` ôtée du texte que le run lit (`slack_events.sans_la_mention`) — et
   l'événement `message` est jeté (`ignored: mention_only`). Les deux décisions se
   prennent avant tout credential.
+- **Le même réglage en REST**, pour un écran : `GET|PUT /api/orgs/{id}/slack-settings`
+  → `{org_id, mention_only}` (`capabilities/orgs/slack.py`), lire = membre, régler = admin
+  de l'org.
 
 - **Noter** : `slack_post_message` (`tools/slack.py`), juste après l'envoi, note **tout**
   message d'un run hébergé — son auteur (`app`/`me`), son fil, chaque partie d'un texte
@@ -2472,8 +2490,11 @@ Un agent hébergé qui poste **en tant que l'app** (`slack_post_message(author="
   donc `est_note` juste avant d'enfiler (après `users.info`, qui a laissé le temps à la
   note), et un message plus jeune que `ATTENTE_DE_LA_NOTE_S` (3 s, comptées depuis son
   `ts`) attend le reste avant cette relecture — après l'accusé, hors de la boucle
-  (`slack_events._a_nous`). Une réponse plus ancienne ne patiente pas. Vaut aussi pour
-  un DM à l'agent Slack de l'org.
+  (`slack_events._a_nous`). Une réponse plus ancienne ne patiente pas, ni un message
+  **tapé par une personne** : son événement porte un `client_msg_id`, que le client Slack
+  pose et que `chat.postMessage` ne pose pas (`Demande.tape`). Slack ne documente pas ce
+  champ : son absence ne prouve rien, et l'attente s'applique alors. Vaut aussi pour un
+  DM à l'agent Slack de l'org.
 - **Retrouver** : l'événement ne nomme que `channel` et `thread_ts`. `demande_de` ne garde,
   hors DM, qu'une **réponse dans un fil** (`thread_ts` ≠ `ts`, sans `bot_id`, sous-type
   absent ou `thread_broadcast`/`file_share`). Après l'accusé, `traiter` écarte d'abord
@@ -2575,6 +2596,27 @@ ne compte pas comme en vol.
   sous-requête corrélée dans l'`ORDER BY` la recompterait pour chaque ligne éligible —
   quadratique en rafale. Garde : `tests/test_runner_jobs_index_vivant.py`, qui mesure le
   plan de la requête **émise** par `claim_next_job` (espion), pas une copie.
+
+### Attendre du travail sans sonder : `op=wait` (30/12/2026)
+
+Un worker dont la réservation revenait vide dormait 15 s : un travail déclenché par une
+personne (réponse dans Slack, webhook) attendait ce sommeil. `op=wait` tient la requête
+ouverte (`wait_seconds`, 25 s au plus) et la rend (`woken: true`) dès qu'un travail de la
+famille du worker devient dû ; le worker réclame ensuite, comme avant (`runner_veille.py`).
+
+- ⚠️ **`wait` ne réserve rien** : `claim` garde toutes ses gardes, la présence du worker et
+  la production des campagnes. Un worker qui prend une place de la box avant de réclamer
+  n'en tient aucune pendant l'attente.
+- **Le curseur** : `next_cursor` se rend en `cursor`. Un travail arrivé entre la réservation
+  vide et l'attente reste au-dessus de lui, donc réveille ; un travail que personne ne peut
+  prendre ne réveille qu'une fois.
+- **Ce qui ne réveille pas** : un forfait qui se libère, un bail expiré, une ligne de plus
+  pour une campagne. La réclamation de fin d'attente les prend.
+- **Coût** : aucun fil ni connexion tenus ; une lecture par demi-seconde et par processus,
+  partagée, sur les échéances de la dernière minute (`idx_runner_jobs_live`), et aucune
+  quand personne n'attend.
+- Workers de plateforme seulement (`403 platform_worker_only`). ⚠️ Backend d'abord : un
+  worker récent face à un backend qui ne connaît pas `wait` dort comme avant.
 
 ### Un worker peut ne servir que certaines orgs : `org_ids` (25/09/2026)
 
@@ -3101,6 +3143,16 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   l'abonnement reprend les travaux suivants ; un travail déjà replié finit sur son
   payeur. `PUT /api/orgs/{id}/model-subscriptions/{family}/fallback-when`. Révision
   `20261215_1449_repli_quand`. Détail : `docs/repli-cle-plateforme.md` §Quand se replier.
+- **Au même palier, ou vers le modèle que l'org a choisi (22/12/2026).** Le réglage d'org
+  `repli_modeles` (org_admin, qui et quand), sous le même interrupteur d'instance : pour
+  chaque modèle d'abonnement, un modèle OpenRouter du catalogue ; sans choix, le même palier
+  chez Anthropic. La cible paie sur la clé `openrouter` de l'org, sinon celle de plateforme,
+  au coût et sous son quota du jour. Un worker ne prend que les travaux dont l'arrivée est à
+  son dépôt ; une cible éteinte ou d'une région écartée fait ATTENDRE le travail, jamais un
+  autre modèle. Seul un travail qui n'a RIEN COMMENCÉ se replie : un run qui a
+  agi, ou dont on ne peut pas l'exclure, attend Claude, et un `continue` aussi. `PUT /api/orgs/{id}/model-subscriptions/{family}/fallback-models`. Révision
+  `20261230_2200_repli_modeles`, à jouer avant le code. Détail :
+  `docs/repli-cle-plateforme.md` §Vers quel modèle.
 - **Qui paie : l'org, sur SA clé déposée, ou personne.** `_cle_ok_pour_repli` exige la
   clé de l'org au coffre — pas le barreau tenant, pas la clé de plateforme, pas la clé
   d'environnement du worker. ⚠️ **Ne pas lire `runner.org_key_required` ici** : ce réglage
@@ -3141,13 +3193,14 @@ modèle, au même palier, payé aux jetons sur la clé API de l'org. Le repli le
   l'agent déclare, sinon `REPLI_MAX_TOKENS` = 500 000, dix fois le plus gros run Claude
   mesuré sur trente jours), et **un seul repli en vol par forfait** — le demandeur en
   personnel, le pool de l'org en pool —, comme le chemin abonnement (`_deja_en_vol`).
-  Même modèle, même palier : Opus reste Opus.
+  Même modèle, même palier : Opus reste Opus — sauf modèle de repli choisi
+  par l'org (ci-dessus).
 - **Le repli se STAMPE, jamais silencieusement** : `payload._plateforme.repli` porte
   l'avant, l'après, le mode, sa raison (`reason`, et `cause` pour une déconnexion) et
   l'échéance qui l'a déclenché (`reset_at`, nulle pour une déconnexion), visible partout
   où la charge l'est déjà. Déplacer une dépense sans le dire serait la faire découvrir au
   relevé.
-- **Le travail rerouté est un travail `anthropic` ORDINAIRE** : la charge du modèle
+- **Le travail rerouté est un travail ORDINAIRE de sa famille d'arrivée** : la charge du modèle
   d'arrivée (`runner_models.charge` — `model`, `model_family`, et son `effort` :
   `claude-haiku-4-5` répond 400 sans `effort=none`) est réécrite DANS l'écriture de la
   prise, et la charge d'avant stampée (`charge_avant`), que le repli défait rend à

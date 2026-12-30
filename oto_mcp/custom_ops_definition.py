@@ -18,9 +18,10 @@ refused: the key lives in the vault, never in this clear-text definition.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from . import custom_ops
+from .providers.api import CALLER_HEADER, is_caller_header
 
 KEYS = ("label", "description", "logo_domain", "headers", "variables", "operations",
         "mcp_tools")
@@ -50,6 +51,9 @@ def _header_errors(headers: Any, auth_header: Optional[str]) -> list[str]:
         low = str(name).lower()
         if not isinstance(name, str) or not _HEADER_RE.match(name):
             errs.append(f"header `{name}`: invalid name (an HTTP token: letters, digits, `-_.`…)")
+        elif is_caller_header(name):
+            errs.append(f"header `{name}` is reserved: `{CALLER_HEADER}` is set by oto "
+                        "itself, when the card's `caller_header` is `on`")
         elif low in _FORBIDDEN_HEADERS or low.startswith("proxy-") or (
                 auth_header and low == auth_header.lower()):
             errs.append(f"header `{name}` authenticates or routes the call — the key "
@@ -81,11 +85,13 @@ def _variable_errors(variables: Any) -> list[str]:
     return errs
 
 
-def validate_definition(definition: Any, *, auth_header: Optional[str] = None) -> dict:
+def validate_definition(definition: Any, *, auth_header: Optional[str] = None,
+                        saved: Iterable[dict] = ()) -> dict:
     """The definition normalized — only the keys it carries, so a partial save
     leaves the others as they are — or `custom_ops.OperationsInvalid` naming every
     problem. `auth_header` = the card's `header_name` (header mode): refused as a
-    constant header."""
+    constant header. `saved` = the actions this definition replaces
+    (`custom_ops.validate_operations`)."""
     if not isinstance(definition, dict):
         raise custom_ops.OperationsInvalid(["the definition must be an object"])
     errs = [f"unknown key `{k}` (accepted: {', '.join(KEYS)})"
@@ -129,7 +135,8 @@ def validate_definition(definition: Any, *, auth_header: Optional[str] = None) -
             out["mcp_tools"] = list(dict.fromkeys(names))
     if "operations" in definition:
         try:
-            out["operations"] = custom_ops.validate_operations(definition["operations"])
+            out["operations"] = custom_ops.validate_operations(definition["operations"],
+                                                               saved=saved)
         except custom_ops.OperationsInvalid as e:
             errs += e.errors
     if errs:
