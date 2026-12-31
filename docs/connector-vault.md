@@ -504,6 +504,9 @@ plate.
   [Service]
   LoadCredential=scw-kms:/etc/oto-mcp/scw-kms.key
   ```
+  Sur une instance cible, chaque rôle a son propre fichier, `/etc/<i>/<r>/scw-kms.key`
+  (docs/instance-cible.md § 3 bis) : un rôle ne reçoit pas l'accès de l'autre.
+  `/etc/oto-mcp/scw-kms.key` est celui de notre box, qui n'a qu'un rôle.
   Unités concernées : le service bleu/vert de chaque rôle (`oto-mcp@.service`,
   `oto-mcp-canari@.service`) et `oto-mcp-maintenance.service`. L'archive du journal n'ouvre
   pas le coffre.
@@ -511,7 +514,9 @@ plate.
   les secrets facultatifs, une montée (`deploy/oto-backend.sh`, `deploy/cible/deployer.sh`,
   par `bg_acces_key_manager`) lit l'unité qu'elle va démarrer, compléments compris, et
   refuse AVANT l'étape des migrations si la ligne ou un fichier valide manque, en donnant
-  le geste. Sur notre box, `oto-backend.sh` et `oto-mcp-bluegreen.sh` se recopient ENSEMBLE
+  le geste (sur une instance cible, l'unité de la maintenance aussi). Le trousseau déclaré
+  ailleurs que dans `OTO_SECRETS_OPTIONNELS` (unité, complément, autre fichier
+  d'environnement) est refusé au même moment (`bg_trousseau_declare_ailleurs`). Sur notre box, `oto-backend.sh` et `oto-mcp-bluegreen.sh` se recopient ENSEMBLE
   dans `/opt/deploy`. La maintenance quotidienne (`oto-mcp maintenance all`) ouvre le
   trousseau d'abord : s'il ne s'ouvre pas, elle ne joue aucun travail et sort en `2`.
   Un `systemd-run` qui lance le lanceur à la main ajoute

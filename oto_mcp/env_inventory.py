@@ -1431,6 +1431,12 @@ _REGLAGES: tuple[Variable, ...] = (
              "Région Scaleway de cette clé Key Manager (ex. fr-par ; non secret). Exigée "
              "avec le trousseau, refusée sans lui.",
              ("oto_mcp/crypto.py:203",)),
+    Variable("OTO_MCP_KMS_FICHIER", Classe.REGLAGE, "",
+             "Le chemin du fichier de la clé d'API de Key Manager du rôle, que les refus du "
+             "coffre citent ; rien ne l'ouvre par là. Écrite par `deploy/cible/declaration.py` "
+             "dans le `lanceur.env` d'un rôle qui déclare `OTO_MCP_TROUSSEAU`, jamais à la "
+             "main (docs/instance-cible.md § 3 bis).",
+             ("oto_mcp/crypto.py:350",)),
     Variable("OTO_MCP_CLE_ECRITURE", Classe.REGLAGE, "01",
              "Le key_ref sous lequel le coffre ÉCRIT (deux chiffres hexadécimaux) : `01` "
              "(clé plate) par défaut, `02` une fois le trousseau posé et vérifié. Un key_ref "
@@ -1439,7 +1445,7 @@ _REGLAGES: tuple[Variable, ...] = (
     Variable("CREDENTIALS_DIRECTORY", Classe.REGLAGE, "",
              "Posée par systemd, jamais à la main : le dossier des credentials de l'unité. "
              "Le coffre y lit `scw-kms`, la clé d'API de `Decrypt` de Key Manager "
-             "(`LoadCredential=scw-kms:/etc/oto-mcp/scw-kms.key`, ligne ajoutée à l'unité au passage à Key "
+             "(`LoadCredential=scw-kms:<fichier>`, ligne ajoutée à l'unité au passage à Key "
              "Manager), en mode Key Manager seulement.",
              ("oto_mcp/crypto.py:271",)),
     Variable("OTO_EXPORT_CLE_CIBLE", Classe.REGLAGE, None,
