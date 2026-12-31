@@ -311,3 +311,16 @@ def test_dix_appels_de_front_un_seul_renouvellement(cas):
         f.join(30)
     assert [r for r, _ in rendus] == ["ok"] * 10, rendus
     assert cas.amont.recus == ["RT1"]
+
+
+def test_un_etat_de_sante_lent_ne_fait_pas_renouveler_deux_fois(cas, monkeypatch):
+    """Le jeton neuf se lit dès que la ligne est rendue : qui attendait ne renouvelle pas une
+    seconde fois pendant que le premier note l'état de la connexion."""
+    from oto_mcp.connectors import health
+    note = health.record_health
+
+    def lente(*a, **k):
+        time.sleep(0.5)
+        return note(*a, **k)
+    monkeypatch.setattr(health, "record_health", lente)
+    test_dix_appels_de_front_un_seul_renouvellement(cas)
