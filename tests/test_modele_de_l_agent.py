@@ -80,11 +80,12 @@ def test_la_famille_se_deduit_du_modele_et_l_inconnu_n_en_a_pas():
 
 
 def test_un_modele_inconnu_ne_part_PAS_avec_le_travail():
-    """Sans famille, rien ne sait le router : l'envoyer le ferait appeler par un
-    worker quelconque chez un fournisseur qui ne le sert peut-être pas."""
+    """Il lève, et nomme le modèle : rendre une charge vide le ferait passer pour un
+    agent sans modèle, ou tourner sur celui du worker."""
     assert runner_models.charge("claude-opus-5") == {
         "model": "claude-opus-5", "model_family": "anthropic"}
-    assert runner_models.charge("un-modele-libre") == {}
+    with pytest.raises(runner_models.ModeleInconnu, match="`un-modele-libre`"):
+        runner_models.charge("un-modele-libre")
     assert runner_models.charge(None) == {}
 
 
