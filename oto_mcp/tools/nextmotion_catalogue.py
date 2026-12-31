@@ -306,7 +306,8 @@ def register(mcp: FastMCP) -> None:
             data: writes — an object, or a list for reorder / set_items / set_distributions.
             dry_run: writes — default True.
             limit / offset: list/items — pagination (limit 1..100, default 50).
-            fields: list/items/distributions — keep only these keys per row (`id` kept)."""
+            fields: list/items/distributions only, never a write — keep only these keys per
+                row (`id` kept)."""
         filters = {"visit_type_category_id": visit_type_category_id,
                    "visit_type_id": visit_type_id,
                    "treatment_type_id": treatment_type_id, "search": search}
