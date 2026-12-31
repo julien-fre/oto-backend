@@ -411,8 +411,8 @@ garde son chemin d'avant pour ses DM, inchangé.
   quelqu'un, et de quelle org ? » se lit AVANT tout credential (`copilot.slack_org_du_fil`).
 - **Réglage d'org « mention seule »** : `oto_org_settings domain=slack` (`set` admin de
   l'org, `mention_only` true|false ; colonne `orgs.slack_mention_only`, défaut `false`
-  depuis le 30/12/2026 — orgs existantes comprises, révision
-  `20261230_1200_slack_mention_off` —, `db/slack_reglage.py`). Par défaut, une réponse
+  pour une org neuve depuis le 30/12/2026, révision `20261230_1200_slack_mention_off` ;
+  les orgs d'avant gardent leur valeur, `db/slack_reglage.py`). À `false`, une réponse
   sans mention poursuit la conversation (ci-dessus). Posé à `true`, hors d'un DM, l'app
   ne répond qu'à un message qui la tague : une réponse sans mention dans ce fil est jetée
   avant tout credential (`ignored: mention_only`), et la MÊME personne poursuit sa

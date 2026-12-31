@@ -55,8 +55,8 @@ CREATE TABLE IF NOT EXISTS orgs (
     -- `20261105_1700_orgs_auto_created`.
     auto_created BOOLEAN NOT NULL DEFAULT FALSE,
     -- Hors d'un DM, l'app Slack ne répond qu'à qui la tague (`db/slack_reglage.py`).
-    -- FALSE par défaut (30/12/2026) = une réponse dans un fil d'agent le relance sans
-    -- mention. Base existante : révisions `20261109_2100_slack_mention_only`,
+    -- FALSE pour une org neuve (30/12/2026) = une réponse dans un fil d'agent le relance
+    -- sans mention. Base existante : révisions `20261109_2100_slack_mention_only`,
     -- `20261119_1200_slack_mention_dflt` puis `20261230_1200_slack_mention_off`.
     slack_mention_only BOOLEAN NOT NULL DEFAULT FALSE,
     -- Les agents de l'org peuvent tourner sur un modèle qui tourne en Chine
