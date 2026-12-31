@@ -94,6 +94,11 @@ etat="$BANC_RACINE/unites-actives"; mkdir -p "$etat"
 case "$1" in
   start) touch "$etat/$2" ;;
   stop) rm -f "$etat/$2" ;;
+  # Comme le vrai : le gabarit de l'unité puis ses compléments, 1 si elle n'existe pas.
+  cat) unites="$BANC_RACINE/etc/systemd/system"; gabarit="${2%%@*}@.service"
+    [ -f "$unites/$gabarit" ] || exit 1
+    cat "$unites/$gabarit"; cat "$unites/$gabarit.d/"*.conf 2>/dev/null ;;
+  show) [ "$3" = NeedDaemonReload ] && echo "${BANC_A_RECHARGER:-no}" ;;
   is-active)
     [ -n "${BANC_DEMARRAGE_KO:-}" ] && exit 3
     [ "$3" = "${BANC_UNITE_ACTIVE:-}" ] && exit 0

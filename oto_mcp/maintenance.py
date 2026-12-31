@@ -2050,6 +2050,25 @@ def assistant_logto(argv: list[str]) -> int:
     return ASSISTANT_FAIT
 
 
+COFFRE_FERME = 2   # `all` : le trousseau est déclaré et ne s'ouvre pas, aucun travail joué
+
+
+def _coffre_ferme() -> bool:
+    """L'instance déclare un trousseau (`OTO_MCP_TROUSSEAU`) que ce processus n'ouvre pas :
+    clé d'API de Key Manager non fournie par l'unité, refusée, ou service injoignable. La
+    passe quotidienne ne commence pas : ses travaux échoueraient un à un, et le code
+    resterait 0. Sans trousseau déclaré, rien n'est regardé."""
+    if not os.environ.get("OTO_MCP_TROUSSEAU", "").strip():
+        return False
+    from . import crypto
+    try:
+        crypto.trousseau()
+    except crypto.TrousseauRefuse as refus:
+        print(f"REFUS : {refus} — aucun travail de maintenance joué", file=sys.stderr)
+        return True
+    return False
+
+
 #: Les commandes qui posent ou rejouent du DDL : sous le propriétaire, lancées par un
 #: opérateur avec le fichier des migrations, jamais par le service ni par `all` (que le
 #: timer joue sous le rôle applicatif). Régime déclaré sans l'URL du propriétaire :
@@ -2121,6 +2140,8 @@ def main(argv: list[str] | None = None) -> int:
     a_blanc = (not args.apply) if args.travail in _ACTES else args.dry_run
     if args.apply and args.travail not in _ACTES:
         p.error("--apply ne vaut que pour : " + ", ".join(_ACTES))
+    if args.travail == "all" and _coffre_ferme():
+        return COFFRE_FERME
     return run(noms, dry_run=a_blanc, strict=args.strict)
 
 

@@ -18,7 +18,7 @@ import pytest
 
 from _banc_cible import DECLARATION, DEPOT, Banc
 
-JETON = "jeton-de-banc-key-manager"
+JETON = "00000000-1111-4222-8333-444444444444"
 CLE_PLATE = bytes(range(32, 64)).hex()
 DEK = bytes(range(32))
 CREDENTIAL = "-p LoadCredential=scw-kms:/etc/exemple/scw-kms.key"
@@ -97,7 +97,15 @@ def banc(tmp_path, kms):
     cle = tmp_path / "etc/exemple/scw-kms.key"
     cle.write_text(JETON + "\n")
     cle.chmod(0o600)
+    # Les compléments posés à la main, pour les deux rôles.
+    for role in ("prod", "preprod"):
+        _complement(b, role).parent.mkdir()
+        _complement(b, role).write_text(f"[Service]\nLoadCredential=scw-kms:{cle}\n")
     return b
+
+
+def _complement(banc, role="prod"):
+    return banc.racine / f"etc/systemd/system/exemple-{role}@.service.d/scw-kms.conf"
 
 
 @pytest.fixture
@@ -150,6 +158,49 @@ def test_un_trousseau_declare_sans_sa_cle_refuse_avant_tout(banc, declaration, d
     assert motif in fini.stderr.replace(str(banc.racine), "")
     assert "rien n'a basculé" in fini.stderr
     assert not _lanceurs(banc)
+
+
+@pytest.mark.parametrize("complement", [
+    None,
+    "[Service]\nLoadCredential=scw-kms:/ailleurs/scw-kms.key\n",
+    "[Service]\n# LoadCredential=scw-kms:{cle}\n",
+    "[Service]\nLoadCredential=scw-kms:{cle}\nLoadCredential=\n",
+], ids=["absent", "autre fichier", "en commentaire", "annulé ensuite"])
+def test_une_unite_sans_la_ligne_refuse_avant_la_migration(banc, declaration, complement):
+    cle = banc.racine / "etc/exemple/scw-kms.key"
+    if complement is None:
+        _complement(banc).unlink()
+    else:
+        _complement(banc).write_text(complement.format(cle=cle))
+    fini = banc.lancer("deployer.sh", "deployer", "prod", "v1.2.3", declaration=declaration)
+    dit = fini.stderr.replace(str(banc.racine), "")
+    assert fini.returncode == 1
+    assert "aucune migration jouée, rien n'a basculé" in dit
+    assert "l'unité exemple-prod@green.service ne porte pas la ligne" in dit
+    # Le geste : le fichier à poser, la ligne exacte, le rechargement.
+    assert "/etc/systemd/system/exemple-prod@.service.d/scw-kms.conf" in dit
+    assert "\n  LoadCredential=scw-kms:/etc/exemple/scw-kms.key\n" in dit
+    assert "systemctl daemon-reload" in dit
+    assert not _lanceurs(banc) and "systemctl start" not in banc.trace.read_text()
+    assert banc.lire("/etc/exemple/prod/active") == "blue\n"
+
+
+def test_un_complement_pose_sans_rechargement_refuse(banc, declaration):
+    fini = banc.lancer("deployer.sh", "deployer", "prod", "v1.2.3", declaration=declaration,
+                       BANC_A_RECHARGER="yes")
+    assert fini.returncode == 1 and "systemctl daemon-reload" in fini.stderr
+    assert not _lanceurs(banc)
+
+
+@pytest.mark.parametrize("contenu", ["{j}\n{j}\n", " {j}\n", "{j}\r\n", "autre-chose\n"])
+def test_un_fichier_de_cle_invalide_refuse_avant_la_migration(banc, declaration, contenu):
+    (banc.racine / "etc/exemple/scw-kms.key").write_text(contenu.format(j=JETON), newline="")
+    fini = banc.lancer("deployer.sh", "deployer", "prod", "v1.2.3", declaration=declaration)
+    assert fini.returncode == 1
+    assert "la clé secrète seule, sur une seule ligne" in fini.stderr
+    assert not _lanceurs(banc)
+    for interdit in (JETON, "autre-chose"):
+        assert interdit not in fini.stdout + fini.stderr + banc.trace.read_text()
 
 
 def test_un_role_sans_trousseau_ne_demande_rien(tmp_path, declaration):

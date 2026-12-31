@@ -279,6 +279,14 @@ if [ "$ACTION" = deployer ] && ! bash "$ICI/amorcer.sh" "$DECLARATION" "$ROLE" r
   echo "déploiement : REFUS — le runner du rôle ne se rend pas (motif ci-dessus) : rien n'a basculé, ${ROLE} reste servi par $(bg_active)" >&2
   exit 1
 fi
+# --- un rôle qui déclare un trousseau (CLE_KMS non vide) : l'unité à démarrer doit recevoir
+# --- la clé d'API de Key Manager. Son complément se pose à la main (docs/instance-cible.md
+# --- § 3 bis) ; oublié, la base serait migrée puis la couleur neuve refuserait de démarrer.
+if [ "$ACTION" = deployer ] && [ -n "$CLE_KMS" ] \
+   && ! bg_acces_key_manager "${BG_UNIT}@${CIBLE}.service" "$CLE_KMS"; then
+  echo "déploiement : REFUS — ${ROLE} ne pourrait pas ouvrir son coffre (motif ci-dessus) : aucune migration jouée, rien n'a basculé, ${ROLE} reste servi par $(bg_active)" >&2
+  exit 1
+fi
 
 case "$ACTION" in
   deployer) bg_run "$TAG" ;;
