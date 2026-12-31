@@ -847,6 +847,30 @@ def test_une_entree_non_confirmee_est_montree_et_dit_quoi_faire(acte):
     assert "op='add_members'" in out["next"] and "again" in out["next"]
 
 
+@pytest.mark.parametrize("methode, kwargs", [
+    ("create_segment", {"op": "create_audience", "account_id": _COMPTE, "name": "P"}),
+    ("stream_users", {"op": "add_members", "segment_id": _SEGMENT,
+                      "members": [{"email": "jane@exemple.test"}]}),
+    ("stream_companies", {"op": "remove_members", "segment_id": _SEGMENT,
+                          "companies": [{"companyName": "ACME"}]}),
+    ("delete_segment", {"op": "delete_audience", "segment_id": _SEGMENT}),
+    ("get_segment", {"op": "delete_audience", "segment_id": _SEGMENT, "dry_run": True}),
+])
+def test_le_compte_au_second_envoi_d_une_ecriture(env, acte, methode, kwargs):
+    from oto.tools.common.errors import UpstreamHTTPError
+
+    def premier_envoi(*args, **kw):
+        env.coffre.poser("NEUF", {**_META_AUDIENCES, "member_urn": "urn:li:person:xyz"})
+        raise UpstreamHTTPError(401, "expired")
+
+    envoi = getattr(acte.client, methode)
+    envoi.side_effect = premier_envoi
+    env.coeur.auth.refresh.side_effect = [_grant("AT2"), _grant("AT3")]
+    with pytest.raises(McpError, match="changed during the call"):
+        acte.fn(**kwargs)
+    assert envoi.call_count == 1
+
+
 def test_une_creation_sans_identifiant_dit_de_chercher_avant_de_recreer(acte):
     from oto_mcp import calllog
 

@@ -48,7 +48,7 @@ from fastmcp import FastMCP
 
 from .. import access
 from .lecture import ACTE
-from .linkedin_ads import AUDIENCE_RULES, _bad, _run
+from .linkedin_ads import _COMPTE, AUDIENCE_RULES, _bad, _run
 
 if TYPE_CHECKING:  # the annotation only — the core is imported at call time
     from oto.tools.linkedin_ads import LinkedInAudiencesClient
@@ -124,7 +124,9 @@ def _client() -> LinkedInAudiencesClient:
     are a contract of the version-skew probe."""
     from ..auth import linkedin_ads as li_auth
 
-    jeton = li_auth.access_token_for(access.current_user_sub_or_raise())
+    compte = _COMPTE.get()
+    jeton = li_auth.jeton_du_compte(access.current_user_sub_or_raise(),
+                                    {} if compte is None else compte)
     return li_auth._paquet().LinkedInAudiencesClient(jeton)
 
 
