@@ -517,7 +517,8 @@ credential**, rien d'autre : ni la bibliothèque bleu/vert ni le lanceur ne chan
   que la clé ; une clé Key Manager `aes_256_gcm`, région de la base, rotation périodique,
   protégée (`ProtectKey`) ; une application IAM dont la seule permission sur ce projet est
   `KeyManagerKeyDecrypt`, et sa clé d'API. La clé de données se crée par un humain
-  (`GenerateDataKey` sans clair), jamais par la machine.
+  (`GenerateDataKey` sans clair), jamais par la machine. Noms, protection et codes de refus :
+  docs/connector-vault.md §Les modes de clé, « La clé chez Key Manager ».
 - [ ] **Credential** : la clé d'API de l'application IAM dans `/etc/<i>/scw-kms.key`
   (0600, root), à côté de `scw.key`. PUIS, le fichier en place (un chemin absent fait
   échouer l'unité), un complément à la main pour l'unité du rôle et sa maintenance — le
@@ -529,9 +530,16 @@ credential**, rien d'autre : ni la bibliothèque bleu/vert ni le lanceur ne chan
   [Service]
   LoadCredential=scw-kms:/etc/<i>/scw-kms.key
   ```
-  puis `systemctl daemon-reload`. Les commandes `systemd-run` du lanceur (migrations jouées
-  par la montée, `deploy/cible/deployer.sh`) ne la portent pas ; une commande lancée à la main
-  qui doit ouvrir le coffre ajoute `-p LoadCredential=scw-kms:/etc/<i>/scw-kms.key`.
+  puis `systemctl daemon-reload`. L'archive du journal et le runner n'ouvrent pas le coffre :
+  pas de complément pour eux. Les commandes `systemd-run` de la montée
+  (`deploy/cible/deployer.sh`) reçoivent la clé d'elles-mêmes dès que le rôle déclare
+  `OTO_MCP_TROUSSEAU` dans ses `secrets_optionnels` ; l'amorce refuse alors une montée si
+  `/etc/<i>/scw-kms.key` manque ou n'est pas en 0600, avant toute bascule. La montée refuse
+  de même, avant toute migration, si ce fichier n'est pas la clé seule sur une ligne, ou si
+  l'unité du rôle ne porte pas le complément ci-dessus. Sans le sien, la maintenance ne joue
+  rien et sort en `2`. Une commande
+  lancée à la main qui doit ouvrir le coffre ajoute
+  `-p LoadCredential=scw-kms:/etc/<i>/scw-kms.key`.
 - [ ] **Secret** : `OTO_MCP_TROUSSEAU` sous le chemin de chaque rôle, valeur
   `{"02": "<ciphertext rendu par GenerateDataKey>"}`, ajouté aux `secrets_optionnels` de la
   déclaration.

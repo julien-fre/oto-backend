@@ -175,6 +175,16 @@ SCENARIOS: dict[str, tuple[str, list[str], str, str, dict[str, str]]] = {
     # Le rôle déclaré au service n'est pas celui de migration.env : refus.
     "prod-role-differents": ("oto-backend.sh", [TAG], "prod", "blue",
                              {"BANC_REGIME": "roles-differents"}),
+    # --- Le trousseau Key Manager (docs/connector-vault.md) : déclaré, l'unité doit donner
+    # --- la clé d'API à la couleur, sinon refus avant l'étape des migrations.
+    "prod-key-manager": ("oto-backend.sh", [TAG], "prod", "blue",
+                         {"BANC_REGIME": "applicatif", "BANC_KEY_MANAGER": "pose"}),
+    "prod-key-manager-sans-ligne": ("oto-backend.sh", [TAG], "prod", "blue",
+                                    {"BANC_REGIME": "applicatif",
+                                     "BANC_KEY_MANAGER": "sans-ligne"}),
+    "prod-key-manager-cle-invalide": ("oto-backend.sh", [TAG], "prod", "blue",
+                                      {"BANC_REGIME": "applicatif",
+                                       "BANC_KEY_MANAGER": "cle-invalide"}),
     "vidange": ("oto-mcp-drain.sh", ["oto-mcp", "blue", "9103", "120"], "prod", "green", {}),
 }
 
@@ -201,7 +211,8 @@ case "$1" in
       "systemctl stop "*) exit 3 ;;
     esac
     exit 0 ;;
-  show) echo "Sun 2026-10-04 03:20:00 CEST" ;;
+  cat) cat "$(dirname "$BANC_TRACE")/etc/systemd/system/${2%%@*}@.service.d/"*.conf ;;
+  show) [ "$3" = NeedDaemonReload ] && echo no || echo "Sun 2026-10-04 03:20:00 CEST" ;;
 esac
 exit 0''',
     "curl": r'''
@@ -367,6 +378,18 @@ def _preparer(racine: pathlib.Path, deploy: pathlib.Path, env: str, active: str,
             (racine / "etc/oto-mcp/migration.env").write_text(
                 f"OTO_MCP_APP_ROLE={'oto_app' if regime == 'applicatif' else 'autre_role'}\n"
                 "OTO_MCP_MIGRATION_DATABASE_URL=postgresql://proprietaire@base/oto\n")
+    key_manager = variantes.get("BANC_KEY_MANAGER")
+    if key_manager:
+        (racine / "etc/oto-mcp/lanceur-prod.env").write_text(
+            'OTO_SECRETS_OPTIONNELS="MISTRAL_API_KEY OTO_MCP_TROUSSEAU"\n')
+        cle = racine / "etc/oto-mcp/scw-kms.key"
+        cle.write_text("00000000-1111-4222-8333-444444444444\n"
+                       * (2 if key_manager == "cle-invalide" else 1))
+        cle.chmod(0o600)
+        complement = racine / "etc/systemd/system/oto-mcp@.service.d/scw-kms.conf"
+        complement.parent.mkdir()
+        complement.write_text("[Service]\n" + (
+            "" if key_manager == "sans-ligne" else f"LoadCredential=scw-kms:{cle}\n"))
     if variantes.get("BANC_BG_PYTHON"):
         bg_python = pathlib.Path(r + BG_PYTHON)
         bg_python.parent.mkdir(parents=True)

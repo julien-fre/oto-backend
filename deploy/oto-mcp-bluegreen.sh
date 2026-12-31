@@ -390,6 +390,34 @@ bg_garde_python() {
   return 1
 }
 
+# --- `bg_acces_key_manager <unité> <fichier>` : pour un rôle qui déclare un trousseau
+# --- (`OTO_MCP_TROUSSEAU`), l'unité qu'on va démarrer reçoit-elle la clé d'API de Key
+# --- Manager ? Sans elle, la couleur neuve refuse de démarrer : à savoir AVANT de migrer la
+# --- base. Le fichier : 0600, la clé seule sur une seule ligne (même règle que
+# --- `oto_mcp/crypto.py`), jamais affiché. La ligne : lue par `systemctl cat`, compléments
+# --- compris (`systemctl show` ne sait pas l'imprimer) ; la dernière déclaration l'emporte.
+bg_acces_key_manager() {
+  local unite=$1 fichier=$2 ligne="LoadCredential=scw-kms:$2"
+  if [ "$(stat -c %a "$fichier" 2>/dev/null)" != 600 ] || [ "$(grep -c '' "$fichier" 2>/dev/null)" != 1 ] \
+     || ! LC_ALL=C grep -qxE '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' "$fichier"; then
+    echo "Key Manager : REFUS — OTO_MCP_TROUSSEAU est déclaré, mais $fichier manque ou n'est pas valide : le poser en 0600 (root), la clé secrète seule, sur une seule ligne, sans espace" >&2
+    return 1
+  fi
+  if ! systemctl cat "$unite" 2>/dev/null | awk -v ligne="$ligne" '
+      { sub(/^[ \t]*LoadCredential[ \t]*=[ \t]*/, "LoadCredential="); sub(/[ \t]+$/, "") }
+      /^LoadCredential=(scw-kms:.*)?$/ { posee = ($0 == ligne) }
+      END { exit !posee }'; then
+    echo "Key Manager : REFUS — OTO_MCP_TROUSSEAU est déclaré, mais l'unité $unite ne porte pas la ligne « $ligne ». Poser, en root, dans /etc/systemd/system/${unite%%@*}@.service.d/scw-kms.conf :" >&2
+    printf '  [Service]\n  %s\n' "$ligne" >&2
+    echo "  puis « systemctl daemon-reload », et relancer. La maintenance du rôle demande le même complément." >&2
+    return 1
+  fi
+  if [ "$(systemctl show -p NeedDaemonReload --value "$unite" 2>/dev/null)" = yes ]; then
+    echo "Key Manager : REFUS — l'unité $unite a changé sur le disque sans être rechargée : « systemctl daemon-reload », puis relancer" >&2
+    return 1
+  fi
+}
+
 # --- mode HISTORIQUE `BG_LANCEUR=propage` (retiré au lot 5b, #967) : le lanceur
 # --- (résolution des secrets Secret Manager) est PROPAGÉ depuis la couleur en
 # --- service, jamais réécrit depuis une copie externe : il s'éditait à la main sur
