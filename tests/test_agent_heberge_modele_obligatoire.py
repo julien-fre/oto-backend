@@ -64,7 +64,7 @@ def _cle_de_modele_non_exigee(monkeypatch):
 
 
 def _ctx():
-    return ResolvedCtx(sub="alexis", org_id=ORG)
+    return ResolvedCtx(sub="jane-example", org_id=ORG)
 
 
 # ── la POSE : le rallumage d'un agent posé avant la règle ─────────────────────
@@ -119,7 +119,7 @@ def arret(monkeypatch):
 
 
 def _travail(**kw):
-    return {"id": 9, "org_id": ORG, "sub": "alexis", "delegated_token": "otd_x", **kw}
+    return {"id": 9, "org_id": ORG, "sub": "jane-example", "delegated_token": "otd_x", **kw}
 
 
 @pytest.mark.parametrize("depot", ["anthropic", "", None])
@@ -144,5 +144,5 @@ def test_un_travail_AVEC_famille_n_est_pas_arrete_par_cette_garde(arret):
 def test_un_MEMBRE_qui_reserve_un_travail_sans_famille_n_est_pas_arrete(arret):
     """La garde vise ce qui retombe sur NOTRE clé : un worker de plateforme. Un
     membre qui réserve tourne sur ce qu'il a — même règle que la clé exigée."""
-    rendu = RJ._avec_cle(_travail(payload={}), "anthropic", "alexis", worker=False)
+    rendu = RJ._avec_cle(_travail(payload={}), "anthropic", "jane-example", worker=False)
     assert "delegation_refusee" not in rendu and not arret
