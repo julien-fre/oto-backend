@@ -255,6 +255,14 @@ done
 [ -s "$CLE_SCW" ] || refus "clé d'API du Secret Manager absente : poser $CLE_SCW (0600, root)"
 [ "$(stat -c %a "$CLE_SCW")" = 600 ] || refus "$CLE_SCW doit être en 0600 (lue par systemd seul)"
 if [ -n "$CLE_KMS" ]; then
+  # Un accès resté au chemin commun à l'instance n'est jamais lu : un rôle ne reçoit pas
+  # l'accès de l'autre.
+  ancien="$ETC_INSTANCE/${CLE_KMS##*/}"
+  if [ ! -e "$CLE_KMS" ] && [ -e "$ancien" ]; then
+    refus "la clé d'API de Key Manager est propre à chaque rôle : $ancien n'est plus lu, ${ROLE} attend $CLE_KMS. \
+Si elle n'ouvre que la clé de ${ROLE}, la renommer (mv $ancien $CLE_KMS) ; sinon, y poser celle de ${ROLE}. \
+Puis « LoadCredential=scw-kms:$CLE_KMS » dans les compléments de ${UNITE}@.service et de ${UNITE}-maintenance.service, docs/instance-cible.md § 3 bis"
+  fi
   [ -s "$CLE_KMS" ] || refus "OTO_MCP_TROUSSEAU est déclaré pour ${ROLE} mais la clé d'API de Key Manager manque : poser $CLE_KMS (0600, root), docs/instance-cible.md § 3 bis"
   [ "$(stat -c %a "$CLE_KMS")" = 600 ] || refus "$CLE_KMS doit être en 0600 (lue par systemd seul)"
 fi

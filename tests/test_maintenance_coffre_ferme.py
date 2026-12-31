@@ -20,7 +20,8 @@ def joues(monkeypatch):
         monkeypatch.setitem(maintenance._TRAVAUX, nom, temoin(nom))
     monkeypatch.setattr(crypto, "_OUVERTES", None)
     for nom in ("OTO_MCP_TROUSSEAU", "OTO_MCP_KMS_CLE", "OTO_MCP_KMS_REGION",
-                "OTO_MCP_CLE_ECRITURE", "OTO_MCP_COFFRE_MODE", "CREDENTIALS_DIRECTORY"):
+                "OTO_MCP_CLE_ECRITURE", "OTO_MCP_COFFRE_MODE", "OTO_MCP_KMS_FICHIER",
+                "CREDENTIALS_DIRECTORY"):
         monkeypatch.delenv(nom, raising=False)
     monkeypatch.setenv("OTO_MCP_MASTER_KEY", "00" * 32)
     return faits
@@ -39,6 +40,18 @@ def test_l_unite_sans_la_cle_d_api_rend_2_et_ne_joue_rien(joues, trousseau_decla
     assert joues == []
     erreurs = capsys.readouterr().err
     assert "LoadCredential=scw-kms:" in erreurs and "aucun travail" in erreurs
+
+
+@pytest.mark.parametrize("contenu", [None, "\n"], ids=["sans fichier", "vide"])
+def test_le_refus_cite_le_fichier_attendu_du_role(joues, trousseau_declare, monkeypatch,
+                                                  tmp_path, capsys, caplog, contenu):
+    attendu = "/etc/exemple/preprod/scw-kms.key"
+    monkeypatch.setenv("OTO_MCP_KMS_FICHIER", attendu)
+    if contenu is not None:
+        (tmp_path / "scw-kms").write_text(contenu)
+    assert maintenance.main(["all", "--dry-run"]) == 2 and joues == []
+    for texte in (capsys.readouterr().err, caplog.text):
+        assert f"LoadCredential=scw-kms:{attendu}" in texte
 
 
 def test_key_manager_injoignable_rend_2(joues, trousseau_declare, monkeypatch, tmp_path):

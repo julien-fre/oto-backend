@@ -77,6 +77,7 @@ BG_PYTHON=/opt/oto-mcp-python/cpython-3.12.14-linux-x86_64-gnu/bin/python3.12
 SERVICE_ENV=/opt/oto-mcp/.env
 MIGRATION_ENV=/etc/oto-mcp/migration.env
 LANCEUR_ENV=/etc/oto-mcp/lanceur-prod.env
+# Notre box n'a qu'un rôle : un seul accès (une instance cible en a un par rôle).
 CLE_KMS=/etc/oto-mcp/scw-kms.key
 # La valeur d'une variable dans un fichier d'environnement (la dernière ligne fait foi).
 valeur_de() { sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -n 1; }
@@ -84,6 +85,7 @@ bg_garde_avant_demarrage() {
   local arbre=$1 role_service role_migration droits optionnels
   # Un trousseau déclaré : l'unité à démarrer doit recevoir la clé d'API de Key Manager,
   # sinon refus ici, avant de toucher à la base (bg_acces_key_manager, bibliothèque).
+  bg_trousseau_declare_ailleurs "${BG_UNIT}@${arbre##*-}.service" "$LANCEUR_ENV" && return 1
   optionnels=$(valeur_de OTO_SECRETS_OPTIONNELS "$LANCEUR_ENV")
   case " ${optionnels//[\"\']/} " in
     *" OTO_MCP_TROUSSEAU "*) bg_acces_key_manager "${BG_UNIT}@${arbre##*-}.service" "$CLE_KMS" || return 1 ;;

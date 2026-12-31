@@ -53,6 +53,10 @@ pas fait les gestes d'avant. Les scénarios `prod-python-*` le gardent (variante
 `uv venv` en pose un qui rend `BANC_UV_VENV_VERSION` (défaut 3.12.14) ; leur trace finit par
 la version du venv de chaque couleur (`### venvs`).
 
+Le trousseau déclaré ailleurs (31/12/2026) : avant de démarrer une couleur, la montée lit son
+unité et ses fichiers d'environnement (`systemctl cat`, `systemctl show -p EnvironmentFiles`) ;
+chaque scénario qui installe gagne ces deux lectures, aucun autre geste n'a bougé.
+
 La trace contient : chaque commande externe et ses arguments, dans l'ordre ; ce que
 le script écrit sur sa sortie ; son code de sortie ; et l'état final des fichiers
 qu'il écrit (amont Caddy, pointeur de couleur, coordonnée de version, unités posées).
@@ -185,6 +189,10 @@ SCENARIOS: dict[str, tuple[str, list[str], str, str, dict[str, str]]] = {
     "prod-key-manager-cle-invalide": ("oto-backend.sh", [TAG], "prod", "blue",
                                       {"BANC_REGIME": "applicatif",
                                        "BANC_KEY_MANAGER": "cle-invalide"}),
+    # Le trousseau posé dans l'environnement du service, hors de `OTO_SECRETS_OPTIONNELS`.
+    "prod-trousseau-ailleurs": ("oto-backend.sh", [TAG], "prod", "blue",
+                                {"BANC_REGIME": "applicatif",
+                                 "BANC_TROUSSEAU_AILLEURS": "1"}),
     "vidange": ("oto-mcp-drain.sh", ["oto-mcp", "blue", "9103", "120"], "prod", "green", {}),
 }
 
@@ -212,7 +220,13 @@ case "$1" in
     esac
     exit 0 ;;
   cat) cat "$(dirname "$BANC_TRACE")/etc/systemd/system/${2%%@*}@.service.d/"*.conf ;;
-  show) [ "$3" = NeedDaemonReload ] && echo no || echo "Sun 2026-10-04 03:20:00 CEST" ;;
+  show) case "$3" in
+      NeedDaemonReload) echo no ;;
+      # Les fichiers de l'unité, relus avant une montée : le trousseau n'y a rien à faire.
+      EnvironmentFiles) for f in opt/oto-mcp/.env etc/oto-mcp/lanceur-prod.env; do
+        echo "$(dirname "$BANC_TRACE")/$f (ignore_errors=no)"; done ;;
+      *) echo "Sun 2026-10-04 03:20:00 CEST" ;;
+    esac ;;
 esac
 exit 0''',
     "curl": r'''
@@ -390,6 +404,9 @@ def _preparer(racine: pathlib.Path, deploy: pathlib.Path, env: str, active: str,
         complement.parent.mkdir()
         complement.write_text("[Service]\n" + (
             "" if key_manager == "sans-ligne" else f"LoadCredential=scw-kms:{cle}\n"))
+    if variantes.get("BANC_TROUSSEAU_AILLEURS"):
+        with (racine / "opt/oto-mcp/.env").open("a") as f:
+            f.write("OTO_MCP_TROUSSEAU='valeur-de-banc'\n")
     if variantes.get("BANC_BG_PYTHON"):
         bg_python = pathlib.Path(r + BG_PYTHON)
         bg_python.parent.mkdir(parents=True)

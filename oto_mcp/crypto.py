@@ -99,7 +99,7 @@ KMS_DELAI_S = 15
 KMS_ESSAIS = 3
 KMS_PAUSE_S = 2.0
 #: Le nom du credential systemd qui porte la clé d'API de `Decrypt`
-#: (`LoadCredential=scw-kms:/etc/oto-mcp/scw-kms.key`, posée à la main).
+#: (`LoadCredential=scw-kms:<fichier>`, posée à la main, un fichier par rôle).
 CREDENTIAL_KMS = "scw-kms"
 #: Le fichier de cette clé d'API : un UUID (la forme qu'exige le SDK officiel,
 #: `scaleway_core.validations.is_secret_key`), seul sur son unique ligne.
@@ -113,7 +113,8 @@ REFUS_KEY_MANAGER = {
         "<fichier de la clé d'API>, puis être relancée"),
     "acces_illisible": (
         "fichier de la clé d'API invalide",
-        f"reposer le fichier que nomme LoadCredential={CREDENTIAL_KMS} : la clé secrète seule, "
+        f"reposer le fichier que nomme LoadCredential={CREDENTIAL_KMS}:"
+        "<fichier de la clé d'API> : la clé secrète seule, "
         "sur une seule ligne, sans espace, puis relancer"),
     "droit_refuse": (
         "droit refusé",
@@ -342,8 +343,16 @@ def _acces_non_fourni(constat: str) -> TrousseauRefuse:
                            raison="acces_non_fourni")
 
 
-def _texte_du_refus(raison: str, precision: str) -> str:
+def _constat_et_geste(raison: str) -> tuple[str, str]:
+    """Le texte fixe d'un refus, où le fichier attendu porte son chemin quand le rôle le
+    donne (`OTO_MCP_KMS_FICHIER`, dérivé de la déclaration d'une instance cible)."""
     constat, geste = REFUS_KEY_MANAGER[raison]
+    fichier = os.environ.get("OTO_MCP_KMS_FICHIER", "").strip()
+    return constat, geste.replace("<fichier de la clé d'API>", fichier) if fichier else geste
+
+
+def _texte_du_refus(raison: str, precision: str) -> str:
+    constat, geste = _constat_et_geste(raison)
     return f"Key Manager : {constat} ({precision}) — {geste} — démarrage refusé"
 
 
@@ -441,7 +450,7 @@ def _cles_enveloppees(d: Declaration) -> dict[int, bytes]:
         try:
             cles = _ouvrir_les_enveloppees(d)
         except TrousseauRefuse as refus:
-            constat, geste = REFUS_KEY_MANAGER[refus.raison]
+            constat, geste = _constat_et_geste(refus.raison)
             logger.error("coffre : REFUS — Key Manager : %s%s — %s — démarrage refusé",
                          constat, f" (HTTP {refus.code})" if refus.code else "", geste)
             raise
