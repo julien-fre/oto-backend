@@ -183,9 +183,11 @@ def test_dispatch_error_matches_the_middleware_s_classification(oto_call_fn, mon
     pas en recalculant le même texte dans le test (ce qui passerait même si `oto_call`
     n'appelait pas `classify` du tout)."""
     from oto_mcp import error_taxonomy
+    from oto_mcp.tools import lecture
     monkeypatch.setattr(redaction, "_resolve_field_filter", lambda _s: FieldFilter())
     exc = _Upstream(503, "service indisponible")
     target = _FakeTool("fr_ccn_search", exc=exc)
+    target.annotations = lecture.LECTURE  # une écriture : test_ecriture_reponse_perdue.py
 
     out = _call(oto_call_fn, [target], name="fr_ccn_search", arguments={})
 

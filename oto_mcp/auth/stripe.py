@@ -59,6 +59,7 @@ import requests
 from .. import credentials_store, egress, egress_transport
 from ..connectors import flow as connector_flow
 from . import flow as oauth_flow
+from .app_instance import commande
 
 logger = logging.getLogger("oto_mcp.auth.stripe")
 
@@ -81,8 +82,6 @@ _SETTINGS = ("client_id", "client_secret")
 #: the app's dashboard page goes here. Only `_AUTHORIZE_HOST` over https is accepted.
 _AUTHORIZE_OVERRIDE = "authorize_url"
 _AUTHORIZE_HOST = "marketplace.stripe.com"
-_COMMAND = ('oto_admin_connector_setting(op="set", connector="stripe", '
-            'key="<client_id|client_secret>", value="<value>")')
 
 
 class StripeOAuthError(RuntimeError):
@@ -118,8 +117,8 @@ def app() -> tuple[str, str]:
         raise StripeOAuthError(
             f"The Stripe app is not configured on this instance: missing "
             f"{', '.join(missing)}. Nothing to do on your account — the instance "
-            f"operator sets them with {_COMMAND}. Meanwhile, a restricted key pasted "
-            "on the connector card works.")
+            f"operator sets them with {commande(CONNECTOR, '<client_id|client_secret>')}. "
+            "Meanwhile, a restricted key pasted on the connector card works.")
     return poses["client_id"], poses["client_secret"]
 
 
@@ -469,8 +468,9 @@ def _verrou_ligne(row: tuple) -> Iterator[object]:
     """A transaction holding the renewal lock of ONE vault row (PG advisory lock).
     Yields the connection: the rotation is written under the lock."""
     from ..db import _connect
+    from . import ligne_relue
 
-    with _connect() as conn:
+    with ligne_relue.un_a_la_fois("Stripe", row), _connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
                      ("stripe-refresh|" + "|".join(row),))
         yield conn
@@ -492,16 +492,24 @@ def _read_row(row: tuple) -> dict:
     return current
 
 
-def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
+def _renew(row: tuple, resolu: str, *, depart: Optional[dict] = None,
+           retry: bool = False) -> str:
     """Under the row's lock: re-read, reuse a token a concurrent caller just got,
     otherwise renew and write the rotated refresh token in the same transaction. The
     answer is written, cached, returned or marked only if the row, re-read `FOR UPDATE`,
     still holds the secret that was sent."""
     from ..connectors import health as connector_health
+    from . import ligne_relue
 
     dead: Optional[StripeReauthRequired] = None
+    if depart is None:  # the call's account, read before any wait
+        depart = ligne_relue.meta_au_depart(_read_row(row), pack(resolu))
     with _verrou_ligne(row) as conn:
         sent = _read_row(row)
+        if (hit := _cached(row, resolu)):
+            return hit  # renewed by the call we waited for
+        if not ligne_relue.est_le_compte(depart, pack(resolu), sent, "stripe_user_id"):
+            raise StripeOAuthError(_CHANGED)
         refresh_token = refresh_token_of(sent["secret"])
         if (hit := _cached(row, refresh_token)):
             return hit  # renewed while we waited for the lock
@@ -519,10 +527,12 @@ def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
                 raise StripeOAuthError(_CHANGED)
             new_refresh = grant["refresh_token"]
             if new_refresh != refresh_token:
-                credentials_store.set_credential(
-                    row[0], row[1], CONNECTOR, pack(new_refresh),
-                    set_by=now["set_by"], meta=now["meta"], account=row[2], conn=conn)
+                credentials_store.remplacer_secret(
+                    conn, row[0], row[1], CONNECTOR, row[2], attendu=sent["secret"],
+                    nouveau=pack(new_refresh))
             _keep(row, new_refresh, grant["access_token"])
+            ligne_relue.suivre_la_rotation(_TOKENS, _LOCK, _key(row, resolu),
+                                           _key(row, new_refresh))
             return grant["access_token"]
         if same:
             connector_health.mark_rejected(row[0], row[1], CONNECTOR, row[2], str(dead),
@@ -533,7 +543,8 @@ def _renew(row: tuple, refresh_token: str, *, retry: bool = False) -> str:
         raise dead
     if retry or not signed_in:
         raise StripeOAuthError(_CHANGED) from dead
-    return _renew(row, refresh_token, retry=True)  # reconnected meanwhile
+    # reconnected meanwhile
+    return _renew(row, resolu, depart=sent.get("meta") or {}, retry=True)
 
 
 def access_token_for_row(row: tuple, secret: str) -> str:

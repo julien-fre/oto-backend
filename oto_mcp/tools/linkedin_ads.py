@@ -34,6 +34,7 @@ import datetime as _dt
 import threading
 import time
 from collections import deque
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from fastmcp import FastMCP
@@ -80,6 +81,9 @@ AUDIENCE_RULES = (
     "campaign can target it once at least 300 members matched; an audience no "
     "campaign uses for 30 days is archived. Managing audiences needs a Campaign "
     "Manager role other than VIEWER on the account.")
+
+#: The account the current call started on (`li_auth.jeton_du_compte`).
+_COMPTE: ContextVar[Optional[dict]] = ContextVar("linkedin_ads_compte", default=None)
 
 #: Campaign fields the default view keeps — what an audit reads; `full=True` returns
 #: the campaign as LinkedIn sends it.
@@ -277,7 +281,9 @@ def _client() -> LinkedInAdsClient:
     are a contract of the version-skew probe."""
     from ..auth import linkedin_ads as li_auth
 
-    jeton = li_auth.access_token_for(access.current_user_sub_or_raise())
+    compte = _COMPTE.get()
+    jeton = li_auth.jeton_du_compte(access.current_user_sub_or_raise(),
+                                    {} if compte is None else compte)
     return li_auth._paquet().LinkedInAdsClient(jeton)
 
 
@@ -288,6 +294,7 @@ def _run(fn, *, analytics: bool = False, audiences: bool = False):
 
     sub = access.current_user_sub_or_raise()
     _GARDE.entrer(sub, analytics)
+    _COMPTE.set({})    # filled by the first attempt, held by the replay
     for tentative in (1, 2):
         try:
             if audiences:

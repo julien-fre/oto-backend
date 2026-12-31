@@ -27,6 +27,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import _coffre_memoire
+
 from _app_instance_simule import coffre_depuis_les_reglages
 from _modules_recharges import oublier_module
 
@@ -140,7 +142,12 @@ class _Coffre:
             "secret": secret, "meta": dict(meta or {}),
             "set_at": "2026-09-09T00:00:00Z", "set_by": set_by}
 
-    def marquer(self, entity_type, entity_id, provider, account, error):
+    def update_meta(self, entity_type, entity_id, connector, account, patch, conn=None):
+        self.lignes[(entity_type, entity_id, account)]["meta"].update(patch)
+        return True
+
+    def marquer(self, entity_type, entity_id, provider, account, error, verdict=None,
+                conn=None):
         self.rejets.append((entity_id, account, error))
 
 
@@ -163,6 +170,8 @@ def env(monkeypatch):
     coffre = _Coffre()
     monkeypatch.setattr(credentials_store, "get_credential_with_meta", coffre.get)
     monkeypatch.setattr(credentials_store, "set_credential", coffre.set)
+    monkeypatch.setattr(credentials_store, "update_meta", coffre.update_meta)
+    _coffre_memoire.brancher(monkeypatch, connexion=True)
     monkeypatch.setattr(connector_health, "mark_rejected", coffre.marquer)
     monkeypatch.setattr("oto_mcp.access.current_org", lambda sub: ORG)
     monkeypatch.setattr("oto_mcp.access.current_user_sub_or_raise",
@@ -255,7 +264,7 @@ def test_sans_coordonnees_le_bouton_refuse_en_nommant_la_cle_et_le_geste(
     assert env.auth.app_disponible(SUB) is False
     with pytest.raises(RuntimeError) as e:
         env.auth.app()
-    assert "app_id" in str(e.value) and "oto_admin_connector_setting" in str(e.value)
+    assert "app_id" in str(e.value) and "POST /api/admin/connectors/settings" in str(e.value)
     assert "not your account" in str(e.value)     # dit que ce n'est PAS l'utilisatrice
 
 
@@ -327,7 +336,7 @@ def test_un_renouvellement_efface_le_marquage_de_la_fois_d_avant(env):
                       "health_reason": "un vieux refus"})
     _session().resolve_token(SUB)
     meta = env.coffre.lignes[("member", MEMBRE, "")]["meta"]
-    assert "health_ko" not in meta and "health_reason" not in meta
+    assert not meta.get("health_ko") and not meta.get("health_reason")
 
 
 def test_une_autorisation_expiree_refuse_avec_la_date_et_le_geste(env):

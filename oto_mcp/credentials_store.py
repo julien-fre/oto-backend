@@ -1072,6 +1072,16 @@ def _guard_prefixes(c, provided: dict) -> None:
                 f"{', '.join(p + '…' for p in f.prefixes)}.")
 
 
+def _guard_reserves(c, provided: dict) -> None:
+    """Refuse une valeur qu'oto se réserve pour ce champ (`CredentialField.reserved`)."""
+    for f in (c.secret_fields if c is not None else ()):
+        if f.reserved is not None and f.reserved(
+                str(clean_field_value(f, provided.get(f.name)) or "")):
+            raise CredentialFieldsInvalid(
+                "invalid_field_value",
+                f"{f.label or f.name} : valeur réservée par oto, en choisir une autre.")
+
+
 def _guard_reglages(c, provided: dict) -> None:
     """Refuse un RÉGLAGE de compte d'un connecteur décrit (`connector.settings` : une
     adresse, un nom de tenant, un choix) que le moteur refuserait à chaque appel — par
@@ -1099,8 +1109,8 @@ def validate_fields(connector: str, provided: dict) -> dict:
     """Les champs RETENUS d'une saisie multi-champs, ou un refus nommé.
 
     SOURCE UNIQUE des trois set-paths (membre, équipe, org) : jeu fermé d'abord
-    (`choices`), préfixes admis (`prefixes`) et réglages d'un connecteur décrit
-    (`_guard_reglages`), puis les seuls champs que le
+    (`choices`), préfixes admis (`prefixes`), valeurs réservées (`reserved`) et réglages
+    d'un connecteur décrit (`_guard_reglages`), puis les seuls champs que le
     discriminant rend PERTINENTS (`Connector.fields_for`), et parmi eux les
     `required` doivent être non vides.
 
@@ -1111,6 +1121,7 @@ def validate_fields(connector: str, provided: dict) -> dict:
     c = providers.REGISTRY.get(connector)
     _guard_choices(c, provided)
     _guard_prefixes(c, provided)
+    _guard_reserves(c, provided)
     _guard_reglages(c, provided)
     relevant = c.fields_for(provided) if c is not None else ()
     kept: dict[str, str] = {}
@@ -1248,7 +1259,13 @@ def preparer_pose(entity_type: str, entity_id: str, connector: str, account: str
         champ = next((f.name for f in c.vault_fields if f.secret), c.vault_fields[0].name)
         fields = {champ: api_key}
     if fields is not None:
+        envoyes = {k for k, v in fields.items() if str(v or "").strip()}
         fields = merge_with_existing(entity_type, entity_id, connector, account, fields)
+        # Un jeton neuf posé sans son réglage : celui de l'ancien jeton ne le suit pas, la
+        # sonde lira le sien (`connectors/reglages_appris.py`).
+        if envoyes & {f.name for f in c.vault_fields}:
+            perimes = {r for r, _ in c.reglages_de_la_sonde} - envoyes
+            fields = {k: v for k, v in fields.items() if k not in perimes}
     if not en_meta:
         return secret_from_input(connector, api_key, fields), {}
     retenus = validate_fields(connector, fields or {})
@@ -1669,6 +1686,33 @@ def _upsert(conn, entity_type, entity_id, connector, account, secret, set_by, me
     # des membres qu'elle sert (`connectors/usable.py`), dans CETTE transaction.
     from .connectors import usable as _usable
     _usable.invalidate(conn, entity_type, entity_id)
+
+
+def remplacer_secret(conn, entity_type: str, entity_id: str, connector: str,
+                     account: str = "", *, attendu: str, nouveau: str) -> bool:
+    """Pose `nouveau` sur la ligne si elle porte ENCORE `attendu`, relue et tenue sur
+    `conn` (`get_credential_for_update`). Rend False, sans rien écrire, si elle n'existe
+    plus ou porte un autre secret : ne crée JAMAIS de ligne. `meta` et `set_by` ne bougent
+    pas. `nouveau == attendu` : vérifie sans écrire.
+
+    La seule façon d'écrire un secret RENOUVELÉ par un appel distant : entre la lecture et la
+    réponse, la ligne a pu être retirée ou remplacée."""
+    if not nouveau:
+        raise ValueError("secret requis")
+    ligne = get_credential_for_update(conn, entity_type, entity_id, connector, account)
+    if ligne is None or ligne["secret"] != attendu:
+        return False
+    if nouveau != attendu:
+        conn.execute(
+            "UPDATE connector_credentials SET secret_enc = %s, set_at = NOW(), "
+            "version = version + 1 "
+            "WHERE entity_type = %s AND entity_id = %s AND connector = %s AND account = %s",
+            (crypto.encrypt(nouveau, _aad(entity_type, entity_id, connector, account)),
+             entity_type, entity_id, connector, account))
+        # La ligne existait : son instance porte déjà son nom.
+        from .connectors import usable as _usable
+        _usable.invalidate(conn, entity_type, entity_id)
+    return True
 
 
 def _delete(conn, entity_type, entity_id, connector, account) -> bool:
