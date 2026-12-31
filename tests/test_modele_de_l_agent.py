@@ -55,7 +55,7 @@ def _cle_de_modele_non_exigee(monkeypatch):
                         lambda *a, **k: None)
 
 
-def _ctx(sub="alexis", org_id=2):
+def _ctx(sub="jane-example", org_id=2):
     return ResolvedCtx(sub=sub, org_id=org_id)
 
 
@@ -418,7 +418,7 @@ def file(monkeypatch):
                         lambda org_id, kind, payload=None, **_: vu.update(payload=payload)
                         or {"id": 7, "status": "pending", "due_at": "2026-09-12"})
     monkeypatch.setattr(RJ.db, "get_run_head",
-                        lambda run_id: {"sub": "alexis", "org_id": 2})
+                        lambda run_id: {"sub": "jane-example", "org_id": 2})
     monkeypatch.setattr(RJ.db, "modele_du_run", lambda run_id, org_id: {})
     return vu
 
