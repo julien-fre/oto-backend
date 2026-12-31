@@ -28,6 +28,7 @@ from .mcp_errors import ErreurAmont, McpError, RefusDeCapacite
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST
 from pydantic import ValidationError
 
+from oto.tools.common.partial_write import PartialWriteError
 from oto.tools.common.path_segment import PathSegmentRefused
 
 # JSON-RPC codes for user INPUT/CONFIG errors (native counterpart of an upstream 4xx):
@@ -312,6 +313,13 @@ def _refused_identifier(exc) -> Optional[BaseException]:
         if isinstance(e, PathSegmentRefused):
             return e
     return None
+
+
+def partial_write_in_chain(exc) -> Optional[PartialWriteError]:
+    """The library's word that a call which writes several times stopped after something
+    was written, wherever it is in the chain, else None. What stopped it is its
+    `__cause__`: the provider's own words, which are never served."""
+    return next((e for e in _chain(exc) if isinstance(e, PartialWriteError)), None)
 
 
 # CLIENT disconnect while we were replying. The MCP client closes the POST
@@ -611,6 +619,22 @@ def classify(exc, parametres: Optional[list] = None) -> ErrorInfo:
                 "was abandoned.",
                 "narrow the request (fewer rows, pages or items) and call again; a "
                 "write may still have completed — check before repeating it")
+
+    # (00b) Something is written, the rest failed: the library says what is done and what to
+    # do instead of calling again. Its message alone is served (numbers and identifiers,
+    # never the provider's words nor a content of the call), or the tool's own when the tool
+    # says it over the library's. Before every other reading: the error that stopped the
+    # call (429, 402, 5xx) would say "retry later" or hide what is written.
+    partiel = partial_write_in_chain(exc)
+    if partiel is not None:
+        message = str(partiel)
+        for e in _chain(exc):
+            if e is partiel:
+                break
+            if isinstance(e, ErreurAmont):
+                message = (getattr(e.error, "message", None) or "").strip() or message
+                break
+        return ErrorInfo("partially_applied", False, message)
 
     # (0) Credits exhausted: an upstream 402, wherever it is in the chain — including
     # under the curated `McpError` that a tool raises in its `except` (theirstack, AI Ark

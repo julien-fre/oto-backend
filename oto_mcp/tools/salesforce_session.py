@@ -119,6 +119,10 @@ class Session:
                          if neufs != self.champs else row["secret"])
                 meme = credentials_store.remplacer_secret(
                     conn, *self.ligne, attendu=row["secret"], nouveau=ecrit)
+                if meme:
+                    # Under the token the row carries now, and before the lock is given back:
+                    # a call that waits for it finds this token instead of renewing again.
+                    _lib._TOKEN_CACHE[_cle(client)] = (*rendu, client._token_expires_at)
         if refus is not None:
             # The refusal is the row's only if it still carries the token that was refused.
             relue = self._adopter(client)
@@ -132,8 +136,6 @@ class Session:
             self.depart["secret"] = ecrit    # our own write is the call's row
             etype, eid, _, account = self.ligne
             connector_health.record_health(CONNECTOR, (etype, eid, account), True, None)
-            # Under the token the row carries now: the next call finds it.
-            _lib._TOKEN_CACHE[_cle(client)] = (*rendu, client._token_expires_at)
             return rendu
         # Replaced meanwhile: the token serves this call if the account is the same, and
         # nothing is stored; otherwise it is forgotten.
