@@ -28,8 +28,8 @@ CLE_PLATE = bytes.fromhex("00112233445566778899aabbccddeeff00112233445566778899a
 DEK = bytes(range(32))
 #: Ce que `GenerateDataKey` rendrait (opaque pour le serveur oto).
 DEK_ENVELOPPEE = base64.b64encode(b"enveloppe-opaque-de-la-dek").decode()
-JETON = "jeton-scw-kms-de-banc-0123456789"
-CLE_KMS = "cle-kms-de-banc"
+JETON = "00000000-1111-4222-8333-444444444444"
+CLE_KMS = "cle-kms-de-banc-0123456789"
 REGION = "fr-par"
 
 
@@ -209,7 +209,8 @@ def test_le_boot_journalise_chaque_cle_et_son_empreinte_jamais_la_cle(kms, monke
     texte = caplog.text
     assert "key_ref=0x01 chargée (plate, OTO_MCP_MASTER_KEY), empreinte " \
            + crypto.empreinte_cle(CLE_PLATE)[:12] in texte
-    assert (f"key_ref=0x02 chargée (Key Manager, clé {CLE_KMS}, région {REGION}), "
+    assert CLE_KMS not in texte   # l'identifiant est abrégé, comme dans les refus
+    assert (f"key_ref=0x02 chargée (Key Manager, clé {CLE_KMS[:8]}…, région {REGION}), "
             f"empreinte {crypto.empreinte_cle(DEK)[:12]}") in texte
     assert "mode Key Manager en transition, écriture sous key_ref=0x02" in texte
     for secret in (JETON, DEK.hex(), base64.b64encode(DEK).decode(), CLE_PLATE.hex(),
@@ -281,6 +282,41 @@ def test_sans_credential_scw_kms_refus_nomme(kms, monkeypatch, tmp_path):
     assert kms.appels == []
 
 
+@pytest.mark.parametrize("contenu, defaut", [
+    (b"", "vide"),
+    (b" \n", "vide"),
+    (f"{JETON}\n{JETON}\n".encode(), "plusieurs lignes"),
+    (f"{JETON}\n\n".encode(), "plusieurs lignes"),
+    (f"\n{JETON}\n".encode(), "plusieurs lignes"),
+    (f" {JETON}\n".encode(), "un espace ou un retour chariot"),
+    (f"{JETON} \n".encode(), "un espace ou un retour chariot"),
+    (f"{JETON}\r\n".encode(), "un espace ou un retour chariot"),
+    (f"SCW_SECRET_KEY={JETON}\n".encode(), "pas la forme"),
+    (f'"{JETON}"'.encode(), "pas la forme"),
+    (JETON[:-1].encode(), "pas la forme"),
+    (b"\xff\xfe" + JETON.encode(), "pas la forme"),
+])
+def test_le_fichier_de_la_cle_d_api_tient_en_une_ligne_valide(kms, monkeypatch, tmp_path,
+                                                              caplog, contenu, defaut):
+    """Refusé avant tout appel, sans jamais citer le contenu, même en partie."""
+    _mode_kms(monkeypatch)
+    (tmp_path / "scw-kms").write_bytes(contenu)
+    with caplog.at_level(logging.DEBUG), pytest.raises(crypto.TrousseauRefuse) as e:
+        crypto.trousseau()
+    assert e.value.raison == "acces_illisible" and defaut in str(e.value)
+    assert not kms.appels and "coffre : REFUS" in caplog.text
+    assert e.value.__context__ is None
+    for texte in (str(e.value), caplog.text):
+        assert not any(bout in texte for bout in JETON.split("-"))
+
+
+def test_le_retour_a_la_ligne_final_est_facultatif(kms, monkeypatch, tmp_path):
+    _mode_kms(monkeypatch)
+    (tmp_path / "scw-kms").write_bytes(JETON.encode())
+    assert crypto.trousseau()[0x02] == DEK
+    assert kms.appels[0]["jeton"] == JETON
+
+
 def test_un_refus_de_key_manager_ne_se_rejoue_pas(kms, monkeypatch):
     _mode_kms(monkeypatch)
     kms.codes = [403]
@@ -296,7 +332,7 @@ def test_un_refus_de_key_manager_ne_se_rejoue_pas(kms, monkeypatch):
 @pytest.mark.parametrize("cas, constat, geste", [
     ("sans dossier", "accès non fourni", "LoadCredential=scw-kms:"),
     ("sans fichier", "accès non fourni", "LoadCredential=scw-kms:"),
-    ("vide", "accès non fourni", "LoadCredential=scw-kms:"),
+    ("vide", "fichier de la clé d'API invalide", "sur une seule ligne"),
     (401, "droit refusé", "KeyManagerKeyDecrypt"),
     (403, "droit refusé", "KeyManagerKeyDecrypt"),
     (404, "clé désactivée ou introuvable", "la réactiver"),

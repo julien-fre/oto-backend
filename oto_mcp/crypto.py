@@ -56,6 +56,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import string
 import threading
 import time
@@ -100,6 +101,9 @@ KMS_PAUSE_S = 2.0
 #: Le nom du credential systemd qui porte la clé d'API de `Decrypt`
 #: (`LoadCredential=scw-kms:/etc/oto-mcp/scw-kms.key`, posée à la main).
 CREDENTIAL_KMS = "scw-kms"
+#: Le fichier de cette clé d'API : un UUID (la forme qu'exige le SDK officiel,
+#: `scaleway_core.validations.is_secret_key`), seul sur son unique ligne.
+_FICHIER_CLE_API = re.compile(rb"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\n?")
 #: Pourquoi une clé enveloppée ne s'ouvre pas, et quoi faire. Des textes FIXES : le journal
 #: les écrit tels quels, là où il ne recopie jamais le message d'une exception.
 REFUS_KEY_MANAGER = {
@@ -107,6 +111,10 @@ REFUS_KEY_MANAGER = {
         "accès non fourni à ce processus",
         f"l'unité ou la commande qui le lance doit passer LoadCredential={CREDENTIAL_KMS}:"
         "<fichier de la clé d'API>, puis être relancée"),
+    "acces_illisible": (
+        "fichier de la clé d'API invalide",
+        f"reposer le fichier que nomme LoadCredential={CREDENTIAL_KMS} : la clé secrète seule, "
+        "sur une seule ligne, sans espace, puis relancer"),
     "droit_refuse": (
         "droit refusé",
         "vérifier que la clé d'API est active et non expirée, et que son application a la "
@@ -308,12 +316,25 @@ def _jeton_key_manager() -> str:
     if not dossier:
         raise _acces_non_fourni("aucune clé d'API")
     try:
-        jeton = (Path(dossier) / CREDENTIAL_KMS).read_text(encoding="utf-8").strip()
+        contenu = (Path(dossier) / CREDENTIAL_KMS).read_bytes()
     except OSError as erreur:
         raise _acces_non_fourni(f"clé d'API illisible, {type(erreur).__name__}") from None
-    if not jeton:
-        raise _acces_non_fourni("clé d'API vide")
-    return jeton
+    forme = _FICHIER_CLE_API.fullmatch(contenu)
+    if forme is None:
+        raise TrousseauRefuse(_texte_du_refus("acces_illisible", _defaut_du_fichier(contenu)),
+                              raison="acces_illisible")
+    return forme[1].decode("ascii")
+
+
+def _defaut_du_fichier(contenu: bytes) -> str:
+    """Ce qui ne va pas dans le fichier de la clé d'API, sans rien en citer."""
+    if not contenu.strip():
+        return "vide"
+    if b"\n" in contenu.removesuffix(b"\n"):
+        return "plusieurs lignes"
+    if re.search(rb"\s", contenu.removesuffix(b"\n")):
+        return "un espace ou un retour chariot"
+    return "pas la forme d'une clé secrète Scaleway"
 
 
 def _acces_non_fourni(constat: str) -> TrousseauRefuse:
@@ -332,7 +353,9 @@ def _cle_abregee(cle: str) -> str:
 
 
 def _refus_de_key_manager(code: int, cle: str, region: str) -> TrousseauRefuse:
-    """Le refus d'un 4xx, classé par son code. Le corps de la réponse n'est ni lu ni cité."""
+    """Le refus d'un 4xx, classé par son code. Le corps de la réponse n'est ni lu ni cité.
+    Observés sur le service : 403, droit absent ; 412, clé désactivée ou en attente de
+    suppression."""
     raison = ("droit_refuse" if code in (401, 403) else
               "cle_indisponible" if code in (404, 409, 410, 412) else "demande_refusee")
     precision = f"HTTP {code}, clé {_cle_abregee(cle)}, région {region}"
@@ -497,7 +520,7 @@ def charger_trousseau() -> None:
             "OTO_MCP_TROUSSEAU (mode Key Manager) — démarrage refusé")
     for key_ref, cle in sorted(cles.items()):
         origine = ("plate, OTO_MCP_MASTER_KEY" if key_ref == CLE_PLATE else
-                   f"Key Manager, clé {d.kms_cle}, région {d.kms_region}")
+                   f"Key Manager, clé {_cle_abregee(d.kms_cle)}, région {d.kms_region}")
         logger.info("coffre : clé key_ref=%s chargée (%s), empreinte %s",
                     _nom_ref(key_ref), origine, empreinte_cle(cle)[:12])
     logger.info("coffre : mode %s, écriture sous key_ref=%s", mode(d), _nom_ref(d.ecriture))
