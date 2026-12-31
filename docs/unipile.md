@@ -313,7 +313,8 @@ ops d'envoi disparaissent avec les anciens noms, sans attendre le 10/12/2026.
 |---|---|
 | `{canal}_chat(op=list/read)` | `{canal}(op=list/read)` |
 | `{canal}_chat(op=send)`, `{canal}_send` | `{canal}_act(op="send")`, mêmes arguments |
-| `linkedin_unipile_chat(op=list/read/attendees/contacts)` | `linkedin_unipile(op=…)` |
+| `linkedin_unipile_chat(op=list/read/attendees)` | `linkedin_unipile(op=…)` |
+| `linkedin_unipile_chat(op=contacts)` | rien : LinkedIn n'a pas de carnet de contacts (Unipile répond 501) ; `linkedin_unipile(op="contacts")` refuse en nommant les relations, les participants et la recherche (`outils_retires.OPS_RETIREES`) |
 | `linkedin_unipile_chat(op=send/update/react)`, `linkedin_unipile_send(op=…)` | `linkedin_unipile_act(op=…)` |
 
 `{canal}` ∈ whatsapp, telegram, instagram. Les anciens noms refusent en nommant l'appel à
